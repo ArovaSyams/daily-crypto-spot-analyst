@@ -2118,6 +2118,57 @@ class TestQuantScienceV8InstitutionalEngines(unittest.TestCase):
         self.assertIsNotNone(audit["mean_is_sharpe"])
         self.assertIsNotNone(audit["mean_oos_sharpe"])
 
+    def test_pure_spot_no_auto_sell_time_stop_and_stagnation_info(self) -> None:
+        wl = {
+            "cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-10-01-TRX",
+                    "date_added": "2026-10-01",
+                    "symbol": "TRX",
+                    "name": "TRON",
+                    "status": "PAPER_TRACKED",
+                    "reference_spot_price": 0.30,
+                    "avg_entry_price": 0.30,
+                    "cut_loss": 0.24,
+                    "tp1": 0.37,
+                    "tp2": 0.42,
+                    "max_hold_days": 16,
+                    "sim_initialized": True,
+                    "sim_budget_usd": 800.0,
+                    "tranches_filled": [1],
+                    "invested_usd": 320.0,
+                    "cost_basis_remaining_usd": 320.0,
+                    "total_qty_bought": 1000.0,
+                    "remaining_qty": 1000.0,
+                    "tp1_partial_executed": False,
+                    "runner_status": "OPEN",
+                }
+            ],
+        }
+        pw = ms.default_paper_wallet()
+        assets = {"TRX": {"price": 0.305, "closed_1d_close": 0.305, "bullish_divergence": False}}
+
+        # 1. At day 25 (> max_hold_days=16, < stagnation_alert_days=45): NO auto-sell, NO premature alert
+        audited_25, alerts_25, _, changed_25 = ms.evaluate_portfolio(
+            date(2026, 10, 26), wl, assets, paper_wallet=pw, config={**ms.DEFAULT_CONFIG, "auto_sell_time_stop_enabled": False, "stagnation_alert_days": 45}
+        )
+        self.assertFalse(changed_25)
+        self.assertEqual(audited_25[0]["status"], "PAPER_TRACKED")
+        self.assertEqual(wl["positions"][0]["remaining_qty"], 1000.0)
+        self.assertEqual(pw["time_stop_exits_count"], 0)
+        self.assertFalse(any("TIME-STAGNATION" in a or "TIME-STOP EXIT" in a for a in alerts_25))
+
+        # 2. At day 50 (>= stagnation_alert_days=45): STILL NOT sold, emits informational alert only
+        audited_50, alerts_50, _, changed_50 = ms.evaluate_portfolio(
+            date(2026, 11, 20), wl, assets, paper_wallet=pw, config={**ms.DEFAULT_CONFIG, "auto_sell_time_stop_enabled": False, "stagnation_alert_days": 45}
+        )
+        self.assertFalse(changed_50)
+        self.assertEqual(audited_50[0]["status"], "PAPER_TRACKED")
+        self.assertEqual(wl["positions"][0]["remaining_qty"], 1000.0)
+        self.assertEqual(pw["time_stop_exits_count"], 0)
+        self.assertTrue(any("[TIME-STAGNATION INFO - TRX]" in a for a in alerts_50))
+
 
 if __name__ == "__main__":
     unittest.main()

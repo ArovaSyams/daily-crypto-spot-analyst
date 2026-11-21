@@ -71,6 +71,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_cross_exchange_disp_bps": 75.0,
     "hmm_stress_haircut_threshold_pct": 55.0,
     "hrp_enabled": True,
+    "auto_sell_time_stop_enabled": False,
+    "stagnation_alert_days": 45,
     "daily_schedule_time_local": "07:05",
     "run_monthly_discovery_on_day": 1,
     "notifications": {
@@ -5140,31 +5142,41 @@ def evaluate_portfolio(
                         elif lo > 0 and (abs(live_price - hi) / hi <= 0.03 or abs(live_price - lo) / lo <= 0.03):
                             pos_alerts.append(f"[PRICE ALERT - {sym}] Mendekati (±3%) zona DCA Tranche {idx} (${lo}–${hi})")
 
+            auto_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
+            stagnation_days = int(cfg.get("stagnation_alert_days", 45))
             if (
                 status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "WATCHLIST_ONLY"}
                 and not pos.get("tp1_partial_executed")
                 and not pos.get("closed_at")
-                and age_days >= max_hold_days
             ):
-                if paper_wallet is not None and pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0 and live_price is not None:
-                    _execute_paper_exit(
-                        today,
-                        pos,
-                        paper_wallet,
-                        action="SELL_TIME_STOP",
-                        exec_price=float(live_price),
-                        new_status="TIME_STOP_EXIT",
-                        runner_status="CLOSED_TIME_STOP",
-                    )
-                    paper_wallet["time_stop_exits_count"] = int(paper_wallet.get("time_stop_exits_count", 0)) + 1
-                    status = "TIME_STOP_EXIT"
-                    state_changed = True
+                if auto_time_stop and age_days >= max_hold_days:
+                    if paper_wallet is not None and pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0 and live_price is not None:
+                        _execute_paper_exit(
+                            today,
+                            pos,
+                            paper_wallet,
+                            action="SELL_TIME_STOP",
+                            exec_price=float(live_price),
+                            new_status="TIME_STOP_EXIT",
+                            runner_status="CLOSED_TIME_STOP",
+                        )
+                        paper_wallet["time_stop_exits_count"] = int(paper_wallet.get("time_stop_exits_count", 0)) + 1
+                        status = "TIME_STOP_EXIT"
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[STATE TRANSITION - {sym}] TIME-STOP EXIT ({age_days}/{max_hold_days} hari) — Posisi ditutup di {fmt_price(live_price)} untuk rotasi modal!"
+                        )
+                    else:
+                        pos_alerts.append(
+                            f"[TIME-STOP ALERT - {sym}] Posisi melewati batas vertikal {age_days}/{max_hold_days} hari tanpa TP1 — Evaluasi rotasi modal!"
+                        )
+                elif paper_wallet is None and age_days >= max_hold_days:
                     pos_alerts.append(
-                        f"[STATE TRANSITION - {sym}] TIME-STOP EXIT ({age_days}/{max_hold_days} hari) — Posisi ditutup di {fmt_price(live_price)} untuk rotasi modal!"
+                        f"[TIME-STOP ALERT - {sym}] Posisi melewati estimasi siklus {age_days}/{max_hold_days} hari tanpa TP1 — Evaluasi mandiri (Auto-Sell Time-Stop OFF)."
                     )
-                else:
+                elif age_days >= stagnation_days:
                     pos_alerts.append(
-                        f"[TIME-STOP ALERT - {sym}] Posisi melewati batas vertikal {age_days}/{max_hold_days} hari tanpa TP1 — Evaluasi rotasi modal!"
+                        f"[TIME-STAGNATION INFO - {sym}] Posisi sudah {age_days} hari (>={stagnation_days}d) tanpa TP1 — Tetap HOLD (Time-Stop auto-sell OFF; exit hanya via SL/TP1/TP2/Trailing)."
                     )
 
         unlock_str = pos.get("next_unlock_date")
@@ -5997,7 +6009,7 @@ def write_dashboard(
             )
     elif top3:
         lines.extend([
-            "| Rank | Aset | Skor & Peluang | Syariah, 4H & Sinyal v8 | Alokasi Modal Virtual & HRP | Zona Beli DCA (T1 / T2 / T3) | Cut-Loss & Hold Maks | Target Profit (`TP1` / `TP2`) |",
+            "| Rank | Aset | Skor & Peluang | Syariah, 4H & Sinyal v8 | Alokasi Modal Virtual & HRP | Zona Beli DCA (T1 / T2 / T3) | Cut-Loss & Estimasi OU | Target Profit (`TP1` / `TP2`) |",
             "| :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |",
         ])
         for idx, c in enumerate(top3, start=1):
@@ -6027,7 +6039,7 @@ def write_dashboard(
             lines.append(
                 f"| **#{idx}** | **{c['symbol']}** ({c['name']}) | **{sc}/100**<br>Win `{p_win}` | `{tier_short}`<br>4H: `{st_4h}` • `{sfp_badge}` • Sqz `{sqz_state}` | "
                 f"**`{alloc_pct_v}%`** (`${alloc_pct_v * 100.0:,.0f}`){hrp_tag} | "
-                f"{dca_str} | **{fmt_price(c.get('alg_cut_loss'))}**<br>Hold ≤ `{max_hold}d` | {tp_str} |"
+                f"{dca_str} | **{fmt_price(c.get('alg_cut_loss'))}**<br>OU ~`{max_hold}d` (No Auto-TS) | {tp_str} |"
             )
 
         lines.extend(
@@ -6072,7 +6084,7 @@ def write_dashboard(
             pnl_col = f"{pnl_icon} **{pnl_signed}** (`{pnl_pct:+.2f}%`)"
             st_col = f"`{p['status']}`<br>`{p.get('runner_status', 'OPEN')}`"
             lines.append(
-                f"| {p['date_added']} | **{p['symbol']}** ({p['name']})<br>🧪 H+{p['days_since_added']}/{p['max_hold_days']}d | {st_col} | "
+                f"| {p['date_added']} | **{p['symbol']}** ({p['name']})<br>🧪 H+{p['days_since_added']}d (Spot Pure) | {st_col} | "
                 f"{inv_col} | {avg_px} → **{live_px}** | {lvl_col} | {pnl_col} | {cd} | {rpt} |"
             )
 
@@ -6093,10 +6105,12 @@ def write_dashboard(
                 "[OVERHEATED",
                 "[CIRCUIT BREAKER",
                 "[STATE TRANSITION",
+                "[TIME-STAGNATION INFO",
                 "[TRAILING STOP LOCK",
                 "[UNLOCK ALERT",
                 "[WICK WARNING",
                 "[TIME-STOP",
+                "[TIME-STAGNATION INFO",
                 "[AUTO-PAPER",
                 "[PAPER SIM",
                 "[MACRO ALERT",
@@ -6167,7 +6181,7 @@ def write_dashboard(
         "- **`Portfolio Heat` & `Sector Cap`:** Rem risiko real-life pada **dompet simulasi virtual `$10,000`** — maksimal `6.0%` risiko paralel dan maksimal `2` koin aktif di sektor yang sama.",
         "- **`Tier-1 Pure` vs `Tier-2 Neutral`:** Klasifikasi pra-screening Syariah — `Tier-1` utilitas murni halal, `Tier-2` infrastruktur netral (wajib *hold spot murni*, tanpa staking/lending ribawi).",
         "- **`Wyckoff SFP & TTM Squeeze`:** `SFP` mendeteksi sapuan stop-loss di bawah low 30 hari yang langsung direbut kembali oleh pembeli; `TTM Squeeze` menandai ledakan volatilitas naik setelah fase kompresi sempit (`BB < KC`).",
-        "- **`FF3 Alpha, DSR & Hold Maks Dinamis`:** `FF3 Alpha` mengukur kelebihan cuan murni di luar pasar/ukuran/momentum; `DSR` mencegah overfitting banyak koin; `Hold Maks` mengikuti kecepatan rata-rata *reversion* aset (`OU Half-Life`).",
+        "- **`FF3 Alpha, DSR & Estimasi OU`:** `FF3 Alpha` mengukur kelebihan cuan murni di luar pasar/ukuran/momentum; `DSR` mencegah overfitting banyak koin; `Estimasi OU` (`No Auto-TS`) sekadar perkiraan kecepatan pantulan dari `OU Half-Life` tanpa memaksa jual otomatis (kecuali `[TIME-STAGNATION INFO]` di ≥45 hari).",
         "- **`Turbulence Index & Tail Corr`:** Mengukur guncangan korelasi lintas aset saat pasar panik; jika memuncak, sistem memangkas porsi beli baru otomatis.",
         "",
         "</details>",
@@ -6293,7 +6307,7 @@ def print_digest(
         for a in radar_alerts:
             print(f"- {a}")
     else:
-        print("- Tidak ada `[PRICE ALERT]` / `[UNLOCK ALERT]` / `[TIME-STOP ALERT]` pada watchlist aktif.")
+        print("- Tidak ada `[PRICE ALERT]` / `[UNLOCK ALERT]` / `[TIME-STAGNATION INFO]` pada watchlist aktif.")
     print(f"- **Cooldown Symbols:** {', '.join(sorted(cooldown_symbols)) if cooldown_symbols else 'None'}")
 
     for p in audited_positions:
@@ -6304,7 +6318,7 @@ def print_digest(
         fl_pct = float(p.get("floating_pnl_pct", 0.0))
         print(
             f"- Pos `{p['id']}` ({p['symbol']} | `VIRTUAL_SIM` | `{p['status']}` / `{p.get('runner_status', 'OPEN')}` | "
-            f"Alloc `{p.get('sim_alloc_pct') or 0:.1f}%` | H+{p['days_since_added']}/{p['max_hold_days']}d): Avg {avg_px} -> Live {fmt_price(p['live_price'])} | "
+            f"Alloc `{p.get('sim_alloc_pct') or 0:.1f}%` | H+{p['days_since_added']}d, No Auto-TS): Avg {avg_px} -> Live {fmt_price(p['live_price'])} | "
             f"Inv `${p.get('invested_usd', 0.0):,.2f}` ({tr_str}) -> Val `${p.get('unrealized_value_usd', 0.0):,.2f}` | "
             f"FloatPnL `${fl_usd:+,.2f}` (`{fl_pct:+.2f}%`) | TotalPnL `${p.get('total_pnl_usd', 0.0):+,.2f}` (`{p.get('total_pnl_pct', 0.0):+.2f}%`) | "
             f"SL {fmt_price(p['cut_loss'])} | TP1 {fmt_price(p['tp1'])} ({float(p.get('tp1_exit_pct', 50.0)):.0f}%) | TP2 {fmt_price(p['tp2'])}"
@@ -6714,7 +6728,7 @@ def auto_register_daily_paper_picks(
             f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v8.0)",
             f"- **Skor & Consensus:** `{cand.get('scores', {}).get('total')}/100` | `{cand.get('confidence_tier')}` | PostWin `{cand.get('posterior_win_prob_pct')}%` | DSR `{cand.get('bt_dsr_prob')}` | FF3 `{cand.get('ff3_alpha_annual_pct')}%/yr`",
             f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
-            f"- **Execution Plan:** Entry `{fmt_price(price)}` | DCA1 `{cand.get('alg_dca1')}` | DCA2 `{cand.get('alg_dca2')}` | DCA3 `{cand.get('alg_dca3')}` | SL `{fmt_price(cand.get('alg_cut_loss'))}` | Hold Max `{alg_hold}d` | TP1 `{fmt_price(cand.get('alg_tp1_price'))}` ({new_pos['tp1_exit_pct']:.0f}%) | TP2 `{fmt_price(cand.get('alg_tp2_price'))}`",
+            f"- **Execution Plan:** Entry `{fmt_price(price)}` | DCA1 `{cand.get('alg_dca1')}` | DCA2 `{cand.get('alg_dca2')}` | DCA3 `{cand.get('alg_dca3')}` | SL `{fmt_price(cand.get('alg_cut_loss'))}` | Estimasi OU ~`{alg_hold}d` (Time-Stop Auto-Sell OFF; exit via SL/TP1/TP2/Trailing) | TP1 `{fmt_price(cand.get('alg_tp1_price'))}` ({new_pos['tp1_exit_pct']:.0f}%) | TP2 `{fmt_price(cand.get('alg_tp2_price'))}`",
             f"- **4H & Microstructure:** 4H `{cand.get('entry_4h', {}).get('entry_4h_status')}` | Spread `{cand.get('orderbook', {}).get('spread_bps')} bps` | Bid Depth `{fmt_usd(cand.get('orderbook', {}).get('bid_depth_2pct_usd'))}`",
             f"- **Unlock Watch:** `{unlock_date or 'Low Dilution Risk'}` — {unlock_note}",
         ]) + "\n"
@@ -6848,7 +6862,7 @@ def _format_telegram_html(
             avg_px = fmt_price(pos.get("avg_entry_price") or pos.get("reference_spot_price"))
             live_px = fmt_price(pos.get("live_price"))
             tg_lines.extend([
-                f"{idx_p}. <b>{e(sym)}</b> ({e(name)}) | <code>{e(st_lbl)}</code> [{e(tr_tag)}] H+{pos.get('days_since_added', 0)}/{pos.get('max_hold_days', 25)}d",
+                f"{idx_p}. <b>{e(sym)}</b> ({e(name)}) | <code>{e(st_lbl)}</code> [{e(tr_tag)}] H+{pos.get('days_since_added', 0)}d (No Auto-TS)",
                 f"   • Alokasi: <b>${pos_cost:,.2f}</b> (<code>{pos_alloc_of_wallet:.1f}%</code> portofolio | target <code>{pos_budget_pct:.1f}%</code>) → Nilai <b>${pos_val:,.2f}</b>",
                 f"   • Harga: Avg <code>{e(avg_px)}</code> → Live <code>{e(live_px)}</code>",
                 f"   • Floating P/L: {fl_ico} <b>{_s_usd(fl_usd)}</b> (<code>{fl_pct:+.2f}%</code>)",
@@ -6866,7 +6880,7 @@ def _format_telegram_html(
             hrp_tg = f" | HRP <code>{hrp_v}%</code>" if hrp_v is not None else ""
             tg_lines.append(
                 f"{idx_c}. <b>{e(c['symbol'])}</b> Skor <b>{c['scores']['total']}/100</b> | Win <code>{c.get('posterior_win_prob_pct')}%</code> | DSR <code>{c.get('bt_dsr_prob')}</code> | {e(sfp_t)}\n"
-                f"   • Alloc Virtual <code>{c.get('max_position_size_pct')}%</code>{hrp_tg} | VPIN <code>{e(str(vp_st))}</code> | DCA1 <code>{e(dca_txt)}</code> | SL <code>{e(fmt_price(c.get('alg_cut_loss')))}</code> | TP1 <code>{e(fmt_price(c.get('alg_tp1_price')))}</code> | Hold ≤ <code>{c.get('alg_max_hold_days') or 25}d</code>"
+                f"   • Alloc Virtual <code>{c.get('max_position_size_pct')}%</code>{hrp_tg} | VPIN <code>{e(str(vp_st))}</code> | DCA1 <code>{e(dca_txt)}</code> | SL <code>{e(fmt_price(c.get('alg_cut_loss')))}</code> | TP1 <code>{e(fmt_price(c.get('alg_tp1_price')))}</code> | OU ~<code>{c.get('alg_max_hold_days') or 25}d</code>"
             )
     else:
         cd_syms = {str(p.get("symbol") or "").upper() for p in (audited_positions or []) if p.get("cooldown_active")}
@@ -6898,6 +6912,7 @@ def _format_telegram_html(
             t in al
             for t in (
                 "[STATE TRANSITION",
+                "[TIME-STAGNATION INFO",
                 "[TRAILING STOP LOCK",
                 "[AUTO-PAPER REGISTER",
                 "[TURBULENCE SHOCK",
@@ -7689,6 +7704,7 @@ def run_portfolio_walk_forward_backtest(
     trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
     trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
     cd_bars = 5
+    use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
 
     timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
@@ -7821,8 +7837,8 @@ def run_portfolio_walk_forward_backtest(
                         p["active_sl"] = lock
                         p["trailing_active"] = True
 
-            # F. Vertical time-stop (only if TP1 never hit)
-            if not p["tp1_hit"] and (t - p["entry_bar"]) >= max_hold:
+            # F. Optional vertical time-stop (OFF by default under Pure Spot rules)
+            if use_time_stop and not p["tp1_hit"] and (t - p["entry_bar"]) >= max_hold:
                 gross = p["shares"] * close_t
                 fee = gross * fee_side
                 cash += gross - fee
@@ -8027,6 +8043,7 @@ def run_cpcv_pbo_audit(
     cfg = config or DEFAULT_CONFIG
     fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
     max_pos = max(1, int(cfg.get("max_active_paper_positions", 5)))
+    use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
     n_bars = len(timeline)
     start_bar = 50
@@ -8090,7 +8107,7 @@ def run_cpcv_pbo_audit(
                     cash += po["shares"] * po["tp"] * (1.0 - fee_side)
                     del open_p[sym]
                     cd_until[sym] = t + 4
-                elif (t - po["entry_bar"]) >= hold_lim:
+                elif use_time_stop and (t - po["entry_bar"]) >= hold_lim:
                     cash += po["shares"] * close_t * (1.0 - fee_side)
                     del open_p[sym]
                     cd_until[sym] = t + 4
@@ -8273,10 +8290,11 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
     contrib_str = ", ".join(
         f"`{x['symbol']}` (${x['net_pnl_usd']:+,.2f})" for x in res.get("top_contributors", [])
     ) or "N/A"
+    ts_policy = "ON" if config.get("auto_sell_time_stop_enabled", False) else "OFF (Pure Spot — keluar hanya via SL 1D-Close / TP1 / TP2 / ATR Trailing)"
     md_lines = [
         "# 📈 Quant Science v8.0 — Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
         "",
-        f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset)",
+        f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset) | **Time-Stop:** `{ts_policy}`",
         f"- **Modal Awal → Akhir (Net After-Fee `12.5 bps`):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{res.get('net_roi_pct'):+.2f}%`, CAGR `{res.get('cagr_pct')}%`)",
         f"- **Risk-Adjusted:** `MaxDD {res.get('max_drawdown_pct')}%` | `Calmar {res.get('calmar_ratio')}` | `Sharpe {res.get('sharpe_ratio')}` | `Sortino {res.get('sortino_ratio')}` | `Profit Factor {res.get('profit_factor')}`",
         f"- **Statistik Trade:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | Total Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}`",
@@ -8364,7 +8382,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         for a in radar_alerts
         if any(
             tag in a
-            for tag in ("[STATE TRANSITION", "[TRAILING STOP LOCK", "[PAPER SIM DCA", "[WICK WARNING", "[TIME-STOP")
+            for tag in ("[STATE TRANSITION", "[TRAILING STOP LOCK", "[PAPER SIM DCA", "[WICK WARNING", "[TIME-STOP", "[TIME-STAGNATION INFO")
         )
     ]
 

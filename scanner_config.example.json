@@ -22,6 +22,8 @@
   "max_cross_exchange_disp_bps": 75.0,
   "hmm_stress_haircut_threshold_pct": 55.0,
   "hrp_enabled": true,
+  "auto_sell_time_stop_enabled": false,
+  "stagnation_alert_days": 45,
   "daily_schedule_time_local": "07:05",
   "run_monthly_discovery_on_day": 1,
   "notifications": {
