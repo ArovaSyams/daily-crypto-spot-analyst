@@ -1,0 +1,12 @@
+# Secrets & live local notifications config (contains Telegram bot token / chat_id)
+scanner_config.json
+
+# Runtime caches & IDE artifacts
+cache/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.idea/
+.DS_Store
+Thumbs.db

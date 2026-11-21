@@ -1,0 +1,139 @@
+{
+  "timezone": "UTC",
+  "blackout_days_before": 2,
+  "warning_days_before": 7,
+  "events": [
+    {
+      "date": "2026-12-09",
+      "name": "FOMC Interest Rate Decision & Dot Plot (Dec 8-9, 2026)",
+      "severity": "HIGH",
+      "notes": "CME FedWatch mengindikasikan ~90-94% probabilitas kenaikan +25 bps (ke 4.00%-4.25%)."
+    },
+    {
+      "date": "2026-12-15",
+      "name": "US CPI Inflation Release (November 2026 data)",
+      "severity": "HIGH",
+      "notes": "Rilis data inflasi AS; sensitif terhadap arah yield Treasury dan Dolar AS."
+    },
+    {
+      "date": "2027-01-13",
+      "name": "US CPI Inflation Release (December 2026 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-01-27",
+      "name": "FOMC Interest Rate Decision (Jan 26-27, 2027)",
+      "severity": "HIGH",
+      "notes": "Rapat kebijakan suku bunga The Fed pertama di 2027."
+    },
+    {
+      "date": "2027-02-11",
+      "name": "US CPI Inflation Release (January 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-03-10",
+      "name": "US CPI Inflation Release (February 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-03-17",
+      "name": "FOMC Interest Rate Decision & SEP (Mar 16-17, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC + Summary of Economic Projections (Dot Plot)."
+    },
+    {
+      "date": "2027-04-13",
+      "name": "US CPI Inflation Release (March 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-04-28",
+      "name": "FOMC Interest Rate Decision (Apr 27-28, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC policy statement 2:00 PM ET."
+    },
+    {
+      "date": "2027-05-12",
+      "name": "US CPI Inflation Release (April 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-06-09",
+      "name": "FOMC Interest Rate Decision & SEP (Jun 8-9, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC + Summary of Economic Projections (Dot Plot)."
+    },
+    {
+      "date": "2027-06-10",
+      "name": "US CPI Inflation Release (May 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-07-14",
+      "name": "US CPI Inflation Release (June 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-07-28",
+      "name": "FOMC Interest Rate Decision (Jul 27-28, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC policy statement 2:00 PM ET."
+    },
+    {
+      "date": "2027-08-11",
+      "name": "US CPI Inflation Release (July 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-09-14",
+      "name": "US CPI Inflation Release (August 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-09-15",
+      "name": "FOMC Interest Rate Decision & SEP (Sep 14-15, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC + Summary of Economic Projections (Dot Plot)."
+    },
+    {
+      "date": "2027-10-14",
+      "name": "US CPI Inflation Release (September 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-10-27",
+      "name": "FOMC Interest Rate Decision (Oct 26-27, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC policy statement 2:00 PM ET."
+    },
+    {
+      "date": "2027-11-10",
+      "name": "US CPI Inflation Release (October 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    },
+    {
+      "date": "2027-12-08",
+      "name": "FOMC Interest Rate Decision & SEP (Dec 7-8, 2027)",
+      "severity": "HIGH",
+      "notes": "FOMC + Summary of Economic Projections (Dot Plot)."
+    },
+    {
+      "date": "2027-12-10",
+      "name": "US CPI Inflation Release (November 2027 data)",
+      "severity": "HIGH",
+      "notes": "BLS CPI release 8:30 AM ET."
+    }
+  ]
+}

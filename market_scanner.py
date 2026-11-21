@@ -1,0 +1,8462 @@
+#!/usr/bin/env python3
+"""Quant Science v8.0 — Econometric Market Scanner, VPIN Orderflow Toxicity, Multi-Exchange Dispersion,
+2-State Gaussian HMM Regime, Realized Vol Term-Structure Cone, Conformal TP/SL Intervals,
+Hierarchical Risk Parity (HRP), CPCV/PBO Anti-Overfitting Audit, Wyckoff SFP & TTM Squeeze,
+Deflated Sharpe Ratio, Fama-French 3-Factor Residual Alpha, Left-Tail Crash Correlation,
+Mahalanobis Turbulence Index, Spearman Rank IC Self-Audit, and Dynamic OU Holding Horizons (stdlib only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import html
+import itertools
+import json
+import math
+import os
+import random
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "scanner_config.json"
+WATCHLIST_PATH = BASE_DIR / "watchlist_state.json"
+PAPER_WALLET_PATH = BASE_DIR / "paper_wallet.json"
+MACRO_CALENDAR_PATH = BASE_DIR / "macro_calendar.json"
+LATEST_SCAN_PATH = BASE_DIR / "latest_scan.json"
+DISCOVERY_LATEST_PATH = BASE_DIR / "discovery_latest.json"
+DASHBOARD_PATH = BASE_DIR / "DASHBOARD.md"
+PORTFOLIO_BACKTEST_MD_PATH = BASE_DIR / "PORTFOLIO_BACKTEST.md"
+PORTFOLIO_BACKTEST_JSON_PATH = BASE_DIR / "portfolio_backtest_latest.json"
+CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
+REPORTS_DIR = BASE_DIR / "reports"
+HISTORY_DIR = BASE_DIR / "history"
+SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
+TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
+
+USER_AGENT = "DailyCryptoSpotAnalyst/8.0"
+_CACHE_LOCK = threading.Lock()
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "version": "8.0.0",
+    "auto_paper_enabled": True,
+    "auto_paper_top_n": 1,
+    "max_active_paper_positions": 5,
+    "max_positions_per_sector": 2,
+    "paper_fee_bps": 12.5,
+    "deduct_fees_from_cash": False,
+    "trailing_stop_activation_progress": 0.50,
+    "trailing_stop_atr_mult": 1.5,
+    "drawdown_circuit_breaker_pct": -5.0,
+    "drawdown_alloc_multiplier": 0.50,
+    "turbulence_percentile_threshold": 92.0,
+    "turbulence_alloc_multiplier": 0.70,
+    "tail_corr_threshold": 0.85,
+    "adaptive_ic_enabled": True,
+    "min_ic_snapshots": 10,
+    "max_orderbook_spread_bps": 35.0,
+    "min_orderbook_bid_depth_usd": 25000.0,
+    "max_organic_tvl_outflow_pct": -15.0,
+    "max_vpin_sell_toxicity": 0.48,
+    "max_cross_exchange_disp_bps": 75.0,
+    "hmm_stress_haircut_threshold_pct": 55.0,
+    "hrp_enabled": True,
+    "daily_schedule_time_local": "07:05",
+    "run_monthly_discovery_on_day": 1,
+    "notifications": {
+        "enabled": False,
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
+        "discord_webhook_url": "",
+        "notify_on_state_transition_only": False,
+    },
+}
+
+SECTOR_GROUPS: dict[str, set[str]] = {
+    "L1_HIGH_PERF": {"SOL", "AVAX", "NEAR", "SUI", "ADA", "TRX", "ETC"},
+    "L1_ENTERPRISE_PAY": {"HBAR", "ALGO", "XLM", "DOT", "ATOM", "XRP", "QNT", "BCH", "LTC", "ZEC", "ZRO"},
+    "L2_MODULAR": {"ARB", "POL", "OP", "TIA"},
+    "INFRA_COMPUTE_STORAGE": {"LINK", "RENDER", "TAO", "FIL", "ICP", "UNI"},
+}
+
+UNIVERSE: list[dict[str, Any]] = [
+    {
+        "symbol": "BTC",
+        "name": "Bitcoin",
+        "coingecko_id": "bitcoin",
+        "binance_symbol": "BTCUSDT",
+        "category": "Layer 1 (PoW Benchmark)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Bitcoin"],
+        "llama_fee_slugs": ["bitcoin"],
+        "github_repo": "bitcoin/bitcoin",
+        "benchmark": True,
+        "shariah_note": "CoinGecko #1. Benchmark crypto aset PoW Layer-1; status kepemilikan spot komoditas digital halal.",
+    },
+    {
+        "symbol": "ETH",
+        "name": "Ethereum",
+        "coingecko_id": "ethereum",
+        "binance_symbol": "ETHUSDT",
+        "category": "Layer 1 (Smart Contract Benchmark)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Ethereum"],
+        "llama_fee_slugs": ["ethereum"],
+        "github_repo": "ethereum/go-ethereum",
+        "benchmark": True,
+        "shariah_note": "CoinGecko #2. Infrastruktur smart contract Layer-1 utama; kepemilikan spot komoditas jaringan halal.",
+    },
+    {
+        "symbol": "XRP",
+        "name": "XRP",
+        "coingecko_id": "ripple",
+        "binance_symbol": "XRPUSDT",
+        "category": "Payment Settlement",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["XRPL"],
+        "llama_fee_slugs": ["xrpl"],
+        "github_repo": "XRPLF/rippled",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #6. Jaringan settlement & pembayaran lintas-negara XRPL; Stage-2 halal spot non-ribawi.",
+    },
+    {
+        "symbol": "SOL",
+        "name": "Solana",
+        "coingecko_id": "solana",
+        "binance_symbol": "SOLUSDT",
+        "category": "Layer 1 (High Performance)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Solana"],
+        "llama_fee_slugs": ["solana"],
+        "github_repo": "anza-xyz/agave",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #7. Infrastruktur Layer-1 throughput tinggi (PoH/PoS); Stage-2 halal spot.",
+    },
+    {
+        "symbol": "TRX",
+        "name": "TRON",
+        "coingecko_id": "tron",
+        "binance_symbol": "TRXUSDT",
+        "category": "Layer 1 (Settlement)",
+        "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
+        "llama_chain_names": ["Tron"],
+        "llama_fee_slugs": ["tron"],
+        "github_repo": "tronprotocol/java-tron",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #8. Jaringan Layer-1 throughput tinggi; TIER_2 spot check (pantau porsi aktivitas DeFi/stablecoin).",
+    },
+    {
+        "symbol": "ZEC",
+        "name": "Zcash",
+        "coingecko_id": "zcash",
+        "binance_symbol": "ZECUSDT",
+        "category": "PoW Digital Cash",
+        "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
+        "llama_chain_names": [],
+        "llama_fee_slugs": [],
+        "github_repo": "zcash/zcash",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #11. Sharlife/ShariaQuant Stage-2 Halal PoW digital cash; spot compliant dengan catatan fitur privasi.",
+    },
+    {
+        "symbol": "LINK",
+        "name": "Chainlink",
+        "coingecko_id": "chainlink",
+        "binance_symbol": "LINKUSDT",
+        "category": "Oracle & Middleware Infra",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": [],
+        "llama_fee_slugs": ["chainlink"],
+        "github_repo": "smartcontractkit/chainlink",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #16. Infrastruktur oracle terdesentralisasi & protokol pesan CCIP; Stage-2 halal.",
+    },
+    {
+        "symbol": "ADA",
+        "name": "Cardano",
+        "coingecko_id": "cardano",
+        "binance_symbol": "ADAUSDT",
+        "category": "Layer 1 (Smart Contract)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Cardano"],
+        "llama_fee_slugs": ["cardano"],
+        "github_repo": "IntersectMBO/cardano-node",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #18. Platform smart contract PoS berbasis riset peer-reviewed (Ouroboros); Stage-2 halal.",
+    },
+    {
+        "symbol": "XLM",
+        "name": "Stellar",
+        "coingecko_id": "stellar",
+        "binance_symbol": "XLMUSDT",
+        "category": "Payment Settlement",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Stellar"],
+        "llama_fee_slugs": ["stellar"],
+        "github_repo": "stellar/stellar-core",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #20. Infrastruktur remitansi & tokenisasi tersertifikasi Shariah (Shariyah Review Bureau).",
+    },
+    {
+        "symbol": "BCH",
+        "name": "Bitcoin Cash",
+        "coingecko_id": "bitcoin-cash",
+        "binance_symbol": "BCHUSDT",
+        "category": "Layer 1 (PoW Payments)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": [],
+        "llama_fee_slugs": ["bitcoin-cash"],
+        "github_repo": "bitcoin-cash-node/bitcoin-cash-node",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #22. PoW peer-to-peer digital cash fork Bitcoin; Stage-2 halal spot commodity.",
+    },
+    {
+        "symbol": "NEAR",
+        "name": "NEAR Protocol",
+        "coingecko_id": "near",
+        "binance_symbol": "NEARUSDT",
+        "category": "Layer 1 (AI & Sharding)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Near"],
+        "llama_fee_slugs": ["near"],
+        "github_repo": "near/nearcore",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #23. Layer-1 sharded berfokus AI & abstraksi rantai; Stage-2 halal spot.",
+    },
+    {
+        "symbol": "LTC",
+        "name": "Litecoin",
+        "coingecko_id": "litecoin",
+        "binance_symbol": "LTCUSDT",
+        "category": "Layer 1 (PoW Payments)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Litecoin"],
+        "llama_fee_slugs": ["litecoin"],
+        "github_repo": "litecoin-project/litecoin",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #24. Jaringan pembayaran PoW klasik (Scrypt) dengan likuiditas spot mendalam; Stage-2 halal.",
+    },
+    {
+        "symbol": "AVAX",
+        "name": "Avalanche",
+        "coingecko_id": "avalanche-2",
+        "binance_symbol": "AVAXUSDT",
+        "category": "Layer 1 (Subnets)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Avalanche"],
+        "llama_fee_slugs": ["avalanche"],
+        "github_repo": "ava-labs/avalanchego",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #26. Platform subnet Layer-1 konsensus cepat untuk aplikasi enterprise/Web3; Stage-2 halal.",
+    },
+    {
+        "symbol": "SUI",
+        "name": "Sui",
+        "coingecko_id": "sui",
+        "binance_symbol": "SUIUSDT",
+        "category": "Layer 1 (Move High Perf)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Sui"],
+        "llama_fee_slugs": ["sui"],
+        "github_repo": "MystenLabs/sui",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #31. Layer-1 berbasis bahasa Move dengan eksekusi paralel; Stage-2 halal.",
+    },
+    {
+        "symbol": "UNI",
+        "name": "Uniswap",
+        "coingecko_id": "uniswap",
+        "binance_symbol": "UNIUSDT",
+        "category": "Spot Protocol Infra",
+        "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
+        "llama_chain_names": [],
+        "llama_fee_slugs": ["uniswap"],
+        "github_repo": "Uniswap/v4-core",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #32. Sharlife/PIF Stage-2 TIER_2 halal spot governance token saja (hindari LP berbunga/margin).",
+    },
+    {
+        "symbol": "HBAR",
+        "name": "Hedera",
+        "coingecko_id": "hedera-hashgraph",
+        "binance_symbol": "HBARUSDT",
+        "category": "Enterprise DLT",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Hedera"],
+        "llama_fee_slugs": ["hedera"],
+        "github_repo": "hiero-ledger/hiero-consensus-node",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #37. DLT Hashgraph tata kelola dewan korporasi & utilitas settlement halal.",
+    },
+    {
+        "symbol": "TAO",
+        "name": "Bittensor",
+        "coingecko_id": "bittensor",
+        "binance_symbol": "TAOUSDT",
+        "category": "Decentralized AI Infra",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": [],
+        "llama_fee_slugs": [],
+        "github_repo": "RaoFoundation/bittensor",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #40. Jaringan komputasi AI peer-to-peer terdesentralisasi; Stage-2 utilitas murni halal.",
+    },
+    {
+        "symbol": "QNT",
+        "name": "Quant",
+        "coingecko_id": "quant-network",
+        "binance_symbol": "QNTUSDT",
+        "category": "Enterprise Interoperability",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": [],
+        "llama_fee_slugs": [],
+        "github_repo": "",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #43. Token lisensi & gateway interoperabilitas enterprise Overledger; Stage-2 halal.",
+    },
+    {
+        "symbol": "DOT",
+        "name": "Polkadot",
+        "coingecko_id": "polkadot",
+        "binance_symbol": "DOTUSDT",
+        "category": "Layer 0 (Relay Chain)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Moonbeam", "Acala", "Hydration", "Astar"],
+        "llama_fee_slugs": ["polkadot"],
+        "github_repo": "paritytech/polkadot-sdk",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #61. Infrastruktur Layer-0 multichain relay & parachain; Stage-2 halal.",
+    },
+    {
+        "symbol": "ICP",
+        "name": "Internet Computer",
+        "coingecko_id": "internet-computer",
+        "binance_symbol": "ICPUSDT",
+        "category": "Decentralized Cloud",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["ICP"],
+        "llama_fee_slugs": [],
+        "github_repo": "dfinity/ic",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #62. Infrastruktur cloud compute terdesentralisasi on-chain (canisters); Stage-2 halal.",
+    },
+    {
+        "symbol": "ETC",
+        "name": "Ethereum Classic",
+        "coingecko_id": "ethereum-classic",
+        "binance_symbol": "ETCUSDT",
+        "category": "Layer 1 (PoW EVM)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["EthereumClassic"],
+        "llama_fee_slugs": [],
+        "github_repo": "etclabscore/core-geth",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #71. PoW immutable EVM Layer-1 original chain; Stage-2 halal.",
+    },
+    {
+        "symbol": "POL",
+        "name": "POL (ex-MATIC)",
+        "coingecko_id": "polygon-ecosystem-token",
+        "binance_symbol": "POLUSDT",
+        "category": "Layer 2 / AggLayer",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Polygon"],
+        "llama_fee_slugs": ["polygon"],
+        "github_repo": "0xPolygon/bor",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #74. Token gas & agregasi likuiditas AggLayer ekosistem Polygon; Stage-2 halal.",
+    },
+    {
+        "symbol": "ARB",
+        "name": "Arbitrum",
+        "coingecko_id": "arbitrum",
+        "binance_symbol": "ARBUSDT",
+        "category": "Layer 2 (Optimistic Rollup)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Arbitrum"],
+        "llama_fee_slugs": ["arbitrum"],
+        "github_repo": "OffchainLabs/nitro",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #75. Optimistic Rollup Layer-2 Ethereum berkapasitas besar; Stage-2 halal.",
+    },
+    {
+        "symbol": "RENDER",
+        "name": "Render",
+        "coingecko_id": "render-token",
+        "binance_symbol": "RENDERUSDT",
+        "category": "Decentralized GPU AI",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": [],
+        "llama_fee_slugs": [],
+        "github_repo": "rndr-network/RNPs",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #82. Jaringan GPU compute & rendering AI terdesentralisasi; Stage-2 utilitas murni halal.",
+    },
+    {
+        "symbol": "ALGO",
+        "name": "Algorand",
+        "coingecko_id": "algorand",
+        "binance_symbol": "ALGOUSDT",
+        "category": "Layer 1 (Pure PoS)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["Algorand"],
+        "llama_fee_slugs": ["algorand"],
+        "github_repo": "algorand/go-algorand",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #84. Pure PoS Layer-1 tersertifikasi Shariah untuk tokenisasi & pembayaran institusional.",
+    },
+    {
+        "symbol": "ATOM",
+        "name": "Cosmos Hub",
+        "coingecko_id": "cosmos",
+        "binance_symbol": "ATOMUSDT",
+        "category": "Interchain Hub (IBC)",
+        "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+        "llama_chain_names": ["CosmosHub"],
+        "llama_fee_slugs": [],
+        "github_repo": "cosmos/gaia",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #86. Interchain Hub protokol IBC untuk komunikasi lintas blockchain; Stage-2 halal.",
+    },
+    {
+        "symbol": "ZRO",
+        "name": "LayerZero",
+        "coingecko_id": "layerzero",
+        "binance_symbol": "ZROUSDT",
+        "category": "Omnichain Messaging",
+        "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
+        "llama_chain_names": [],
+        "llama_fee_slugs": ["layerzero"],
+        "github_repo": "LayerZero-Labs/LayerZero-v2",
+        "benchmark": False,
+        "shariah_note": "CoinGecko #99. Sharlife/ShariaQuant (~85/100) Stage-2 halal infrastruktur messaging omnichain spot.",
+    },
+]
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Write text atomically via a temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def load_json(path: Path, default: Any) -> Any:
+    """Safely load JSON file or return default."""
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json(path: Path, data: Any) -> None:
+    """Write formatted JSON atomically."""
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def save_cache_json(path: Path, data: Any) -> None:
+    """Write compact cache JSON atomically without indentation whitespace."""
+    atomic_write_text(path, json.dumps(data, separators=(",", ":"), ensure_ascii=False))
+
+
+def load_scanner_config() -> dict[str, Any]:
+    """Load scanner_config.json merged over DEFAULT_CONFIG."""
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    raw = load_json(CONFIG_PATH, {})
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k == "notifications" and isinstance(v, dict):
+                cfg["notifications"].update(v)
+            else:
+                cfg[k] = v
+    return cfg
+
+
+def append_jsonl(path: Path, record: dict[str, Any], dedupe_key: str | None = None) -> None:
+    """Append a JSON line atomically, optionally deduplicating existing entries on dedupe_key."""
+    rows: list[dict[str, Any]] = []
+    if path.exists():
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    rows.append(parsed)
+            except json.JSONDecodeError:
+                continue
+    if dedupe_key and dedupe_key in record:
+        target_val = record[dedupe_key]
+        rows = [r for r in rows if r.get(dedupe_key) != target_val]
+    rows.append(record)
+    atomic_write_text(path, "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+
+
+def http_get_json_resilient(
+    url: str,
+    cache_key: str | None = None,
+    timeout: int = 10,
+    max_retries: int = 3,
+    warnings_out: list[str] | None = None,
+    cache_store: dict[str, Any] | None = None,
+) -> Any:
+    """GET JSON with exponential backoff retry and optional disk-cache fallback."""
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if cache_key and cache_store is not None:
+                with _CACHE_LOCK:
+                    cache_store[cache_key] = {
+                        "timestamp": time.time(),
+                        "iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "data": data,
+                    }
+            return data
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code not in (429, 500, 502, 503, 504):
+                break
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            last_err = exc
+
+        if attempt < max_retries - 1:
+            time.sleep(0.5 * (2**attempt))
+
+    if cache_key and cache_store is not None:
+        with _CACHE_LOCK:
+            cached = cache_store.get(cache_key)
+        if isinstance(cached, dict) and "data" in cached:
+            age_hrs = (time.time() - float(cached.get("timestamp", 0))) / 3600.0
+            if warnings_out is not None:
+                stale_tag = " [STALE CACHE WARNING >24h]" if age_hrs > 24.0 else ""
+                warnings_out.append(
+                    f"[CACHE FALLBACK]{stale_tag} Menggunakan cache lokal untuk `{cache_key}` (usia {age_hrs:.1f} jam; error: {last_err})"
+                )
+            return cached["data"]
+
+    if warnings_out is not None and last_err is not None:
+        warnings_out.append(f"[API ERROR] Gagal mengambil `{cache_key or url}`: {last_err}")
+    return None
+
+
+def fetch_fng(cache_store: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
+    """Fetch Alternative.me Crypto Fear & Greed Index."""
+    data = http_get_json_resilient(
+        "https://api.alternative.me/fng/?limit=7",
+        cache_key="fng",
+        timeout=10,
+        warnings_out=warnings,
+        cache_store=cache_store,
+    )
+    entries = data.get("data", []) if isinstance(data, dict) else []
+    if not entries:
+        return {"value": None, "classification": "Unavailable", "prev_value": None, "delta_1d": 0}
+    latest = entries[0]
+    prev = entries[1] if len(entries) > 1 else latest
+    return {
+        "value": int(latest["value"]),
+        "classification": latest.get("value_classification", "Unknown"),
+        "prev_value": int(prev["value"]),
+        "delta_1d": int(latest["value"]) - int(prev["value"]),
+    }
+
+
+def fetch_global_macro_and_funding(
+    cache_store: dict[str, Any],
+    warnings: list[str],
+    cg_markets: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Fetch multi-source global dominance (CoinGecko -> CoinPaprika -> MarketCap fallback) & BTC funding thermometer."""
+    cg_global = http_get_json_resilient(
+        "https://api.coingecko.com/api/v3/global",
+        cache_key="cg_global",
+        timeout=8,
+        max_retries=2,
+        warnings_out=None,
+        cache_store=cache_store,
+    )
+    pct_map = (
+        cg_global.get("data", {}).get("market_cap_percentage", {})
+        if isinstance(cg_global, dict)
+        else {}
+    )
+    btc_dom = round(float(pct_map["btc"]), 2) if pct_map.get("btc") is not None else None
+    usdt_dom = float(pct_map.get("usdt") or 0.0)
+    usdc_dom = float(pct_map.get("usdc") or 0.0)
+    stable_dom = round(usdt_dom + usdc_dom, 2) if (usdt_dom > 0.0 or usdc_dom > 0.0) else None
+
+    if btc_dom is None:
+        cp_global = http_get_json_resilient(
+            "https://api.coinpaprika.com/v1/global",
+            cache_key="cp_global",
+            timeout=6,
+            max_retries=1,
+            warnings_out=None,
+            cache_store=cache_store,
+        )
+        if isinstance(cp_global, dict) and cp_global.get("bitcoin_dominance_percentage") is not None:
+            try:
+                btc_dom = round(float(cp_global["bitcoin_dominance_percentage"]), 2)
+            except (TypeError, ValueError):
+                btc_dom = None
+
+    if isinstance(cg_markets, dict) and cg_markets and (btc_dom is None or stable_dom is None):
+        total_mcap = sum(
+            float(row.get("market_cap") or 0.0)
+            for row in cg_markets.values()
+            if isinstance(row, dict)
+        )
+        if total_mcap > 0.0:
+            if btc_dom is None:
+                btc_mcap = float((cg_markets.get("bitcoin") or {}).get("market_cap") or 0.0)
+                if btc_mcap > 0.0:
+                    btc_dom = round((btc_mcap / total_mcap) * 100.0, 2)
+            if stable_dom is None:
+                usdt_mcap = float((cg_markets.get("tether") or {}).get("market_cap") or 0.0)
+                usdc_mcap = float((cg_markets.get("usd-coin") or {}).get("market_cap") or 0.0)
+                if usdt_mcap > 0.0 or usdc_mcap > 0.0:
+                    stable_dom = round(((usdt_mcap + usdc_mcap) / total_mcap) * 100.0, 2)
+
+    if btc_dom is None:
+        warnings.append(
+            "[API FALLBACK] Gagal memuat BTC Dominance dari CoinGecko Global dan CoinPaprika — kompas dominasi tidak lengkap."
+        )
+
+    # Read-only derivatives sentiment thermometer (trading remains 100% Spot Halal)
+    funding_raw = http_get_json_resilient(
+        "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT",
+        cache_key="btc_funding_rate",
+        timeout=5,
+        max_retries=1,
+        warnings_out=None,
+        cache_store=cache_store,
+    )
+    btc_funding_pct = None
+    if isinstance(funding_raw, dict) and funding_raw.get("lastFundingRate") is not None:
+        try:
+            btc_funding_pct = round(float(funding_raw["lastFundingRate"]) * 100.0, 4)
+        except (TypeError, ValueError):
+            btc_funding_pct = None
+
+    if btc_funding_pct is None:
+        crowding = "UNAVAILABLE"
+    elif btc_funding_pct >= 0.05:
+        crowding = "LONG_CROWDED_EUPHORIA"
+    elif btc_funding_pct <= -0.02:
+        crowding = "SHORT_CROWDED_SQUEEZE_SETUP"
+    else:
+        crowding = "NEUTRAL_FUNDING"
+
+    return {
+        "btc_dominance_pct": btc_dom,
+        "stable_dominance_pct": stable_dom,
+        "btc_funding_rate_pct": btc_funding_pct,
+        "derivatives_crowding": crowding,
+    }
+
+
+def fetch_coingecko_markets(
+    ids: list[str], cache_store: dict[str, Any], warnings: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Fetch CoinGecko market snapshots keyed by coingecko_id."""
+    if not ids:
+        return {}
+    joined = urllib.parse.quote(",".join(ids))
+    url = (
+        "https://api.coingecko.com/api/v3/coins/markets"
+        f"?vs_currency=usd&ids={joined}&order=market_cap_desc"
+        "&per_page=50&page=1&sparkline=false&price_change_percentage=24h,7d,30d"
+    )
+    rows = http_get_json_resilient(
+        url,
+        cache_key="coingecko_markets",
+        timeout=12,
+        warnings_out=warnings,
+        cache_store=cache_store,
+    )
+    if not isinstance(rows, list):
+        return {}
+    return {row["id"]: row for row in rows if isinstance(row, dict) and "id" in row}
+
+
+def _fetch_binance_paginated(symbol: str, interval: str, limit: int, base_url: str) -> list[dict[str, float]]:
+    """Fetch up to `limit` candles from a single Binance host via endTime pagination."""
+    all_raw: list[list[Any]] = []
+    seen_ts: set[int] = set()
+    end_time: int | None = None
+    remaining = max(1, int(limit))
+
+    while remaining > 0:
+        batch = min(remaining, 1000)
+        url = f"{base_url}?symbol={symbol}&interval={interval}&limit={batch}"
+        if end_time is not None:
+            url += f"&endTime={end_time}"
+        raw = http_get_json_resilient(url, timeout=10, max_retries=2)
+        if not isinstance(raw, list) or len(raw) == 0:
+            break
+        added = 0
+        for c in raw:
+            ts = int(c[0])
+            if ts not in seen_ts:
+                seen_ts.add(ts)
+                all_raw.append(c)
+                added += 1
+        if added == 0 or len(raw) < batch - 5:
+            break
+        remaining -= added
+        end_time = int(raw[0][0]) - 1
+
+    if not all_raw:
+        return []
+    all_raw.sort(key=lambda c: int(c[0]))
+    return [
+        {
+            "open_time": float(c[0]),
+            "open": float(c[1]),
+            "high": float(c[2]),
+            "low": float(c[3]),
+            "close": float(c[4]),
+            "volume": float(c[5]),
+            "quote_volume": float(c[7]),
+            "num_trades": float(c[8]) if len(c) > 8 else 0.0,
+            "taker_buy_base": float(c[9]) if len(c) > 9 else float(c[5]) * 0.5,
+            "taker_buy_quote": float(c[10]) if len(c) > 10 else float(c[7]) * 0.5,
+        }
+        for c in all_raw[-limit:]
+    ]
+
+
+def fetch_binance_klines(
+    symbol: str, interval: str, limit: int, cache_store: dict[str, Any], warnings: list[str]
+) -> tuple[list[dict[str, float]], str]:
+    """Fetch OHLCV + taker buy candles (paginated up to `limit`) with compact <=210-bar cache."""
+    binance_hosts = [
+        "https://data-api.binance.vision/api/v3/klines",
+        "https://api.binance.com/api/v3/klines",
+    ]
+    for base_url in binance_hosts:
+        candles = _fetch_binance_paginated(symbol, interval, limit, base_url)
+        if candles:
+            compact_cache = [
+                [
+                    c["open"],
+                    c["high"],
+                    c["low"],
+                    c["close"],
+                    round(c["quote_volume"], 2),
+                    round(c["taker_buy_quote"], 2),
+                ]
+                for c in candles[-210:]
+            ]
+            with _CACHE_LOCK:
+                cache_store[f"klines_{symbol}_{interval}"] = {
+                    "timestamp": time.time(),
+                    "iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "data": compact_cache,
+                }
+            return candles, "binance_spot"
+
+    bybit_interval = "D" if interval == "1d" else "W"
+    bybit_url = (
+        f"https://api.bybit.com/v5/market/kline?category=spot&symbol={symbol}"
+        f"&interval={bybit_interval}&limit={min(limit, 1000)}"
+    )
+    bb = http_get_json_resilient(bybit_url, timeout=10, max_retries=2)
+    bb_list = bb.get("result", {}).get("list", []) if isinstance(bb, dict) and bb.get("retCode") == 0 else []
+    if bb_list:
+        candles = [
+            {
+                "open_time": float(c[0]),
+                "open": float(c[1]),
+                "high": float(c[2]),
+                "low": float(c[3]),
+                "close": float(c[4]),
+                "volume": float(c[5]),
+                "quote_volume": float(c[6]),
+                "num_trades": 0.0,
+                "taker_buy_base": float(c[5]) * 0.5,
+                "taker_buy_quote": float(c[6]) * 0.5,
+            }
+            for c in reversed(bb_list)
+        ]
+        warnings.append(f"[EXCHANGE FALLBACK] {symbol} ({interval}) dialihkan ke Bybit Spot API.")
+        return candles, "bybit_spot"
+
+    with _CACHE_LOCK:
+        cached = cache_store.get(f"klines_{symbol}_{interval}")
+    if isinstance(cached, dict) and cached.get("data"):
+        warnings.append(f"[CACHE FALLBACK] {symbol} ({interval}) memakai cache lokal.")
+        unpacked = [
+            {
+                "open_time": 0.0,
+                "open": float(r[0]),
+                "high": float(r[1]),
+                "low": float(r[2]),
+                "close": float(r[3]),
+                "volume": 0.0,
+                "quote_volume": float(r[4]),
+                "num_trades": 0.0,
+                "taker_buy_base": 0.0,
+                "taker_buy_quote": float(r[5]),
+            }
+            if isinstance(r, list) and len(r) >= 6
+            else r
+            for r in cached["data"]
+        ]
+        return unpacked, "local_cache"
+
+    warnings.append(f"[DATA MISSING] Tidak ada data candle untuk {symbol} ({interval}).")
+    return [], "unavailable"
+
+
+def fetch_defillama_data(
+    cache_store: dict[str, Any], warnings: list[str]
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """Fetch DeFiLlama chain TVL and protocol fee summaries."""
+    chains_by_gecko: dict[str, dict[str, Any]] = {}
+    chains_by_name: dict[str, dict[str, Any]] = {}
+    fees_by_slug: dict[str, dict[str, Any]] = {}
+
+    def _index_chain(c: dict[str, Any]) -> None:
+        gid = (c.get("gecko_id") or "").lower()
+        cname = (c.get("name") or "").lower()
+        if gid and (gid not in chains_by_gecko or (c.get("tvl") or 0) > (chains_by_gecko[gid].get("tvl") or 0)):
+            chains_by_gecko[gid] = c
+        if cname and (cname not in chains_by_name or (c.get("tvl") or 0) > (chains_by_name[cname].get("tvl") or 0)):
+            chains_by_name[cname] = c
+
+    def _index_fee(p: dict[str, Any]) -> None:
+        slug = (p.get("slug") or "").lower()
+        name = (p.get("name") or "").lower()
+        if slug:
+            fees_by_slug[slug] = p
+        if name and name not in fees_by_slug:
+            fees_by_slug[name] = p
+
+    wanted_geckos = {(u.get("coingecko_id") or "").lower() for u in UNIVERSE if u.get("coingecko_id")}
+    wanted_chain_names = {n.lower() for u in UNIVERSE for n in u.get("llama_chain_names", [])}
+
+    chains = http_get_json_resilient(
+        "https://api.llama.fi/v2/chains",
+        timeout=12,
+        warnings_out=warnings,
+    )
+    if isinstance(chains, list):
+        filtered_chains = []
+        for c in chains:
+            if not isinstance(c, dict):
+                continue
+            _index_chain(c)
+            gid = (c.get("gecko_id") or "").lower()
+            cname = (c.get("name") or "").lower()
+            if gid in wanted_geckos or cname in wanted_chain_names:
+                filtered_chains.append(
+                    {"gecko_id": c.get("gecko_id"), "name": c.get("name"), "tvl": c.get("tvl")}
+                )
+        with _CACHE_LOCK:
+            cache_store["llama_chains_filtered"] = {
+                "timestamp": time.time(),
+                "iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "data": filtered_chains,
+            }
+    else:
+        with _CACHE_LOCK:
+            cached_chains = cache_store.get("llama_chains_filtered")
+        if isinstance(cached_chains, dict) and isinstance(cached_chains.get("data"), list):
+            warnings.append("[CACHE FALLBACK] Menggunakan cache lokal terfilter untuk `llama_chains_filtered`.")
+            for c in cached_chains["data"]:
+                if isinstance(c, dict):
+                    _index_chain(c)
+
+    fees_resp = http_get_json_resilient(
+        "https://api.llama.fi/overview/fees?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true&dataType=dailyFees",
+        timeout=15,
+        warnings_out=warnings,
+    )
+    wanted_slugs = {s.lower() for u in UNIVERSE for s in u.get("llama_fee_slugs", [])}
+    if isinstance(fees_resp, dict):
+        filtered_protocols = []
+        for p in fees_resp.get("protocols", []):
+            if not isinstance(p, dict):
+                continue
+            _index_fee(p)
+            slug = (p.get("slug") or "").lower()
+            name = (p.get("name") or "").lower()
+            if slug in wanted_slugs or name in wanted_slugs:
+                filtered_protocols.append(
+                    {
+                        "slug": p.get("slug"),
+                        "name": p.get("name"),
+                        "total24h": p.get("total24h"),
+                        "total7d": p.get("total7d"),
+                        "total30d": p.get("total30d"),
+                    }
+                )
+        with _CACHE_LOCK:
+            cache_store["llama_fees_filtered"] = {
+                "timestamp": time.time(),
+                "iso": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "data": filtered_protocols,
+            }
+    else:
+        with _CACHE_LOCK:
+            cached_fees = cache_store.get("llama_fees_filtered")
+        if isinstance(cached_fees, dict) and isinstance(cached_fees.get("data"), list):
+            warnings.append("[CACHE FALLBACK] Menggunakan cache lokal terfilter untuk `llama_fees_filtered`.")
+            for p in cached_fees["data"]:
+                if isinstance(p, dict):
+                    _index_fee(p)
+
+    return {"by_gecko": chains_by_gecko, "by_name": chains_by_name}, fees_by_slug
+
+
+def calc_sma(values: list[float], period: int) -> float | None:
+    """Calculate Simple Moving Average over the trailing period."""
+    if len(values) < period:
+        return None
+    return sum(values[-period:]) / period
+
+
+def calc_ema_series(values: list[float], period: int) -> list[float]:
+    """Calculate full Exponential Moving Average series."""
+    if len(values) < period:
+        return []
+    k = 2.0 / (period + 1)
+    sma_init = sum(values[:period]) / period
+    series = [sma_init]
+    for price in values[period:]:
+        series.append(price * k + series[-1] * (1.0 - k))
+    return series
+
+
+def calc_ema(values: list[float], period: int) -> float | None:
+    """Return latest EMA value."""
+    series = calc_ema_series(values, period)
+    return series[-1] if series else None
+
+
+def calc_rsi_series(closes: list[float], period: int = 14) -> list[float | None]:
+    """Calculate Wilder's smoothed RSI series aligned with closes length."""
+    n = len(closes)
+    result: list[float | None] = [None] * n
+    if n <= period:
+        return result
+
+    gains: list[float] = []
+    losses: list[float] = []
+    for i in range(1, period + 1):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+
+    def to_rsi(ag: float, al: float) -> float:
+        if al == 0.0:
+            return 100.0 if ag > 0.0 else 50.0
+        rs = ag / al
+        return 100.0 - (100.0 / (1.0 + rs))
+
+    result[period] = to_rsi(avg_gain, avg_loss)
+    for i in range(period + 1, n):
+        diff = closes[i] - closes[i - 1]
+        gain = max(diff, 0.0)
+        loss = max(-diff, 0.0)
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+        result[i] = to_rsi(avg_gain, avg_loss)
+
+    return result
+
+
+def calc_macd(closes: list[float]) -> dict[str, float | None]:
+    """Calculate MACD (12, 26, 9) latest line, signal, and histogram."""
+    if len(closes) < 35:
+        return {"line": None, "signal": None, "histogram": None}
+    ema12 = calc_ema_series(closes, 12)
+    ema26 = calc_ema_series(closes, 26)
+    offset = len(ema12) - len(ema26)
+    macd_line_series = [ema12[i + offset] - ema26[i] for i in range(len(ema26))]
+    signal_series = calc_ema_series(macd_line_series, 9)
+    if not signal_series:
+        return {"line": None, "signal": None, "histogram": None}
+    line = macd_line_series[-1]
+    sig = signal_series[-1]
+    return {"line": line, "signal": sig, "histogram": line - sig}
+
+
+def calc_atr(highs: list[float], lows: list[float], closes: list[float], period: int = 14) -> float | None:
+    """Calculate Wilder's Average True Range (ATR)."""
+    if len(closes) <= period or len(highs) != len(closes) or len(lows) != len(closes):
+        return None
+    trs: list[float] = []
+    for i in range(1, len(closes)):
+        tr = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        trs.append(tr)
+    if len(trs) < period:
+        return None
+    atr = sum(trs[:period]) / period
+    for tr in trs[period:]:
+        atr = (atr * (period - 1) + tr) / period
+    return atr
+
+
+def calc_spot_cvd_metrics(closed_k1d: list[dict[str, float]]) -> dict[str, Any]:
+    """Compute Spot Cumulative Volume Delta (CVD) and 7D taker buy absorption."""
+    if len(closed_k1d) < 7:
+        return {
+            "taker_buy_ratio_7d": None,
+            "taker_buy_pct_7d": None,
+            "cvd_net_7d_usd": None,
+            "cvd_absorption": False,
+        }
+
+    deltas: list[float] = []
+    cvd_series: list[float] = []
+    running = 0.0
+    for c in closed_k1d:
+        qv = c["quote_volume"]
+        tbq = c.get("taker_buy_quote", qv * 0.5)
+        delta_usd = 2.0 * tbq - qv
+        deltas.append(delta_usd)
+        running += delta_usd
+        cvd_series.append(running)
+
+    q7 = sum(c["quote_volume"] for c in closed_k1d[-7:])
+    tb7 = sum(c.get("taker_buy_quote", c["quote_volume"] * 0.5) for c in closed_k1d[-7:])
+    ratio_7d = (tb7 / q7) if q7 > 0 else 0.5
+    pct_7d = round(ratio_7d * 100.0, 1)
+    net_7d = round(sum(deltas[-7:]), 0)
+
+    absorption = False
+    if len(closed_k1d) >= 30:
+        recent_idx = min(range(len(closed_k1d) - 10, len(closed_k1d)), key=lambda i: closed_k1d[i]["low"])
+        prev_idx = min(range(len(closed_k1d) - 30, len(closed_k1d) - 10), key=lambda i: closed_k1d[i]["low"])
+        min_low_last_10 = closed_k1d[recent_idx]["low"]
+        min_low_prev_20 = closed_k1d[prev_idx]["low"]
+        min_low_last_20 = min(c["low"] for c in closed_k1d[-20:])
+        divergence_cvd = (min_low_last_10 <= min_low_prev_20 * 1.02) and (cvd_series[recent_idx] > cvd_series[prev_idx])
+        passive_bid_support = (pct_7d >= 50.8) and (closed_k1d[-1]["close"] <= min_low_last_20 * 1.06)
+        absorption = bool(divergence_cvd or passive_bid_support)
+
+    return {
+        "taker_buy_ratio_7d": round(ratio_7d, 4),
+        "taker_buy_pct_7d": pct_7d,
+        "cvd_net_7d_usd": net_7d,
+        "cvd_absorption": absorption,
+    }
+
+
+def calc_wyckoff_sfp(closed_k1d: list[dict[str, float]]) -> dict[str, Any]:
+    """Detect confirmed bullish Swing Failure Pattern / Wyckoff Spring across recent 3 closed daily bars."""
+    empty = {
+        "wyckoff_sfp_bullish": False,
+        "sfp_wick_ratio": None,
+        "sfp_vol_ratio": None,
+        "sfp_sweep_level": None,
+    }
+    if len(closed_k1d) < 35:
+        return empty
+
+    n = len(closed_k1d)
+    for idx in range(n - 3, n):
+        c = closed_k1d[idx]
+        prior_low_30 = min(x["low"] for x in closed_k1d[idx - 30 : idx])
+        swept_below = c["low"] < prior_low_30
+        reclaimed_above = c["close"] > prior_low_30
+        if not (swept_below and reclaimed_above):
+            continue
+        c_open = c.get("open", c["close"])
+        body = max(abs(c["close"] - c_open), c["close"] * 0.002)
+        lower_wick = max(0.0, min(c_open, c["close"]) - c["low"])
+        wick_ratio = lower_wick / body if body > 0 else 0.0
+        avg_vol_20 = statistics.mean(x["quote_volume"] for x in closed_k1d[idx - 20 : idx])
+        vol_ratio = (c["quote_volume"] / avg_vol_20) if avg_vol_20 > 0 else 1.0
+        if (wick_ratio >= 1.25 and vol_ratio >= 1.15) or wick_ratio >= 1.50:
+            return {
+                "wyckoff_sfp_bullish": True,
+                "sfp_wick_ratio": round(wick_ratio, 2),
+                "sfp_vol_ratio": round(vol_ratio, 2),
+                "sfp_sweep_level": round(prior_low_30, 4),
+            }
+    return empty
+
+
+def calc_anchored_vwap(
+    highs: list[float], lows: list[float], closes: list[float], quote_vols: list[float]
+) -> dict[str, float | None]:
+    """Compute Anchored VWAP from 90D High and 52W Low structural pivots."""
+    n = len(closes)
+    if n == 0 or len(quote_vols) != n:
+        return {"avwap_90d_high": None, "avwap_52w_low": None}
+
+    def _avwap_from(start_idx: int) -> float:
+        num = 0.0
+        den = 0.0
+        for i in range(start_idx, n):
+            tp = (highs[i] + lows[i] + closes[i]) / 3.0
+            qv = quote_vols[i]
+            num += tp * qv
+            den += qv
+        return (num / den) if den > 0 else closes[start_idx]
+
+    start_90 = max(0, n - 90)
+    idx_90_hi = max(range(start_90, n), key=lambda i: highs[i])
+
+    start_250 = max(0, n - 250)
+    idx_52w_lo = min(range(start_250, n), key=lambda i: lows[i])
+
+    return {
+        "avwap_90d_high": round(_avwap_from(idx_90_hi), 4),
+        "avwap_52w_low": round(_avwap_from(idx_52w_lo), 4),
+    }
+
+
+def calc_poc_migration_and_avwap_band(
+    highs: list[float], lows: list[float], closes: list[float], quote_vols: list[float]
+) -> dict[str, Any]:
+    """Measure 60D->30D Point-of-Control migration and Capitulation Anchored VWAP reclaim."""
+    n = len(closes)
+    if n < 60 or len(quote_vols) != n:
+        return {
+            "poc_prior_60d": None,
+            "poc_recent_30d": None,
+            "poc_migration_pct": None,
+            "poc_accumulation_shift": False,
+            "avwap_capitulation": None,
+            "avwap_cap_reclaimed": False,
+        }
+
+    def _window_poc(win_h: list[float], win_l: list[float], win_c: list[float], win_qv: list[float]) -> float:
+        tps = [(h + l + c) / 3.0 for h, l, c in zip(win_h, win_l, win_c)]
+        lo_p = min(tps)
+        hi_p = max(tps)
+        tot_qv = sum(win_qv)
+        if hi_p <= lo_p or tot_qv <= 0:
+            return win_c[-1]
+        n_bins = 16
+        bins = [0.0] * n_bins
+        step = (hi_p - lo_p) / float(n_bins)
+        for tp, qv in zip(tps, win_qv):
+            b = min(n_bins - 1, max(0, int((tp - lo_p) / step)))
+            bins[b] += qv
+        best_b = max(range(n_bins), key=lambda k: bins[k])
+        return lo_p + (best_b + 0.5) * step
+
+    p_start = max(0, n - 90)
+    p_end = n - 30
+    poc_prior = _window_poc(highs[p_start:p_end], lows[p_start:p_end], closes[p_start:p_end], quote_vols[p_start:p_end])
+    poc_recent = _window_poc(highs[-30:], lows[-30:], closes[-30:], quote_vols[-30:])
+    mig_pct = round(((poc_recent - poc_prior) / poc_prior) * 100.0, 2) if poc_prior > 0 else None
+    acc_shift = bool(
+        mig_pct is not None and (mig_pct >= 2.0 or (closes[-1] >= poc_recent and mig_pct >= -3.0))
+    )
+
+    cap_start = n - 60
+    down_bars = [i for i in range(max(1, cap_start), n) if closes[i] <= closes[i - 1]]
+    idx_cap = max(down_bars, key=lambda i: quote_vols[i]) if down_bars else max(range(cap_start, n), key=lambda i: quote_vols[i])
+    num = sum(((highs[i] + lows[i] + closes[i]) / 3.0) * quote_vols[i] for i in range(idx_cap, n))
+    den = sum(quote_vols[i] for i in range(idx_cap, n))
+    avwap_cap = (num / den) if den > 0 else closes[idx_cap]
+
+    return {
+        "poc_prior_60d": round(poc_prior, 4),
+        "poc_recent_30d": round(poc_recent, 4),
+        "poc_migration_pct": mig_pct,
+        "poc_accumulation_shift": acc_shift,
+        "avwap_capitulation": round(avwap_cap, 4),
+        "avwap_cap_reclaimed": bool(closes[-1] >= avwap_cap),
+    }
+
+
+def calc_adx_and_bbw(highs: list[float], lows: list[float], closes: list[float]) -> dict[str, Any]:
+    """Compute Wilder ADX(14), +DI/-DI exhaustion flags, and Bollinger BandWidth Squeeze."""
+    period = 14
+    n = len(closes)
+    adx_res: dict[str, Any] = {
+        "adx_14": None,
+        "plus_di": None,
+        "minus_di": None,
+        "bear_trend_exhausting": False,
+        "falling_knife_risk": False,
+        "bbw_current": None,
+        "bbw_percentile": None,
+        "bbw_squeeze": False,
+    }
+
+    if n >= period * 2 + 2:
+        trs: list[float] = []
+        plus_dms: list[float] = []
+        minus_dms: list[float] = []
+        for i in range(1, n):
+            up_move = highs[i] - highs[i - 1]
+            down_move = lows[i - 1] - lows[i]
+            plus_dms.append(up_move if (up_move > down_move and up_move > 0.0) else 0.0)
+            minus_dms.append(down_move if (down_move > up_move and down_move > 0.0) else 0.0)
+            trs.append(
+                max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            )
+
+        sm_tr = sum(trs[:period])
+        sm_pdm = sum(plus_dms[:period])
+        sm_mdm = sum(minus_dms[:period])
+
+        dx_series: list[float] = []
+        plus_di = 0.0
+        minus_di = 0.0
+
+        def _append_dx(tr_s: float, p_s: float, m_s: float) -> tuple[float, float]:
+            p_di = (100.0 * p_s / tr_s) if tr_s > 0 else 0.0
+            m_di = (100.0 * m_s / tr_s) if tr_s > 0 else 0.0
+            denom = p_di + m_di
+            dx = (100.0 * abs(p_di - m_di) / denom) if denom > 0 else 0.0
+            dx_series.append(dx)
+            return p_di, m_di
+
+        plus_di, minus_di = _append_dx(sm_tr, sm_pdm, sm_mdm)
+        for i in range(period, len(trs)):
+            sm_tr = sm_tr - (sm_tr / period) + trs[i]
+            sm_pdm = sm_pdm - (sm_pdm / period) + plus_dms[i]
+            sm_mdm = sm_mdm - (sm_mdm / period) + minus_dms[i]
+            plus_di, minus_di = _append_dx(sm_tr, sm_pdm, sm_mdm)
+
+        if len(dx_series) >= period:
+            adx_val = sum(dx_series[:period]) / period
+            adx_series = [adx_val]
+            for dx in dx_series[period:]:
+                adx_val = (adx_val * (period - 1) + dx) / period
+                adx_series.append(adx_val)
+
+            adx_last = adx_series[-1]
+            adx_res["adx_14"] = round(adx_last, 2)
+            adx_res["plus_di"] = round(plus_di, 2)
+            adx_res["minus_di"] = round(minus_di, 2)
+            adx_res["bear_trend_exhausting"] = bool(
+                adx_last < 25.0 or (minus_di > plus_di and len(adx_series) >= 3 and adx_series[-1] < adx_series[-3])
+            )
+            adx_res["falling_knife_risk"] = bool(
+                adx_last >= 32.0
+                and minus_di >= plus_di + 12.0
+                and len(adx_series) >= 3
+                and adx_series[-1] > adx_series[-3]
+            )
+
+    bb_period = 20
+    lookback = 120
+    if n >= bb_period + 5:
+        start_idx = max(bb_period - 1, n - lookback)
+        bbw_series: list[float] = []
+        for i in range(start_idx, n):
+            win = closes[i - bb_period + 1 : i + 1]
+            mu = sum(win) / bb_period
+            sd = statistics.pstdev(win)
+            bbw_series.append((4.0 * sd / mu) * 100.0 if mu > 0 else 0.0)
+        if bbw_series:
+            curr = bbw_series[-1]
+            lt_cnt = sum(1 for x in bbw_series if x < curr)
+            eq_cnt = sum(1 for x in bbw_series if x == curr)
+            pct = (lt_cnt + 0.5 * eq_cnt) / len(bbw_series) * 100.0
+            adx_res["bbw_current"] = round(curr, 2)
+            adx_res["bbw_percentile"] = round(pct, 1)
+            adx_res["bbw_squeeze"] = bool(pct <= 25.0)
+
+    return adx_res
+
+
+def calc_ttm_squeeze_and_kaufman_er(
+    highs: list[float], lows: list[float], closes: list[float]
+) -> dict[str, Any]:
+    """Compute Bollinger-inside-Keltner TTM Squeeze fire direction and 14D Kaufman Efficiency Ratio."""
+    n = len(closes)
+    er: float | None = None
+    if n >= 15 and len(highs) == n and len(lows) == n:
+        net = abs(closes[-1] - closes[-15])
+        path = sum(abs(closes[k] - closes[k - 1]) for k in range(n - 14, n))
+        er = round(net / path, 3) if path > 0 else 0.0
+
+    if n < 35 or len(highs) != n or len(lows) != n:
+        return {
+            "ttm_squeeze_on": False,
+            "ttm_squeeze_fired_bull": False,
+            "ttm_squeeze_state": "NEUTRAL",
+            "ttm_momentum_slope": None,
+            "kaufman_er_14": er,
+        }
+
+    squeeze_flags: list[bool] = []
+    moms: list[float] = []
+    for i in range(n - 10, n):
+        win_c = closes[i - 19 : i + 1]
+        win_h = highs[i - 19 : i + 1]
+        win_l = lows[i - 19 : i + 1]
+        sma20 = sum(win_c) / 20.0
+        sd20 = statistics.pstdev(win_c)
+        bb_half = 2.0 * sd20
+        atr20 = calc_atr(
+            highs[max(0, i - 24) : i + 1],
+            lows[max(0, i - 24) : i + 1],
+            closes[max(0, i - 24) : i + 1],
+            14,
+        )
+        if atr20 is None:
+            atr20 = statistics.mean(h - l for h, l in zip(win_h, win_l))
+        kc_half = 1.5 * atr20
+        squeeze_flags.append(bool(bb_half < kc_half))
+        donchian_mid = 0.5 * (max(win_h) + min(win_l))
+        midline = 0.5 * (donchian_mid + sma20)
+        moms.append(closes[i] - midline)
+
+    tail_m = moms[-6:]
+    k_len = len(tail_m)
+    mx = (k_len - 1) / 2.0
+    my = sum(tail_m) / k_len
+    sxx = sum((idx - mx) ** 2 for idx in range(k_len))
+    slope = (sum((idx - mx) * (tail_m[idx] - my) for idx in range(k_len)) / sxx) if sxx > 0 else 0.0
+    slope_pct = round((slope / max(closes[-1], 1e-9)) * 100.0, 4)
+
+    sq_now = squeeze_flags[-1]
+    sq_recent = any(squeeze_flags[-4:-1])
+    fired_bull = bool((not sq_now) and sq_recent and slope_pct > 0.0 and len(moms) >= 2 and moms[-1] > moms[-2])
+
+    if fired_bull:
+        state = "BULL_FIRE"
+    elif sq_now and slope_pct > 0.0:
+        state = "SQUEEZE_BULL_BUILD"
+    elif sq_now:
+        state = "SQUEEZE_BEAR_BUILD"
+    else:
+        state = "NEUTRAL"
+
+    return {
+        "ttm_squeeze_on": sq_now,
+        "ttm_squeeze_fired_bull": fired_bull,
+        "ttm_squeeze_state": state,
+        "ttm_momentum_slope": slope_pct,
+        "kaufman_er_14": er,
+    }
+
+
+def calc_zscore_and_hurst(closes: list[float]) -> dict[str, Any]:
+    """Compute 50D log-price Z-score and 100D MSD structure-function Hurst Exponent."""
+    res: dict[str, Any] = {
+        "zscore_50d": None,
+        "hurst_100d": None,
+        "hurst_regime": "UNKNOWN",
+    }
+    if len(closes) >= 50:
+        log_50 = [math.log(p) for p in closes[-50:] if p > 0]
+        if len(log_50) == 50:
+            sd = statistics.stdev(log_50)
+            if sd > 0:
+                res["zscore_50d"] = round((log_50[-1] - statistics.mean(log_50)) / sd, 2)
+
+    window = closes[-100:]
+    log_100 = [math.log(p) for p in window if p > 0]
+    if len(log_100) >= 60:
+        pts: list[tuple[float, float]] = []
+        for tau in (2, 4, 8, 16, 25):
+            if tau >= len(log_100) // 2:
+                continue
+            diffs = [log_100[i] - log_100[i - tau] for i in range(tau, len(log_100))]
+            if len(diffs) >= 4:
+                v = sum(d * d for d in diffs) / len(diffs)
+                if v > 0:
+                    pts.append((math.log(tau), 0.5 * math.log(v)))
+        if len(pts) >= 3:
+            mx = sum(x for x, _ in pts) / len(pts)
+            my = sum(y for _, y in pts) / len(pts)
+            den = sum((x - mx) ** 2 for x, _ in pts)
+            if den > 0:
+                slope = sum((x - mx) * (y - my) for x, y in pts) / den
+                h = max(0.10, min(0.90, slope))
+                res["hurst_100d"] = round(h, 3)
+                if h < 0.46:
+                    res["hurst_regime"] = "MEAN_REVERTING"
+                elif h > 0.54:
+                    res["hurst_regime"] = "TRENDING"
+                else:
+                    res["hurst_regime"] = "NEUTRAL_WALK"
+    return res
+
+
+def calc_ewma_vol_clustering(closes: list[float]) -> dict[str, float]:
+    """Compute RiskMetrics fast/slow EWMA volatility ratio (lambda 0.82 vs 0.96) and DCA spacing multiplier."""
+    if len(closes) < 21:
+        return {"vol_clustering_ratio": 1.0, "dca_spacing_multiplier": 1.0}
+    win = closes[-61:]
+    rets = [(win[i] / win[i - 1]) - 1.0 for i in range(1, len(win)) if win[i - 1] > 0]
+    if len(rets) < 20:
+        return {"vol_clustering_ratio": 1.0, "dca_spacing_multiplier": 1.0}
+    init_var = sum(r * r for r in rets[:10]) / 10.0
+    var_fast = init_var
+    var_slow = init_var
+    lam_fast = 0.82
+    lam_slow = 0.96
+    for r in rets:
+        r2 = r * r
+        var_fast = lam_fast * var_fast + (1.0 - lam_fast) * r2
+        var_slow = lam_slow * var_slow + (1.0 - lam_slow) * r2
+    vol_fast = math.sqrt(max(0.0, var_fast))
+    vol_slow = math.sqrt(max(0.0, var_slow))
+    ratio = (vol_fast / vol_slow) if vol_slow > 1e-12 else 1.0
+    mult = min(1.6, max(0.85, ratio))
+    return {
+        "vol_clustering_ratio": round(ratio, 2),
+        "dca_spacing_multiplier": round(mult, 2),
+    }
+
+
+def calc_realized_vol_cone(closes: list[float]) -> dict[str, Any]:
+    """Compute multi-horizon realized volatility term-structure cone (5D/14D/30D/90D) and 1Y percentile."""
+    empty = {
+        "rv_5d_pct": None,
+        "rv_14d_pct": None,
+        "rv_30d_pct": None,
+        "rv_90d_pct": None,
+        "vol_14d_percentile": None,
+        "vol_term_ratio": None,
+        "vol_cone_regime": "UNKNOWN",
+    }
+    if len(closes) < 20:
+        return empty
+    tail_c = closes[-380:]
+    rets = [math.log(tail_c[i] / tail_c[i - 1]) for i in range(1, len(tail_c)) if tail_c[i - 1] > 0 and tail_c[i] > 0]
+    if len(rets) < 15:
+        return empty
+
+    ann = math.sqrt(365.0) * 100.0
+    def _rv(w: int) -> float | None:
+        if len(rets) < w:
+            return None
+        return round(statistics.stdev(rets[-w:]) * ann, 1)
+
+    rv5 = _rv(5)
+    rv14 = _rv(14)
+    rv30 = _rv(30)
+    rv90 = _rv(90)
+
+    vol14_hist: list[float] = []
+    for end_i in range(14, len(rets) + 1):
+        vol14_hist.append(statistics.stdev(rets[end_i - 14 : end_i]) * ann)
+    pct_14 = None
+    if vol14_hist and rv14 is not None:
+        cur = vol14_hist[-1]
+        lt_c = sum(1 for v in vol14_hist if v < cur)
+        eq_c = sum(1 for v in vol14_hist if v == cur)
+        pct_14 = round((lt_c + 0.5 * eq_c) / float(len(vol14_hist)) * 100.0, 1)
+
+    term_ratio = round(rv5 / rv30, 2) if (rv5 is not None and rv30 and rv30 > 0.0) else None
+    regime = "NORMAL_VOL"
+    if pct_14 is not None and pct_14 <= 20.0:
+        regime = "COMPRESSED_SPRING"
+    elif pct_14 is not None and pct_14 >= 88.0 and (term_ratio or 1.0) >= 1.25:
+        regime = "EXTREME_VOL_EXPANSION"
+
+    return {
+        "rv_5d_pct": rv5,
+        "rv_14d_pct": rv14,
+        "rv_30d_pct": rv30,
+        "rv_90d_pct": rv90,
+        "vol_14d_percentile": pct_14,
+        "vol_term_ratio": term_ratio,
+        "vol_cone_regime": regime,
+    }
+
+
+def calc_btc_hmm_regime(btc_closes: list[float], n_iter: int = 16) -> dict[str, Any]:
+    """Fit 2-State Diagonal Gaussian HMM via scaled Baum-Welch EM on BTC daily return & 5D volatility."""
+    neutral = {
+        "hmm_stress_prob_pct": None,
+        "hmm_calm_prob_pct": None,
+        "hmm_regime_label": "UNAVAILABLE",
+        "hmm_alloc_multiplier": 1.0,
+        "hmm_obs_used": 0,
+    }
+    if len(btc_closes) < 55:
+        return neutral
+
+    tail = btc_closes[-375:]
+    log_r = [math.log(tail[i] / tail[i - 1]) for i in range(1, len(tail)) if tail[i - 1] > 0 and tail[i] > 0]
+    if len(log_r) < 50:
+        return neutral
+
+    obs: list[tuple[float, float]] = []
+    for i in range(4, len(log_r)):
+        v5 = sum(abs(x) for x in log_r[i - 4 : i + 1]) / 5.0
+        obs.append((log_r[i], v5))
+    t_len = len(obs)
+    if t_len < 45:
+        return neutral
+
+    vols_sorted = sorted(o[1] for o in obs)
+    low_q = vols_sorted[t_len // 4]
+    high_q = vols_sorted[(3 * t_len) // 4]
+
+    pi = [0.6, 0.4]
+    a_mat = [[0.92, 0.08], [0.12, 0.88]]
+    mu_r = [0.002, -0.004]
+    mu_v = [max(0.003, low_q), max(0.008, high_q)]
+    var_r = [max(1e-4, statistics.pvariance([o[0] for o in obs]) * 0.6), max(2e-4, statistics.pvariance([o[0] for o in obs]) * 1.6)]
+    var_v = [max(1e-5, statistics.pvariance([o[1] for o in obs]) * 0.5), max(2e-5, statistics.pvariance([o[1] for o in obs]) * 1.5)]
+
+    def _gauss_2d(xr: float, xv: float, s: int) -> float:
+        vr = max(1e-5, var_r[s])
+        vv = max(1e-5, var_v[s])
+        zr = ((xr - mu_r[s]) ** 2) / vr
+        zv = ((xv - mu_v[s]) ** 2) / vv
+        expo = max(-40.0, min(0.0, -0.5 * (zr + zv)))
+        return math.exp(expo) / (2.0 * math.pi * math.sqrt(vr * vv))
+
+    gamma: list[list[float]] = [[0.5, 0.5] for _ in range(t_len)]
+    for _ in range(max(4, n_iter)):
+        b_prob = [[max(1e-30, _gauss_2d(obs[t][0], obs[t][1], s)) for s in (0, 1)] for t in range(t_len)]
+
+        alpha = [[0.0, 0.0] for _ in range(t_len)]
+        scales = [1.0] * t_len
+        for s in (0, 1):
+            alpha[0][s] = pi[s] * b_prob[0][s]
+        c0 = alpha[0][0] + alpha[0][1]
+        scales[0] = 1.0 / max(1e-30, c0)
+        alpha[0][0] *= scales[0]
+        alpha[0][1] *= scales[0]
+
+        for t in range(1, t_len):
+            for j in (0, 1):
+                alpha[t][j] = (alpha[t - 1][0] * a_mat[0][j] + alpha[t - 1][1] * a_mat[1][j]) * b_prob[t][j]
+            ct = alpha[t][0] + alpha[t][1]
+            scales[t] = 1.0 / max(1e-30, ct)
+            alpha[t][0] *= scales[t]
+            alpha[t][1] *= scales[t]
+
+        beta = [[0.0, 0.0] for _ in range(t_len)]
+        beta[-1] = [scales[-1], scales[-1]]
+        for t in range(t_len - 2, -1, -1):
+            for i in (0, 1):
+                val = (
+                    a_mat[i][0] * b_prob[t + 1][0] * beta[t + 1][0]
+                    + a_mat[i][1] * b_prob[t + 1][1] * beta[t + 1][1]
+                ) * scales[t]
+                beta[t][i] = min(1e30, val)
+
+        for t in range(t_len):
+            g0 = alpha[t][0] * beta[t][0]
+            g1 = alpha[t][1] * beta[t][1]
+            gs = max(1e-30, g0 + g1)
+            gamma[t] = [g0 / gs, g1 / gs]
+
+        # M-step updates
+        pi = [max(0.01, min(0.99, gamma[0][0])), max(0.01, min(0.99, gamma[0][1]))]
+        pi_sum = pi[0] + pi[1]
+        pi = [pi[0] / pi_sum, pi[1] / pi_sum]
+
+        xi_sum = [[0.0, 0.0], [0.0, 0.0]]
+        g_sum_tr = [0.0, 0.0]
+        for t in range(t_len - 1):
+            g_sum_tr[0] += gamma[t][0]
+            g_sum_tr[1] += gamma[t][1]
+            denom_t = 0.0
+            tmp = [[0.0, 0.0], [0.0, 0.0]]
+            for i in (0, 1):
+                for j in (0, 1):
+                    val = alpha[t][i] * a_mat[i][j] * b_prob[t + 1][j] * beta[t + 1][j]
+                    tmp[i][j] = val
+                    denom_t += val
+            if denom_t > 1e-30:
+                for i in (0, 1):
+                    for j in (0, 1):
+                        xi_sum[i][j] += tmp[i][j] / denom_t
+        for i in (0, 1):
+            den_i = max(1e-6, g_sum_tr[i])
+            r0 = max(0.02, xi_sum[i][0] / den_i)
+            r1 = max(0.02, xi_sum[i][1] / den_i)
+            rs = r0 + r1
+            a_mat[i] = [r0 / rs, r1 / rs]
+
+        for s in (0, 1):
+            gs = max(1e-6, sum(gamma[t][s] for t in range(t_len)))
+            mu_r[s] = sum(gamma[t][s] * obs[t][0] for t in range(t_len)) / gs
+            mu_v[s] = sum(gamma[t][s] * obs[t][1] for t in range(t_len)) / gs
+            var_r[s] = max(1e-5, sum(gamma[t][s] * ((obs[t][0] - mu_r[s]) ** 2) for t in range(t_len)) / gs)
+            var_v[s] = max(1e-5, sum(gamma[t][s] * ((obs[t][1] - mu_v[s]) ** 2) for t in range(t_len)) / gs)
+
+    # Identify stress state robustly: higher mean volatility (tie-break lower return)
+    stress_idx = 1 if (mu_v[1] > mu_v[0] or (mu_v[1] == mu_v[0] and mu_r[1] < mu_r[0])) else 0
+    stress_prob = max(0.0, min(1.0, gamma[-1][stress_idx]))
+    stress_pct = round(stress_prob * 100.0, 1)
+    calm_pct = round(100.0 - stress_pct, 1)
+    label = "HIGH_STRESS" if stress_pct >= 70.0 else ("ELEVATED_STRESS" if stress_pct >= 45.0 else "CALM_EXPANSION")
+    alloc_mult = round(max(0.55, min(1.0, 1.0 - 0.45 * max(0.0, (stress_prob - 0.35) / 0.65))), 2)
+    return {
+        "hmm_stress_prob_pct": stress_pct,
+        "hmm_calm_prob_pct": calm_pct,
+        "hmm_regime_label": label,
+        "hmm_alloc_multiplier": alloc_mult,
+        "hmm_obs_used": t_len,
+    }
+
+
+def calc_pearson_corr(xs: list[float], ys: list[float]) -> float | None:
+    """Compute sample Pearson correlation coefficient across matched vectors."""
+    n = min(len(xs), len(ys))
+    if n < 15:
+        return None
+    x = xs[-n:]
+    y = ys[-n:]
+    mx = statistics.mean(x)
+    my = statistics.mean(y)
+    vx = sum((a - mx) ** 2 for a in x)
+    vy = sum((b - my) ** 2 for b in y)
+    if vx <= 0 or vy <= 0:
+        return None
+    cov = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    return cov / math.sqrt(vx * vy)
+
+
+def _sample_beta(alt_rets: list[float], btc_rets: list[float]) -> float | None:
+    """Compute sample OLS beta between matched return series."""
+    if len(alt_rets) < 5 or len(alt_rets) != len(btc_rets):
+        return None
+    mean_a = statistics.mean(alt_rets)
+    mean_b = statistics.mean(btc_rets)
+    var_b = sum((b - mean_b) ** 2 for b in btc_rets) / (len(btc_rets) - 1)
+    if var_b <= 0:
+        return None
+    cov = sum((a - mean_a) * (b - mean_b) for a, b in zip(alt_rets, btc_rets)) / (len(btc_rets) - 1)
+    return cov / var_b
+
+
+def calc_relative_strength(alt_closes: list[float], btc_closes: list[float]) -> dict[str, Any]:
+    """Compute ALT/BTC Relative Strength, Idiosyncratic Alpha, Asymmetric Beta, and 30D R^2."""
+    empty = {
+        "rs_7d_pct": None,
+        "rs_30d_pct": None,
+        "rs_above_ema50": False,
+        "rs_higher_low": False,
+        "btc_beta_30d": None,
+        "btc_corr_30d": None,
+        "btc_r2_30d": None,
+        "idiosyncratic_alpha_30d_pct": None,
+        "downside_beta_60d": None,
+        "upside_beta_60d": None,
+        "asymmetric_beta_ratio": None,
+    }
+    n = min(len(alt_closes), len(btc_closes))
+    if n < 35:
+        return empty
+
+    alt_aligned = alt_closes[-n:]
+    btc_aligned = btc_closes[-n:]
+    ratios = [a / b for a, b in zip(alt_aligned, btc_aligned) if b > 0]
+    if len(ratios) < 35:
+        return empty
+
+    rs_7d = ((ratios[-1] / ratios[-8]) - 1.0) * 100.0 if len(ratios) >= 8 else None
+    rs_30d = ((ratios[-1] / ratios[-31]) - 1.0) * 100.0 if len(ratios) >= 31 else None
+    rs_ema50 = calc_ema(ratios, 50)
+    rs_above_ema50 = bool(rs_ema50 and ratios[-1] > rs_ema50)
+    rs_higher_low = bool(len(ratios) >= 30 and min(ratios[-10:]) > min(ratios[-30:-10]))
+
+    alt_rets_30 = [(alt_aligned[i] / alt_aligned[i - 1]) - 1.0 for i in range(-30, 0) if alt_aligned[i - 1] > 0]
+    btc_rets_30 = [(btc_aligned[i] / btc_aligned[i - 1]) - 1.0 for i in range(-30, 0) if btc_aligned[i - 1] > 0]
+    beta_30 = _sample_beta(alt_rets_30, btc_rets_30)
+    corr_30 = calc_pearson_corr(alt_rets_30, btc_rets_30)
+    r2_30 = (corr_30 ** 2) if corr_30 is not None else None
+
+    idio_alpha = None
+    if beta_30 is not None and alt_aligned[-31] > 0 and btc_aligned[-31] > 0:
+        alt_ret_30_pct = ((alt_aligned[-1] / alt_aligned[-31]) - 1.0) * 100.0
+        btc_ret_30_pct = ((btc_aligned[-1] / btc_aligned[-31]) - 1.0) * 100.0
+        idio_alpha = alt_ret_30_pct - (beta_30 * btc_ret_30_pct)
+
+    ret_win = min(60, n - 1)
+    alt_rets_60 = [
+        (alt_aligned[i] / alt_aligned[i - 1]) - 1.0
+        for i in range(-ret_win, 0)
+        if alt_aligned[i - 1] > 0 and btc_aligned[i - 1] > 0
+    ]
+    btc_rets_60 = [
+        (btc_aligned[i] / btc_aligned[i - 1]) - 1.0
+        for i in range(-ret_win, 0)
+        if alt_aligned[i - 1] > 0 and btc_aligned[i - 1] > 0
+    ]
+    down_pairs = [(a, b) for a, b in zip(alt_rets_60, btc_rets_60) if b < 0]
+    up_pairs = [(a, b) for a, b in zip(alt_rets_60, btc_rets_60) if b > 0]
+    down_beta = _sample_beta([a for a, _ in down_pairs], [b for _, b in down_pairs])
+    up_beta = _sample_beta([a for a, _ in up_pairs], [b for _, b in up_pairs])
+    asym_ratio = (up_beta / max(0.2, down_beta)) if (up_beta is not None and down_beta is not None) else None
+
+    return {
+        "rs_7d_pct": round(rs_7d, 2) if rs_7d is not None else None,
+        "rs_30d_pct": round(rs_30d, 2) if rs_30d is not None else None,
+        "rs_above_ema50": rs_above_ema50,
+        "rs_higher_low": rs_higher_low,
+        "btc_beta_30d": round(beta_30, 2) if beta_30 is not None else None,
+        "btc_corr_30d": round(corr_30, 3) if corr_30 is not None else None,
+        "btc_r2_30d": round(r2_30, 3) if r2_30 is not None else None,
+        "idiosyncratic_alpha_30d_pct": round(idio_alpha, 2) if idio_alpha is not None else None,
+        "downside_beta_60d": round(down_beta, 2) if down_beta is not None else None,
+        "upside_beta_60d": round(up_beta, 2) if up_beta is not None else None,
+        "asymmetric_beta_ratio": round(asym_ratio, 2) if asym_ratio is not None else None,
+    }
+
+
+def _simulate_3tranche_trade(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    t: int,
+    atr_t: float,
+    end_k: int,
+    fee_side: float = 0.00125,
+) -> tuple[float, int]:
+    """Simulate 3-tranche DCA (40/35/25), 50% partial TP1, breakeven shift, TP2, & fees."""
+    entry1 = closes[t]
+    dca2 = entry1 - 0.65 * atr_t
+    dca3 = entry1 - 1.15 * atr_t
+    tp1 = entry1 + 2.0 * atr_t
+    tp2 = entry1 + 3.8 * atr_t
+    active_sl = max(0.0001, entry1 - 1.8 * atr_t)
+
+    shares = 0.40 / entry1
+    cash_spent = 0.40 * (1.0 + fee_side)
+    cash_received = 0.0
+    t2_filled = False
+    t3_filled = False
+    tp1_hit = False
+    exit_bar = end_k
+
+    for k in range(t + 1, end_k + 1):
+        # 1. Stop check on confirmed daily close (or breakeven stop after TP1)
+        if closes[k] <= active_sl:
+            cash_received += shares * closes[k] * (1.0 - fee_side)
+            shares = 0.0
+            exit_bar = k
+            break
+
+        # 2. Auto-fill DCA Tranche 2 & Tranche 3 before TP1 triggers
+        if not tp1_hit:
+            if not t2_filled and dca2 > active_sl and lows[k] <= dca2:
+                shares += 0.35 / dca2
+                cash_spent += 0.35 * (1.0 + fee_side)
+                t2_filled = True
+            if not t3_filled and dca3 > active_sl and lows[k] <= dca3:
+                shares += 0.25 / dca3
+                cash_spent += 0.25 * (1.0 + fee_side)
+                t3_filled = True
+
+        # 3. Partial TP1 exit (50%) & move SL to breakeven cost
+        if not tp1_hit and highs[k] >= tp1:
+            sell_shares = shares * 0.50
+            cash_received += sell_shares * tp1 * (1.0 - fee_side)
+            shares -= sell_shares
+            tp1_hit = True
+            active_sl = cash_spent / (shares * 2.0)  # net breakeven including fees
+
+        # 4. Final TP2 runner exit
+        if tp1_hit and highs[k] >= tp2 and shares > 0.0:
+            cash_received += shares * tp2 * (1.0 - fee_side)
+            shares = 0.0
+            exit_bar = k
+            break
+
+        # 5. Vertical time-stop exit
+        if k == end_k and shares > 0.0:
+            cash_received += shares * closes[k] * (1.0 - fee_side)
+            shares = 0.0
+            exit_bar = k
+
+    net_ret_pct = ((cash_received - cash_spent) / cash_spent) * 100.0 if cash_spent > 0 else 0.0
+    return net_ret_pct, exit_bar
+
+
+def _norm_cdf(z: float) -> float:
+    """Standard normal cumulative distribution function."""
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def _norm_ppf(p: float) -> float:
+    """Inverse standard normal CDF via bisection (exact to ~1e-10 on (0, 1))."""
+    p_c = max(1e-9, min(1.0 - 1e-9, float(p)))
+    lo, hi = -8.0, 8.0
+    for _ in range(42):
+        mid = 0.5 * (lo + hi)
+        if _norm_cdf(mid) < p_c:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _dsr_prob_from_stats(
+    sr: float,
+    skew: float,
+    kurt: float,
+    n_obs: int,
+    n_trials: int,
+    sr_var: float | None = None,
+) -> float:
+    """Compute Bailey & Lopez de Prado Deflated Sharpe Ratio probability using cross-sectional trial SR variance."""
+    m = max(1, int(n_trials))
+    if m <= 1:
+        sr0 = 0.0
+    else:
+        gamma = 0.5772156649
+        if sr_var is not None:
+            var_sr = max(0.01, float(sr_var))
+        else:
+            var_sr = max(0.03, 1.0 / max(1, n_obs - 1))
+        sr0 = math.sqrt(var_sr) * (
+            (1.0 - gamma) * _norm_ppf(1.0 - 1.0 / float(m))
+            + gamma * _norm_ppf(1.0 - 1.0 / (float(m) * math.e))
+        )
+    se_sq = max(1e-6, (1.0 - skew * sr + ((kurt - 1.0) / 4.0) * sr * sr) / max(1, n_obs - 1))
+    return round(_norm_cdf((sr - sr0) / math.sqrt(se_sq)), 4)
+
+
+def calc_deflated_sharpe_ratio(
+    returns: list[float], n_trials: int = 1
+) -> dict[str, float | None]:
+    """Compute per-trade Sharpe, Sortino, sample skewness/kurtosis, and Deflated Sharpe Ratio."""
+    if len(returns) < 3:
+        return {
+            "bt_trade_sharpe": None,
+            "bt_trade_sortino": None,
+            "bt_skew": None,
+            "bt_kurtosis": None,
+            "bt_dsr_prob": None,
+        }
+    n_obs = len(returns)
+    mu = statistics.mean(returns)
+    sd = statistics.stdev(returns)
+    if sd <= 1e-9:
+        sr = 3.0 if mu > 0.0 else (-3.0 if mu < 0.0 else 0.0)
+        skew = 0.0
+        kurt = 3.0
+    else:
+        sr = mu / sd
+        skew = sum(((x - mu) / sd) ** 3 for x in returns) / float(n_obs)
+        kurt = sum(((x - mu) / sd) ** 4 for x in returns) / float(n_obs)
+
+    downside = [x for x in returns if x < 0.0]
+    dd_sd = math.sqrt(sum(x * x for x in downside) / float(n_obs)) if downside else 0.0
+    sortino = round(mu / dd_sd, 3) if dd_sd > 1e-9 else (9.99 if mu > 0.0 else 0.0)
+    dsr_prob = _dsr_prob_from_stats(sr, skew, kurt, n_obs, n_trials=n_trials)
+    return {
+        "bt_trade_sharpe": round(sr, 3),
+        "bt_trade_sortino": sortino,
+        "bt_skew": round(skew, 3),
+        "bt_kurtosis": round(kurt, 3),
+        "bt_dsr_prob": dsr_prob,
+    }
+
+
+def run_walk_forward_backtest(
+    highs: list[float], lows: list[float], closes: list[float]
+) -> dict[str, Any]:
+    """Run purged 3-tranche walk-forward backtest with DSR, exposure-matched bootstrap & regime split."""
+    empty = {
+        "bt_signals": 0,
+        "bt_win_rate_pct": None,
+        "bt_expectancy_pct": None,
+        "bt_profit_factor": None,
+        "bt_positive_edge": False,
+        "bt_epoch1_ev_pct": None,
+        "bt_epoch2_ev_pct": None,
+        "bt_regime_stable": False,
+        "bt_ci95_low_pct": None,
+        "bt_ci95_high_pct": None,
+        "bt_pvalue": None,
+        "bt_fdr_pvalue": None,
+        "bt_stat_significant": False,
+        "bt_bull_signals": 0,
+        "bt_bull_ev_pct": None,
+        "bt_bear_signals": 0,
+        "bt_bear_ev_pct": None,
+        "bt_active_regime": "UNKNOWN",
+        "bt_trade_sharpe": None,
+        "bt_trade_sortino": None,
+        "bt_skew": None,
+        "bt_kurtosis": None,
+        "bt_dsr_prob": None,
+        "bt_avg_hold_days": None,
+    }
+    n = len(closes)
+    if n < 80:
+        return empty
+
+    rsi_series = calc_rsi_series(closes, 14)
+    returns: list[float] = []
+    bull_returns: list[float] = []
+    bear_returns: list[float] = []
+    trade_durations: list[int] = []
+    cooldown_until = 50
+
+    for t in range(50, n - 20):
+        if t < cooldown_until:
+            continue
+        r = rsi_series[t]
+        local_low_20 = min(lows[t - 20 : t + 1])
+        primary_sig = bool(r is not None and r <= 38.0 and closes[t] <= local_low_20 * 1.06)
+        secondary_sig = bool(
+            n >= 200
+            and r is not None
+            and 38.0 < r <= 42.0
+            and closes[t] <= local_low_20 * 1.035
+            and closes[t] > closes[t - 1]
+        )
+        if not (primary_sig or secondary_sig):
+            continue
+
+        atr_t = calc_atr(
+            highs[max(0, t - 20) : t + 1],
+            lows[max(0, t - 20) : t + 1],
+            closes[max(0, t - 20) : t + 1],
+            14,
+        )
+        if not atr_t or atr_t <= 0 or closes[t] <= 0:
+            continue
+
+        end_k = min(t + 25, n - 1)
+        trade_ret, exit_bar = _simulate_3tranche_trade(highs, lows, closes, t, atr_t, end_k, fee_side=0.00125)
+        returns.append(trade_ret)
+        trade_durations.append(max(1, exit_bar - t))
+        if n >= 200 and t >= 200:
+            sma200_t = sum(closes[t - 199 : t + 1]) / 200.0
+            if closes[t] >= sma200_t:
+                bull_returns.append(trade_ret)
+            else:
+                bear_returns.append(trade_ret)
+        cooldown_until = exit_bar + 5  # Purged embargo gap
+
+    active_regime = (
+        "BULL_ABOVE_SMA200"
+        if (n >= 200 and closes[-1] >= (calc_sma(closes, 200) or closes[-1]))
+        else "BEAR_BELOW_SMA200"
+    )
+    if not returns:
+        empty["bt_active_regime"] = active_regime
+        return empty
+
+    signals = len(returns)
+    wins = sum(1 for x in returns if x > 0.0)
+    win_rate = round(wins / signals * 100.0, 1)
+    expectancy = round(sum(returns) / signals, 2)
+    gains = sum(x for x in returns if x > 0.0)
+    losses = abs(sum(x for x in returns if x < 0.0))
+    pf = round(gains / losses, 2) if losses > 0 else (9.99 if gains > 0 else 0.0)
+    pos_edge = bool((signals >= 2 and expectancy > 0.0 and win_rate >= 50.0) or (signals == 1 and expectancy > 0.0))
+
+    # Sub-epoch stability check
+    if signals >= 2:
+        mid = signals // 2
+        epoch1 = returns[:mid]
+        epoch2 = returns[mid:]
+        ep1_ev = round(statistics.mean(epoch1), 2)
+        ep2_ev = round(statistics.mean(epoch2), 2)
+        regime_stable = bool(ep2_ev > 0.0 and ep1_ev > -2.5)
+    else:
+        ep1_ev = round(returns[0], 2)
+        ep2_ev = round(returns[0], 2)
+        regime_stable = bool(returns[0] > 0.0)
+
+    # Deterministic Bootstrap (400 samples) for 95% CI & Empirical Null p-value
+    rng = random.Random(42)
+    n_boot = 400
+    boot_means = sorted(sum(rng.choice(returns) for _ in range(signals)) / signals for _ in range(n_boot))
+    ci_low = round(boot_means[int(0.025 * n_boot)], 2)
+    ci_high = round(boot_means[min(n_boot - 1, int(0.975 * n_boot))], 2)
+
+    avg_hold_days = round(statistics.mean(trade_durations), 1) if trade_durations else None
+    if n >= 200:
+        null_horizon = max(5, min(25, int(round(avg_hold_days or 14.0))))
+        all_horiz_rets = [
+            ((closes[i + null_horizon] - closes[i]) / closes[i] * 100.0) - 0.25
+            for i in range(50, n - null_horizon)
+            if closes[i] > 0
+        ]
+        if all_horiz_rets:
+            obs_sd = max(1.0, statistics.stdev(returns) if signals >= 2 else 1.0)
+            obs_risk_adj = (sum(returns) / signals) / obs_sd
+            exceed = 0
+            for _ in range(n_boot):
+                samp = [rng.choice(all_horiz_rets) for _ in range(signals)]
+                s_sd = max(1.0, statistics.stdev(samp) if signals >= 2 else 1.0)
+                if (sum(samp) / signals) / s_sd >= obs_risk_adj:
+                    exceed += 1
+            pvalue = round(exceed / n_boot, 3)
+        else:
+            pvalue = 1.0
+    else:
+        null_horizon = 25 if n >= 100 else 20
+        all_horiz_rets = [
+            (closes[i + null_horizon] - closes[i]) / closes[i] * 100.0
+            for i in range(50, n - null_horizon)
+            if closes[i] > 0
+        ]
+        if all_horiz_rets:
+            null_means = [sum(rng.choice(all_horiz_rets) for _ in range(signals)) / signals for _ in range(n_boot)]
+            pvalue = round(sum(1 for m in null_means if m >= expectancy) / n_boot, 3)
+        else:
+            pvalue = 1.0
+
+    dsr_info = calc_deflated_sharpe_ratio(returns, n_trials=1)
+    stat_sig = bool(signals >= 2 and expectancy > 0.0 and pvalue <= 0.20 and regime_stable)
+
+    return {
+        "bt_signals": signals,
+        "bt_win_rate_pct": win_rate,
+        "bt_expectancy_pct": expectancy,
+        "bt_profit_factor": pf,
+        "bt_positive_edge": pos_edge,
+        "bt_epoch1_ev_pct": ep1_ev,
+        "bt_epoch2_ev_pct": ep2_ev,
+        "bt_regime_stable": regime_stable,
+        "bt_ci95_low_pct": ci_low,
+        "bt_ci95_high_pct": ci_high,
+        "bt_pvalue": pvalue,
+        "bt_fdr_pvalue": pvalue,
+        "bt_stat_significant": stat_sig,
+        "bt_bull_signals": len(bull_returns),
+        "bt_bull_ev_pct": round(statistics.mean(bull_returns), 2) if bull_returns else None,
+        "bt_bear_signals": len(bear_returns),
+        "bt_bear_ev_pct": round(statistics.mean(bear_returns), 2) if bear_returns else None,
+        "bt_active_regime": active_regime,
+        "bt_avg_hold_days": avg_hold_days,
+        **dsr_info,
+    }
+
+
+def apply_benjamini_hochberg_fdr(assets: list[dict[str, Any]]) -> None:
+    """Apply Benjamini-Hochberg FDR & multi-trial Deflated Sharpe adjustment across candidates."""
+    candidates = [
+        a for a in assets if a.get("bt_pvalue") is not None and (a.get("bt_signals") or 0) > 0
+    ]
+    m = len(candidates)
+    if m == 0:
+        return
+
+    ranked = sorted(candidates, key=lambda a: float(a["bt_pvalue"]))
+    raw_q = [min(1.0, float(a["bt_pvalue"]) * m / float(rank)) for rank, a in enumerate(ranked, start=1)]
+    adj_q = [0.0] * m
+    running_min = 1.0
+    for idx in range(m - 1, -1, -1):
+        running_min = min(running_min, raw_q[idx])
+        adj_q[idx] = round(running_min, 3)
+
+    all_srs = [float(a["bt_trade_sharpe"]) for a in ranked if a.get("bt_trade_sharpe") is not None]
+    cross_sr_var = statistics.variance(all_srs) if len(all_srs) >= 3 else None
+
+    for a, q_val in zip(ranked, adj_q):
+        a["bt_fdr_pvalue"] = q_val
+        sigs = int(a.get("bt_signals") or 0)
+        if a.get("bt_trade_sharpe") is not None and sigs >= 4 and m >= 2:
+            a["bt_dsr_prob"] = _dsr_prob_from_stats(
+                float(a["bt_trade_sharpe"]),
+                float(a.get("bt_skew") or 0.0),
+                float(a.get("bt_kurtosis") or 3.0),
+                sigs,
+                n_trials=m,
+                sr_var=cross_sr_var,
+            )
+        min_sigs = 4 if m >= 5 else 2
+        dsr_ok = a.get("bt_dsr_prob") is not None and float(a["bt_dsr_prob"]) >= 0.75
+        a["bt_stat_significant"] = bool(
+            sigs >= min_sigs
+            and (a.get("bt_expectancy_pct") or 0.0) > 0.0
+            and a.get("bt_regime_stable")
+            and (q_val <= 0.20 or dsr_ok)
+        )
+
+
+def apply_sector_peer_cointegration(assets: list[dict[str, Any]]) -> None:
+    """Compute Beta-Adjusted Sector-Peer Spread Z-Score, Ornstein-Uhlenbeck Half-Life & ADF t-stat."""
+    by_sym = {a["symbol"]: a for a in assets}
+    for a in assets:
+        a["sector_group"] = None
+        a["peer_spread_zscore"] = None
+        a["ou_half_life_days"] = None
+        a["coint_tstat"] = None
+        a["coint_stationary"] = False
+        if a.get("benchmark"):
+            continue
+        sym = a["symbol"]
+        grp_name = next((g for g, syms in SECTOR_GROUPS.items() if sym in syms), None)
+        if not grp_name:
+            continue
+        a["sector_group"] = grp_name
+        peer_series = [
+            by_sym[p].get("_log_closes_90d") or []
+            for p in SECTOR_GROUPS[grp_name]
+            if p != sym and p in by_sym and len(by_sym[p].get("_log_closes_90d") or []) >= 60
+        ]
+        a_series = a.get("_log_closes_90d") or []
+        if not peer_series or len(a_series) < 60:
+            continue
+
+        n = min([len(a_series)] + [len(ps) for ps in peer_series])
+        if n < 60:
+            continue
+        a_aligned = a_series[-n:]
+        peer_avg = [sum(ps[-n + t] for ps in peer_series) / len(peer_series) for t in range(n)]
+
+        ma = statistics.mean(a_aligned)
+        mp = statistics.mean(peer_avg)
+        vp = sum((p - mp) ** 2 for p in peer_avg)
+        beta_sec = 1.0
+        if vp > 1e-8:
+            cov_ap = sum((x - ma) * (y - mp) for x, y in zip(a_aligned, peer_avg))
+            beta_sec = max(0.4, min(2.0, cov_ap / vp))
+
+        spread = [(a_aligned[t] - ma) - beta_sec * (peer_avg[t] - mp) for t in range(n)]
+
+        win60 = spread[-60:]
+        sd60 = statistics.stdev(win60)
+        a["peer_spread_zscore"] = round((spread[-1] - statistics.mean(win60)) / sd60, 2) if sd60 > 0 else 0.0
+
+        s_lag = spread[:-1]
+        delta_s = [spread[t] - spread[t - 1] for t in range(1, len(spread))]
+        if len(s_lag) >= 20:
+            var_s = statistics.variance(s_lag)
+            if var_s > 0:
+                ms = statistics.mean(s_lag)
+                md = statistics.mean(delta_s)
+                k_obs = len(s_lag)
+                sxx = sum((x - ms) ** 2 for x in s_lag)
+                sxy = sum((x - ms) * (y - md) for x, y in zip(s_lag, delta_s))
+                theta = sxy / sxx if sxx > 0 else 0.0
+                intercept = md - theta * ms
+                residuals = [delta_s[idx] - (intercept + theta * s_lag[idx]) for idx in range(k_obs)]
+                dof = max(1, k_obs - 2)
+                sigma2 = sum(e * e for e in residuals) / dof
+                se_theta = math.sqrt(sigma2 / sxx) if sxx > 0 else 0.0
+                tstat = (theta / se_theta) if se_theta > 0 else None
+                if tstat is not None:
+                    a["coint_tstat"] = round(tstat, 2)
+                if -0.85 < theta < -0.01 and (1.0 + theta) > 0.0:
+                    hl = -math.log(2.0) / math.log(1.0 + theta)
+                    a["ou_half_life_days"] = round(min(90.0, max(1.0, hl)), 1)
+                    a["coint_stationary"] = bool(tstat is not None and tstat <= -2.2)
+
+
+def _solve_linear_system(a_mat: list[list[float]], b_vec: list[float]) -> list[float] | None:
+    """Solve dense square linear system Ax = b via Gaussian elimination with partial pivoting."""
+    n = len(b_vec)
+    aug = [list(map(float, a_mat[i])) + [float(b_vec[i])] for i in range(n)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(aug[r][col]))
+        if abs(aug[piv][col]) < 1e-12:
+            return None
+        if piv != col:
+            aug[col], aug[piv] = aug[piv], aug[col]
+        div = aug[col][col]
+        for j in range(col, n + 1):
+            aug[col][j] /= div
+        for r in range(n):
+            if r == col:
+                continue
+            factor = aug[r][col]
+            if abs(factor) > 1e-15:
+                for j in range(col, n + 1):
+                    aug[r][j] -= factor * aug[col][j]
+    return [aug[i][n] for i in range(n)]
+
+
+def _invert_matrix(mat: list[list[float]]) -> list[list[float]] | None:
+    """Invert square matrix via Gauss-Jordan elimination with partial pivoting."""
+    n = len(mat)
+    if n == 0:
+        return None
+    aug = [list(map(float, mat[i])) + [1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(aug[r][col]))
+        if abs(aug[piv][col]) < 1e-12:
+            return None
+        if piv != col:
+            aug[col], aug[piv] = aug[piv], aug[col]
+        div = aug[col][col]
+        for j in range(2 * n):
+            aug[col][j] /= div
+        for r in range(n):
+            if r == col:
+                continue
+            factor = aug[r][col]
+            if abs(factor) > 1e-15:
+                for j in range(2 * n):
+                    aug[r][j] -= factor * aug[col][j]
+    return [row[n:] for row in aug]
+
+
+def apply_crypto_3factor_alpha(assets: list[dict[str, Any]]) -> None:
+    """Compute leave-one-out Fama-French 3-factor crypto regression (Market, Alt Basket, Sector) & alpha t-stat."""
+    for a in assets:
+        a["ff3_alpha_annual_pct"] = None
+        a["ff3_alpha_tstat"] = None
+        a["ff3_resid_zscore"] = None
+        a["ff3_r2"] = None
+        a["ff3_pure_alpha_positive"] = False
+
+    non_bench = [a for a in assets if not a.get("benchmark") and len(a.get("_log_returns_60d") or []) >= 40]
+    if len(non_bench) < 3:
+        return
+
+    btc_rec = next((a for a in assets if a.get("symbol") == "BTC"), None)
+    btc_rets_full = (btc_rec.get("_log_returns_60d") or []) if btc_rec else []
+    lengths = [len(a["_log_returns_60d"]) for a in non_bench]
+    if len(btc_rets_full) >= 40:
+        lengths.append(len(btc_rets_full))
+    t_len = min(60, min(lengths))
+    if t_len < 40:
+        return
+
+    by_sec: dict[str, list[dict[str, Any]]] = {}
+    for a in non_bench:
+        sec = a.get("sector_group") or _sector_for_symbol(a["symbol"])
+        by_sec.setdefault(sec, []).append(a)
+
+    for a in non_bench:
+        y = a["_log_returns_60d"][-t_len:]
+        alt_others = [p for p in non_bench if p["symbol"] != a["symbol"]]
+        alt_mean = [
+            sum(p["_log_returns_60d"][-t_len + t] for p in alt_others) / float(len(alt_others))
+            for t in range(t_len)
+        ]
+        f_mkt = btc_rets_full[-t_len:] if len(btc_rets_full) >= t_len else alt_mean
+        f_alt = [alt_mean[t] - f_mkt[t] for t in range(t_len)]
+
+        sec = a.get("sector_group") or _sector_for_symbol(a["symbol"])
+        peers = [p for p in by_sec.get(sec, []) if p["symbol"] != a["symbol"]]
+        if peers:
+            sec_mean = [
+                sum(p["_log_returns_60d"][-t_len + t] for p in peers) / float(len(peers))
+                for t in range(t_len)
+            ]
+        else:
+            sec_mean = alt_mean
+        f_sec = [sec_mean[t] - alt_mean[t] for t in range(t_len)]
+
+        x_rows = [[1.0, f_mkt[t], f_alt[t], f_sec[t]] for t in range(t_len)]
+        xtx = [[0.0] * 4 for _ in range(4)]
+        xty = [0.0] * 4
+        for row, yi in zip(x_rows, y):
+            for r in range(4):
+                xty[r] += row[r] * yi
+                for c in range(4):
+                    xtx[r][c] += row[r] * row[c]
+        for d in range(1, 4):
+            xtx[d][d] += 1e-6
+
+        beta = _solve_linear_system(xtx, xty)
+        if not beta:
+            continue
+
+        preds = [sum(beta[c] * row[c] for c in range(4)) for row in x_rows]
+        resids = [yi - yh for yi, yh in zip(y, preds)]
+        y_mean = statistics.mean(y)
+        ss_tot = sum((yi - y_mean) ** 2 for yi in y)
+        ss_res = sum(e * e for e in resids)
+        r2 = max(0.0, min(1.0, 1.0 - (ss_res / ss_tot))) if ss_tot > 1e-12 else 0.0
+
+        alpha_ann = round(max(-300.0, min(300.0, beta[0] * 365.0 * 100.0)), 2)
+        inv_xtx = _invert_matrix(xtx)
+        alpha_tstat = 0.0
+        if inv_xtx and inv_xtx[0][0] > 0.0:
+            sigma2 = ss_res / float(max(1, t_len - 4))
+            se_alpha = math.sqrt(max(1e-12, sigma2 * inv_xtx[0][0]))
+            alpha_tstat = round(beta[0] / se_alpha, 2)
+
+        sd_e = statistics.stdev(resids) if len(resids) >= 2 else 0.0
+        resid_z = (
+            round(sum(resids[-14:]) / (sd_e * math.sqrt(14.0)), 2)
+            if sd_e > 1e-9
+            else 0.0
+        )
+
+        a["ff3_alpha_annual_pct"] = alpha_ann
+        a["ff3_alpha_tstat"] = alpha_tstat
+        a["ff3_resid_zscore"] = resid_z
+        a["ff3_r2"] = round(r2, 3)
+        a["ff3_pure_alpha_positive"] = bool((alpha_ann > 5.0 and alpha_tstat >= 1.0) or resid_z >= 0.75)
+
+
+def calc_bayesian_calibration_adjustment(watchlist: dict[str, Any]) -> dict[str, Any]:
+    """Compute bounded empirical Brier calibration shift from >=5 resolved spot outcomes."""
+    resolved_statuses = {"TP1_HIT", "TP2_HIT", "STOPPED_OUT", "TIME_STOP_EXIT"}
+    preds_pct: list[float] = []
+    outcomes: list[float] = []
+    sq_errs: list[float] = []
+
+    for pos in watchlist.get("positions", []):
+        st = pos.get("status")
+        if st not in resolved_statuses:
+            continue
+        if st in {"TP1_HIT", "TP2_HIT"}:
+            out = 1.0
+        elif st == "TIME_STOP_EXIT":
+            out = 1.0 if float(pos.get("realized_pnl_usd") or 0.0) > 0.0 else 0.0
+        else:
+            out = 0.0
+        pred = pos.get("predicted_win_prob")
+        prob_val = float(pred) if pred is not None else 0.60
+        if prob_val > 1.0:
+            prob_val /= 100.0
+        prob_val = max(0.01, min(0.99, prob_val))
+        preds_pct.append(prob_val * 100.0)
+        outcomes.append(out)
+        sq_errs.append((prob_val - out) ** 2)
+
+    cnt = len(outcomes)
+    if cnt == 0:
+        return {
+            "resolved_count": 0,
+            "mean_pred_pct": None,
+            "actual_win_rate_pct": None,
+            "brier_score": None,
+            "calibration_shift_pct": 0.0,
+            "status": "INSUFFICIENT_SAMPLE (<5)",
+        }
+
+    mean_pred = round(statistics.mean(preds_pct), 1)
+    actual_wr = round(statistics.mean(outcomes) * 100.0, 1)
+    brier = round(statistics.mean(sq_errs), 4)
+    if cnt >= 5:
+        raw_gap = actual_wr - mean_pred
+        shift = round(max(-8.0, min(8.0, 0.35 * raw_gap)), 2)
+        if shift <= -1.5:
+            status = "OVERCONFIDENT_SHRUNK"
+        elif shift >= 1.5:
+            status = "UNDERCONFIDENT_BOOSTED"
+        else:
+            status = "WELL_CALIBRATED"
+    else:
+        shift = 0.0
+        status = "INSUFFICIENT_SAMPLE (<5)"
+
+    return {
+        "resolved_count": cnt,
+        "mean_pred_pct": mean_pred,
+        "actual_win_rate_pct": actual_wr,
+        "brier_score": brier,
+        "calibration_shift_pct": shift,
+        "status": status,
+    }
+
+
+def calc_bayesian_win_probability(
+    asset: dict[str, Any],
+    fng_val: int | None,
+    btc_adx: float | None,
+    calibration_shift_pct: float = 0.0,
+) -> dict[str, float]:
+    """Compute regime-anchored Bayesian Posterior Win Probability (TP1 before SL)."""
+    fng_eff = 50 if fng_val is None else fng_val
+    adx_eff = 0.0 if btc_adx is None else btc_adx
+
+    if fng_eff >= 75:
+        p0 = 0.42  # Extreme Greed / Euphoria ceiling penalty
+    elif fng_eff <= 15 and adx_eff >= 35.0:
+        p0 = 0.44
+    elif fng_eff >= 45:
+        p0 = 0.52
+    else:
+        p0 = 0.48
+
+    if (asset.get("bt_signals") or 0) >= 4 and asset.get("bt_win_rate_pct") is not None:
+        prior = 0.65 * p0 + 0.35 * (asset["bt_win_rate_pct"] / 100.0)
+    else:
+        prior = p0
+    prior = max(0.25, min(0.75, prior))
+
+    prior_log_odds = math.log(prior / (1.0 - prior))
+    log_odds = prior_log_odds
+
+    # 1. Valuation (single non-stacked evidence, including Overbought / Peak chasing penalties)
+    z50 = asset.get("zscore_50d")
+    rsi_c = asset.get("rsi_1d_closed")
+    if (z50 is not None and z50 >= 1.5) or (rsi_c is not None and rsi_c >= 65.0):
+        log_odds -= 0.55
+    elif (z50 is not None and z50 >= 1.0) or (rsi_c is not None and rsi_c >= 58.0):
+        log_odds -= 0.20
+    elif (z50 is not None and z50 <= -1.8) or (rsi_c is not None and rsi_c <= 32.0):
+        log_odds += 0.22
+    elif (z50 is not None and z50 <= -1.3) or (rsi_c is not None and rsi_c <= 36.0):
+        log_odds += 0.10
+
+    # 2. Orderflow & Spring Reclaim
+    sfp_bull = bool(asset.get("wyckoff_sfp_bullish"))
+    if asset.get("cvd_absorption") or asset.get("bullish_divergence"):
+        log_odds += 0.26
+        if sfp_bull:
+            log_odds += 0.12
+    elif sfp_bull:
+        log_odds += 0.22
+    elif (asset.get("taker_buy_pct_7d") or 0.0) >= 50.8:
+        log_odds += 0.10
+
+    # 3. Trend / Squeeze / Unified Pure Alpha / Exhaustion
+    if asset.get("falling_knife_risk"):
+        log_odds -= 0.55
+    elif asset.get("bear_trend_exhausting"):
+        log_odds += 0.14
+
+    if asset.get("ttm_squeeze_fired_bull"):
+        log_odds += 0.14
+    elif asset.get("bbw_squeeze"):
+        log_odds += 0.10
+
+    has_idio = (asset.get("idiosyncratic_alpha_30d_pct") or 0.0) > 0.0
+    has_ff3 = bool(asset.get("ff3_pure_alpha_positive"))
+    if has_idio and has_ff3:
+        log_odds += 0.20
+    elif has_idio:
+        log_odds += 0.15
+    elif has_ff3:
+        log_odds += 0.10
+
+    if asset.get("hurst_100d") is not None and asset["hurst_100d"] < 0.46:
+        log_odds += 0.14
+
+    pz = asset.get("peer_spread_zscore")
+    hl = asset.get("ou_half_life_days")
+    if pz is not None and pz <= -1.5 and hl is not None and hl <= 25.0:
+        log_odds += 0.16 if asset.get("coint_stationary", True) else 0.08
+
+    # 4. Empirical Backtest Gate (BH FDR, Deflated Sharpe Ratio & unconditional negative-EV penalty)
+    bt_ev = asset.get("bt_expectancy_pct")
+    dsr_p = asset.get("bt_dsr_prob")
+    if asset.get("bt_stat_significant"):
+        log_odds += 0.24
+    elif dsr_p is not None and float(dsr_p) >= 0.75 and (bt_ev or 0.0) > 0.0:
+        log_odds += 0.16
+    elif bt_ev is not None and bt_ev < -3.0:
+        log_odds -= 0.45
+    elif bt_ev is not None and bt_ev < 0.0:
+        log_odds -= 0.35
+
+    evidence_delta = log_odds - prior_log_odds
+    if evidence_delta > 0.0:
+        log_odds = prior_log_odds + 0.82 * evidence_delta
+
+    raw_post_pct = round(max(0.12, min(0.88, 1.0 / (1.0 + math.exp(-log_odds)))) * 100.0, 1)
+    cal_shift = round(float(calibration_shift_pct), 2)
+    cal_post_pct = round(max(12.0, min(88.0, raw_post_pct + cal_shift)), 1)
+    return {
+        "prior_win_prob_pct": round(prior * 100.0, 1),
+        "posterior_win_prob_pct": cal_post_pct,
+        "calibration_shift_pct": cal_shift,
+    }
+
+
+def calc_monte_carlo_cvar_and_kelly(asset: dict[str, Any]) -> dict[str, Any]:
+    """Simulate vol-scaled 20D bootstrap paths for VaR/CVaR 95% and dynamic-payoff Quarter-Kelly."""
+    rets = asset.get("_log_returns_180d") or asset.get("_log_returns_60d") or []
+    vol_ratio = float(asset.get("vol_clustering_ratio") or 1.0)
+    vol_scale = 1.0 + 0.5 * (min(1.85, max(0.75, vol_ratio)) - 1.0)
+    mc_var = None
+    mc_cvar = None
+    if len(rets) >= 20:
+        rng = random.Random(42)
+        paths: list[float] = []
+        max_start = len(rets) - 4
+        for _ in range(400):
+            s_log = 0.0
+            for _blk in range(5):
+                idx = rng.randint(0, max_start)
+                blk_sum = rets[idx] + rets[idx + 1] + rets[idx + 2] + rets[idx + 3]
+                s_log += blk_sum * vol_scale
+            paths.append((math.exp(s_log) - 1.0) * 100.0)
+        paths.sort()
+        idx5 = max(1, int(0.05 * len(paths)))
+        mc_var = round(paths[idx5], 2)
+        mc_cvar = round(statistics.mean(paths[:idx5]), 2)
+
+    p = (asset.get("posterior_win_prob_pct") or 50.0) / 100.0
+    price = asset.get("price")
+    tp1 = asset.get("alg_tp1_price")
+    tp2 = asset.get("alg_tp2_price")
+    sl = asset.get("alg_cut_loss") or asset.get("atr_macro_sl")
+    exit_frac = float(asset.get("alg_tp1_exit_pct") or 50.0) / 100.0
+    if price and tp1 and sl and float(price) > float(sl) and float(tp1) > float(price):
+        blended_tp = exit_frac * float(tp1) + (1.0 - exit_frac) * float(tp2 or tp1)
+        b = max(0.5, min(4.0, (blended_tp - float(price)) / (float(price) - float(sl))))
+    else:
+        b = 1.3333
+
+    f_kelly = max(0.0, (p * b - (1.0 - p)) / b)
+    kelly_q_pct = round(0.25 * f_kelly * 100.0, 1)
+
+    atr_alloc = asset.get("max_position_size_pct") or 10.0
+    sim_alloc_pct = (
+        0.0
+        if (f_kelly <= 0.0 or asset.get("falling_knife_risk") or p < 0.45)
+        else round(min(20.0, min(atr_alloc, kelly_q_pct)), 1)
+    )
+
+    return {
+        "mc_var_95_pct": mc_var,
+        "mc_cvar_95_pct": mc_cvar,
+        "mc_vol_scale": round(vol_scale, 2),
+        "kelly_payoff_b": round(b, 2),
+        "kelly_quarter_pct": kelly_q_pct,
+        "max_position_size_pct": sim_alloc_pct,
+    }
+
+
+def detect_bullish_divergence(
+    closes: list[float], lows: list[float], rsi_series: list[float | None]
+) -> bool:
+    """Detect daily bullish RSI or MACD-Histogram divergence across recent 30-day troughs."""
+    if len(closes) < 32:
+        return False
+
+    recent_window_start = len(lows) - 10
+    prior_window_start = len(lows) - 30
+    prior_window_end = len(lows) - 10
+
+    recent_idx = min(range(recent_window_start, len(lows)), key=lambda i: lows[i])
+    prior_idx = min(range(prior_window_start, prior_window_end), key=lambda i: lows[i])
+
+    recent_rsi = rsi_series[recent_idx]
+    prior_rsi = rsi_series[prior_idx]
+    rsi_div = bool(
+        recent_rsi is not None
+        and prior_rsi is not None
+        and (lows[recent_idx] <= lows[prior_idx] * 1.015)
+        and (recent_rsi >= prior_rsi + 2.0)
+        and (recent_rsi < 48.0)
+    )
+
+    macd_div = False
+    if len(closes) >= 42:
+        ema12 = calc_ema_series(closes, 12)
+        ema26 = calc_ema_series(closes, 26)
+        off = len(ema12) - len(ema26)
+        macd_line = [ema12[i + off] - ema26[i] for i in range(len(ema26))]
+        sig = calc_ema_series(macd_line, 9)
+        if sig:
+            h_start = len(macd_line) - len(sig)
+            hist_tail = [macd_line[h_start + i] - sig[i] for i in range(len(sig))]
+            c_offset = len(closes) - len(hist_tail)
+            r_h = recent_idx - c_offset
+            p_h = prior_idx - c_offset
+            if 0 <= p_h < r_h < len(hist_tail):
+                macd_div = bool(
+                    lows[recent_idx] <= lows[prior_idx] * 1.015
+                    and hist_tail[p_h] < 0.0
+                    and hist_tail[r_h] > hist_tail[p_h] * 0.70
+                )
+
+    return rsi_div or macd_div
+
+
+def calc_support_resistance(
+    highs: list[float], lows: list[float], closes: list[float], quote_volumes: list[float]
+) -> dict[str, float | None]:
+    """Compute structural horizontal S1/S2/R1/R2, 90D Typical-Price HVN, and 70% Value Area (VAL/VAH)."""
+    if not closes:
+        return {
+            "s1_support": None,
+            "s2_macro_floor": None,
+            "r1_resistance": None,
+            "r2_major_resistance": None,
+            "high_52w": None,
+            "hvn_price": None,
+            "val_price": None,
+            "vah_price": None,
+        }
+
+    s1 = min(lows[-20:]) if len(lows) >= 20 else min(lows)
+    s2 = min(lows[-250:]) if len(lows) >= 250 else min(lows)
+    r1 = max(highs[-20:]) if len(highs) >= 20 else max(highs)
+    r2 = max(highs[-90:]) if len(highs) >= 90 else max(highs)
+    high_52w = max(highs[-250:]) if len(highs) >= 250 else max(highs)
+
+    win_h = highs[-90:]
+    win_l = lows[-90:]
+    win_c = closes[-90:]
+    win_qv = quote_volumes[-90:]
+    tps = [(h + l + c) / 3.0 for h, l, c in zip(win_h, win_l, win_c)]
+    lo_p = min(tps)
+    hi_p = max(tps)
+    total_qv = sum(win_qv)
+    if hi_p > lo_p and total_qv > 0:
+        n_bins = 20
+        bins = [0.0] * n_bins
+        step = (hi_p - lo_p) / float(n_bins)
+        for tp, qv in zip(tps, win_qv):
+            idx = min(n_bins - 1, max(0, int((tp - lo_p) / step)))
+            bins[idx] += qv
+        best_bin = max(range(n_bins), key=lambda b: bins[b])
+        hvn_price = lo_p + (best_bin + 0.5) * step
+
+        # Expand outward from HVN bin until >= 70% of 90D volume is enclosed (Value Area)
+        lo_bin = best_bin
+        hi_bin = best_bin
+        acc_vol = bins[best_bin]
+        target_vol = total_qv * 0.70
+        while acc_vol < target_vol and (lo_bin > 0 or hi_bin < n_bins - 1):
+            v_lo = bins[lo_bin - 1] if lo_bin > 0 else -1.0
+            v_hi = bins[hi_bin + 1] if hi_bin < n_bins - 1 else -1.0
+            if v_hi >= v_lo and hi_bin < n_bins - 1:
+                hi_bin += 1
+                acc_vol += bins[hi_bin]
+            elif lo_bin > 0:
+                lo_bin -= 1
+                acc_vol += bins[lo_bin]
+        val_price = lo_p + lo_bin * step
+        vah_price = lo_p + (hi_bin + 1) * step
+    else:
+        hvn_price = closes[-1]
+        val_price = closes[-1]
+        vah_price = closes[-1]
+
+    return {
+        "s1_support": s1,
+        "s2_macro_floor": s2,
+        "r1_resistance": r1,
+        "r2_major_resistance": r2,
+        "high_52w": high_52w,
+        "hvn_price": hvn_price,
+        "val_price": val_price,
+        "vah_price": vah_price,
+    }
+
+
+def classify_structure(
+    close: float | None,
+    ema50: float | None,
+    ema200: float | None,
+    rsi_1d: float | None,
+    change_30d: float | None,
+) -> str:
+    """Classify Wyckoff / technical phase cleanly."""
+    if close is None or ema50 is None or ema200 is None or rsi_1d is None:
+        return "Insufficient Data"
+    if close > ema50 and ema50 >= ema200:
+        if rsi_1d >= 68:
+            return "Distribution / Overextended"
+        return "Markup (Bullish Uptrend)"
+    if close < ema50 and close < ema200:
+        if rsi_1d <= 36:
+            return "Late Markdown / Testing Support (Oversold Compression)"
+        if change_30d is not None and -12.0 <= change_30d <= 8.0 and 38 <= rsi_1d <= 54:
+            return "Accumulation / Base Building"
+        return "Markdown (Bearish Trend)"
+    if rsi_1d <= 40:
+        return "Pullback into Support"
+    return "Consolidation / Range-Bound"
+
+
+def _average_ranks(vals: list[float]) -> list[float]:
+    """Compute average tie-aware fractional ranks (1..N) for Spearman correlation."""
+    n = len(vals)
+    indexed = sorted(enumerate(vals), key=lambda kv: kv[1])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and indexed[j + 1][1] == indexed[i][1]:
+            j += 1
+        avg_r = 0.5 * (i + j) + 1.0
+        for k in range(i, j + 1):
+            ranks[indexed[k][0]] = avg_r
+        i = j + 1
+    return ranks
+
+
+def _spearman_rank_corr(xs: list[float], ys: list[float]) -> float | None:
+    """Compute tie-aware Spearman rank correlation between paired numeric lists."""
+    n = min(len(xs), len(ys))
+    if n < 6:
+        return None
+    rx = _average_ranks(xs[-n:])
+    ry = _average_ranks(ys[-n:])
+    mx = statistics.mean(rx)
+    my = statistics.mean(ry)
+    vx = sum((a - mx) ** 2 for a in rx)
+    vy = sum((b - my) ** 2 for b in ry)
+    if vx <= 0.0 or vy <= 0.0:
+        return None
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    return cov / math.sqrt(vx * vy)
+
+
+def calc_spearman_rank_ic_and_weights(
+    today: date,
+    assets_by_sym: dict[str, dict[str, Any]],
+    history_path: Path | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Audit historical Rank IC across >=7D matured scan snapshots and compute adaptive pillar weights."""
+    cfg = config or DEFAULT_CONFIG
+    adaptive_enabled = bool(cfg.get("adaptive_ic_enabled", True))
+    min_snaps = int(cfg.get("min_ic_snapshots", 10))
+    default_weights = {"technical": 1.0, "tokenomics": 1.0, "onchain": 1.0, "liquidity": 1.0}
+    path = history_path or SCANS_HISTORY_PATH
+
+    if not path.exists():
+        return {
+            "snapshots_evaluated": 0,
+            "min_required_snapshots": min_snaps,
+            "mean_total_rank_ic": None,
+            "pillar_rank_ics": {"technical": None, "tokenomics": None, "onchain": None, "liquidity": None},
+            "pillar_weights": dict(default_weights),
+            "status": f"COLLECTING_HISTORY (<{min_snaps} matured)",
+        }
+
+    snaps: list[tuple[date, dict[str, Any]]] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+            if isinstance(rec, dict) and rec.get("date") and isinstance(rec.get("asset_scores"), dict):
+                snaps.append((date.fromisoformat(rec["date"]), rec["asset_scores"]))
+        except Exception:
+            continue
+    snaps.sort(key=lambda x: x[0])
+
+    total_ics: list[float] = []
+    pillar_ic_lists: dict[str, list[float]] = {"technical": [], "tokenomics": [], "onchain": [], "liquidity": []}
+
+    for idx, (s_date, score_map) in enumerate(snaps):
+        if (today - s_date).days < 7:
+            continue
+        fwd_prices: dict[str, float] = {}
+        # Prefer historical snapshot ~7..14 days later when available; otherwise use today's live price
+        for f_date, f_map in snaps[idx + 1 :]:
+            gap = (f_date - s_date).days
+            if 7 <= gap <= 21:
+                fwd_prices = {sym: float(v["price"]) for sym, v in f_map.items() if v.get("price")}
+                break
+        if not fwd_prices:
+            fwd_prices = {
+                sym: float(a["price"])
+                for sym, a in assets_by_sym.items()
+                if a.get("price") and float(a["price"]) > 0.0
+            }
+
+        common = [
+            sym
+            for sym, rec in score_map.items()
+            if rec.get("price") and float(rec["price"]) > 0.0 and fwd_prices.get(sym, 0.0) > 0.0
+        ]
+        if len(common) < 6:
+            continue
+
+        fwd_rets = [(fwd_prices[s] / float(score_map[s]["price"])) - 1.0 for s in common]
+        tot_scores = [float(score_map[s].get("total") or 0.0) for s in common]
+        ic_tot = _spearman_rank_corr(tot_scores, fwd_rets)
+        if ic_tot is not None:
+            total_ics.append(ic_tot)
+        for p_key in ("technical", "tokenomics", "onchain", "liquidity"):
+            p_scores = [float(score_map[s].get(p_key) or 0.0) for s in common]
+            ic_p = _spearman_rank_corr(p_scores, fwd_rets)
+            if ic_p is not None:
+                pillar_ic_lists[p_key].append(ic_p)
+
+    evaluated = len(total_ics)
+    mean_tot = round(statistics.mean(total_ics), 4) if total_ics else None
+    mean_pillars = {
+        k: (round(statistics.mean(v), 4) if v else None)
+        for k, v in pillar_ic_lists.items()
+    }
+
+    weights = dict(default_weights)
+    if adaptive_enabled and evaluated >= min_snaps:
+        raw_w = {}
+        for k in ("technical", "tokenomics", "onchain", "liquidity"):
+            ic_k = mean_pillars.get(k)
+            adj = 1.0 + 1.5 * float(ic_k) if ic_k is not None else 1.0
+            raw_w[k] = max(0.80, min(1.20, adj))
+        w_sum = sum(raw_w.values())
+        if w_sum > 0.0:
+            weights = {k: round(raw_w[k] * (4.0 / w_sum), 3) for k in raw_w}
+
+    if evaluated < min_snaps or mean_tot is None:
+        status = f"COLLECTING_HISTORY (<{min_snaps} matured)"
+    elif mean_tot >= 0.05:
+        status = "POSITIVE_ALPHA_IC"
+    elif mean_tot < 0.0:
+        status = "WEAK_IC_REWEIGHTED"
+    else:
+        status = "NEUTRAL_IC"
+
+    return {
+        "snapshots_evaluated": evaluated,
+        "min_required_snapshots": min_snaps,
+        "mean_total_rank_ic": mean_tot,
+        "pillar_rank_ics": mean_pillars,
+        "pillar_weights": weights,
+        "status": status,
+    }
+
+
+def compute_scores(
+    asset: dict[str, Any], pillar_weights: dict[str, float] | None = None
+) -> dict[str, float]:
+    """Compute transparent 0-100 multi-factor quantitative spot score with optional Rank IC weights."""
+    rsi_1d = asset.get("rsi_1d_closed")
+    if rsi_1d is None:
+        rsi_1d = asset.get("rsi_1d")
+    rsi_1w = asset.get("rsi_1w")
+    close = asset.get("price") or 0.0
+    s1 = asset.get("s1_support") or close
+    high_52w = asset.get("high_52w") or close
+    bull_div = asset.get("bullish_divergence", False)
+
+    rsi_pts = 5.0
+    if rsi_1d is not None:
+        if 28.0 <= rsi_1d <= 40.0:
+            rsi_pts = 13.0
+        elif rsi_1d < 28.0 or (40.0 < rsi_1d <= 46.0):
+            rsi_pts = 10.5
+        elif 46.0 < rsi_1d <= 54.0:
+            rsi_pts = 7.5
+        elif 54.0 < rsi_1d <= 65.0:
+            rsi_pts = 5.0
+        else:
+            rsi_pts = 2.0
+
+    dist_s1_pct = ((close - s1) / s1 * 100.0) if s1 > 0 else 10.0
+    sup_pts = 6.0 if dist_s1_pct <= 4.0 else (4.0 if dist_s1_pct <= 9.0 else (2.5 if dist_s1_pct <= 15.0 else 1.0))
+
+    drawdown_pct = ((high_52w - close) / high_52w * 100.0) if high_52w > 0 else 0.0
+    dd_pts = min(4.0, max(0.0, drawdown_pct / 14.0))
+
+    wk_pts = (3.0 if rsi_1w <= 46.0 else (1.5 if rsi_1w <= 55.0 else 0.0)) if rsi_1w is not None else 0.0
+    if bull_div:
+        wk_pts += 3.0
+    if asset.get("wyckoff_sfp_bullish"):
+        wk_pts += 2.0
+
+    rs_pts = 0.0
+    if (asset.get("rs_7d_pct") or 0.0) > 0:
+        rs_pts += 1.0
+    if asset.get("rs_higher_low"):
+        rs_pts += 1.0
+    if (asset.get("idiosyncratic_alpha_30d_pct") or 0.0) > 0:
+        rs_pts += 1.5
+    if asset.get("ff3_pure_alpha_positive"):
+        rs_pts += 1.0
+    if asset.get("cvd_absorption"):
+        rs_pts += 1.5
+    if asset.get("ttm_squeeze_fired_bull"):
+        rs_pts += 1.5
+    elif asset.get("ttm_squeeze_state") == "SQUEEZE_BULL_BUILD":
+        rs_pts += 0.75
+    if asset.get("avwap_cap_reclaimed") and asset.get("poc_accumulation_shift"):
+        rs_pts += 1.0
+    if asset.get("bt_stat_significant"):
+        rs_pts += 2.0
+    elif asset.get("bt_positive_edge"):
+        rs_pts += 1.0
+    if asset.get("falling_knife_risk"):
+        rs_pts -= 3.0
+
+    tech_score = max(0.0, min(35.0, rsi_pts + sup_pts + dd_pts + wk_pts + rs_pts))
+
+    circ_ratio = asset.get("circ_ratio_pct")
+    if circ_ratio is None:
+        circ_pts = 5.0
+    elif circ_ratio >= 75.0:
+        circ_pts = 14.0
+    elif circ_ratio >= 60.0:
+        circ_pts = 10.5
+    elif circ_ratio >= 45.0:
+        circ_pts = 6.5
+    else:
+        circ_pts = 3.0
+
+    cap_pts = 4.5 if asset.get("max_supply") else 2.0
+    mcap = asset.get("market_cap") or 0.0
+    fdv = asset.get("fdv") or 0.0
+    mcap_fdv = (mcap / fdv) if fdv > 0 else 0.0
+    fdv_pts = 5.0 if mcap_fdv >= 0.75 else (3.0 if mcap_fdv >= 0.55 else 1.0)
+    shariah_pts = 1.5 if asset.get("shariah_tier") == "TIER_1_PURE_HALAL_UTILITY" else 0.0
+    tokenomics_score = min(25.0, circ_pts + cap_pts + fdv_pts + shariah_pts)
+
+    tvl = asset.get("defillama_tvl") or 0.0
+    fees_30d = asset.get("fees_30d") or 0.0
+    fees_7d = asset.get("fees_7d") or 0.0
+
+    tvl_pts = min(9.0, max(0.0, (math.log10(tvl) - 6.0) * 2.5)) if tvl > 1e6 else 1.5
+    fee_pts = min(9.0, max(0.0, (math.log10(fees_30d) - 3.5) * 2.5)) if fees_30d > 3000 else 1.5
+    if not asset.get("llama_chain_names") and fees_30d == 0:
+        tvl_pts = 4.5
+        fee_pts = 4.5
+    elif fees_30d == 0 and tvl < 15_000_000:
+        # Fair neutral floor for PoW payment/compute/interchain hubs whose value is not EVM DeFi TVL
+        tvl_pts = max(tvl_pts, 4.0)
+        fee_pts = max(fee_pts, 4.0)
+
+    mom_pts = 2.0
+    if fees_30d > 0 and fees_7d > 0:
+        ratio = (fees_7d / 7.0) / (fees_30d / 30.0)
+        mom_pts = 7.0 if ratio >= 1.05 else (5.0 if ratio >= 0.90 else (3.0 if ratio >= 0.70 else 2.0))
+    onchain_score = min(25.0, tvl_pts + fee_pts + mom_pts)
+
+    vol_24h = asset.get("volume_24h") or 0.0
+    vol_mcap = (vol_24h / mcap * 100.0) if mcap > 0 else 0.0
+    liq_pts = 8.0 if vol_mcap >= 2.0 else (5.0 if vol_mcap >= 1.0 else 2.0)
+
+    vol_ratio = asset.get("vol_ratio_30d") or 1.0
+    hvn_price = asset.get("hvn_price") or close
+    hvn_dist_pct = abs(close - hvn_price) / hvn_price * 100.0 if hvn_price > 0 else 10.0
+    vp_pts = 3.5 if 0.6 <= vol_ratio <= 1.6 else (2.5 if vol_ratio > 1.6 else 1.5)
+    vp_pts += 3.5 if hvn_dist_pct <= 8.0 else (2.0 if hvn_dist_pct <= 15.0 else 0.0)
+    liquidity_score = min(15.0, liq_pts + vp_pts)
+
+    w = pillar_weights or {"technical": 1.0, "tokenomics": 1.0, "onchain": 1.0, "liquidity": 1.0}
+    total = round(
+        min(
+            100.0,
+            max(
+                0.0,
+                tech_score * float(w.get("technical", 1.0))
+                + tokenomics_score * float(w.get("tokenomics", 1.0))
+                + onchain_score * float(w.get("onchain", 1.0))
+                + liquidity_score * float(w.get("liquidity", 1.0)),
+            ),
+        ),
+        1,
+    )
+    return {
+        "total": total,
+        "technical": round(tech_score, 1),
+        "tokenomics": round(tokenomics_score, 1),
+        "onchain": round(onchain_score, 1),
+        "liquidity": round(liquidity_score, 1),
+    }
+
+
+def _sector_for_symbol(symbol: str) -> str:
+    """Resolve SECTOR_GROUPS bucket name for a ticker symbol."""
+    sym = symbol.upper()
+    return next((g for g, syms in SECTOR_GROUPS.items() if sym in syms), "UNCLASSIFIED")
+
+
+def calc_left_tail_corr(
+    xs: list[float],
+    ys: list[float],
+    btc_rets: list[float] | None = None,
+    tail_quantile: float = 0.20,
+) -> float | None:
+    """Compute conditional downside correlation during worst BTC (or joint) tail drawdown days."""
+    vecs = [xs, ys] + ([btc_rets] if btc_rets else [])
+    m = min((len(v) for v in vecs), default=0)
+    if m < 25:
+        return None
+    x = xs[-m:]
+    y = ys[-m:]
+    ref = btc_rets[-m:] if btc_rets else [(x[i] + y[i]) * 0.5 for i in range(m)]
+    k_tail = max(6, min(m, int(round(m * tail_quantile))))
+    worst_indices = sorted(range(m), key=lambda i: ref[i])[:k_tail]
+    xt = [x[i] for i in worst_indices]
+    yt = [y[i] for i in worst_indices]
+    mx = statistics.mean(xt)
+    my = statistics.mean(yt)
+    vx = sum((a - mx) ** 2 for a in xt)
+    vy = sum((b - my) ** 2 for b in yt)
+    if vx <= 1e-12 or vy <= 1e-12:
+        return None
+    cov = sum((a - mx) * (b - my) for a, b in zip(xt, yt))
+    return cov / math.sqrt(vx * vy)
+
+
+def calc_mahalanobis_turbulence(
+    assets: list[dict[str, Any]], threshold_pct: float = 92.0
+) -> dict[str, Any]:
+    """Compute multivariate Mahalanobis Financial Turbulence Index across core universe returns."""
+    eligible = [a for a in assets if len(a.get("_log_returns_60d") or []) >= 45]
+    if len(eligible) < 2:
+        return {
+            "turbulence_index": None,
+            "turbulence_percentile": None,
+            "turbulence_shock": False,
+            "turbulence_assets_used": len(eligible),
+        }
+
+    eligible.sort(
+        key=lambda a: (
+            0 if a.get("symbol") == "BTC" else (1 if a.get("symbol") == "ETH" else 2),
+            -(float(a.get("market_cap") or 0.0)),
+            -(float((a.get("scores") or {}).get("total") or 0.0)),
+            a.get("symbol") or "",
+        )
+    )
+    selected = eligible[:8]
+    k_assets = len(selected)
+    t_len = min(len(a["_log_returns_60d"]) for a in selected)
+    if t_len < 45:
+        return {
+            "turbulence_index": None,
+            "turbulence_percentile": None,
+            "turbulence_shock": False,
+            "turbulence_assets_used": k_assets,
+        }
+
+    mat_r = [[a["_log_returns_60d"][-t_len + t] for a in selected] for t in range(t_len)]
+    hist_r = mat_r[:-1]
+    now_row = mat_r[-1]
+    mu = [sum(hist_r[t][j] for t in range(len(hist_r))) / float(len(hist_r)) for j in range(k_assets)]
+    cov = [[0.0] * k_assets for _ in range(k_assets)]
+    denom = float(max(1, len(hist_r) - 1))
+    for row in hist_r:
+        diffs = [row[j] - mu[j] for j in range(k_assets)]
+        for i in range(k_assets):
+            for j in range(k_assets):
+                cov[i][j] += diffs[i] * diffs[j]
+    for i in range(k_assets):
+        for j in range(k_assets):
+            cov[i][j] /= denom
+
+    # Ledoit-Wolf style diagonal shrinkage ensures invertible PD covariance matrix
+    for i in range(k_assets):
+        for j in range(k_assets):
+            if i != j:
+                cov[i][j] *= 0.90
+        cov[i][i] = max(1e-6, cov[i][i] + 1e-6)
+
+    inv_cov = _invert_matrix(cov)
+    if not inv_cov:
+        return {
+            "turbulence_index": None,
+            "turbulence_percentile": None,
+            "turbulence_shock": False,
+            "turbulence_assets_used": k_assets,
+        }
+
+    def _mahal_d2(row: list[float]) -> float:
+        diffs = [row[j] - mu[j] for j in range(k_assets)]
+        q = 0.0
+        for i in range(k_assets):
+            s_row = sum(inv_cov[i][j] * diffs[j] for j in range(k_assets))
+            q += diffs[i] * s_row
+        return max(0.0, q) / float(k_assets)
+
+    d_hist = [_mahal_d2(row) for row in hist_r]
+    d_now = _mahal_d2(now_row)
+    d_all = d_hist + [d_now]
+    lt_cnt = sum(1 for d in d_all if d <= d_now)
+    pct = round((lt_cnt / float(len(d_all))) * 100.0, 1)
+    shock = bool(pct >= float(threshold_pct) and d_now >= 2.2)
+
+    return {
+        "turbulence_index": round(d_now, 2),
+        "turbulence_percentile": pct,
+        "turbulence_shock": shock,
+        "turbulence_assets_used": k_assets,
+    }
+
+
+def calc_hrp_portfolio_weights(assets: list[dict[str, Any]]) -> dict[str, float]:
+    """Compute Lopez de Prado Hierarchical Risk Parity (HRP) weights via single-linkage clustering & recursive bisection."""
+    eligible = [a for a in assets if len(a.get("_log_returns_60d") or []) >= 20]
+    if not eligible:
+        return {}
+    if len(eligible) == 1:
+        return {eligible[0]["symbol"]: 100.0}
+
+    syms = [a["symbol"] for a in eligible]
+    n = len(eligible)
+    t_len = min(60, min(len(a["_log_returns_60d"]) for a in eligible))
+    if t_len < 20:
+        eq_w = round(100.0 / float(n), 1)
+        return {s: eq_w for s in syms}
+
+    rets = [a["_log_returns_60d"][-t_len:] for a in eligible]
+    means = [statistics.mean(r) for r in rets]
+    cov = [[0.0] * n for _ in range(n)]
+    denom = float(max(1, t_len - 1))
+    for t in range(t_len):
+        diffs = [rets[i][t] - means[i] for i in range(n)]
+        for i in range(n):
+            for j in range(n):
+                cov[i][j] += diffs[i] * diffs[j]
+    for i in range(n):
+        for j in range(n):
+            cov[i][j] /= denom
+            if i != j:
+                cov[i][j] *= 0.90
+        cov[i][i] = max(1e-6, cov[i][i])
+
+    # Distance matrix d_ij = sqrt(0.5 * (1 - rho_ij))
+    dist = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            denom_sd = math.sqrt(max(1e-12, cov[i][i] * cov[j][j]))
+            rho = max(-0.99, min(0.99, cov[i][j] / denom_sd))
+            d_val = math.sqrt(max(0.0, 0.5 * (1.0 - rho)))
+            dist[i][j] = d_val
+            dist[j][i] = d_val
+
+    # Single-linkage agglomerative clustering for quasi-diagonalization ordering
+    clusters: list[list[int]] = [[i] for i in range(n)]
+    while len(clusters) > 1:
+        best_pair = (0, 1)
+        best_dist = float("inf")
+        for a_i in range(len(clusters)):
+            for b_i in range(a_i + 1, len(clusters)):
+                d_cl = min(dist[x][y] for x in clusters[a_i] for y in clusters[b_i])
+                if d_cl < best_dist:
+                    best_dist = d_cl
+                    best_pair = (a_i, b_i)
+        c_left = clusters[best_pair[0]]
+        c_right = clusters[best_pair[1]]
+        clusters = [c for idx, c in enumerate(clusters) if idx not in best_pair]
+        clusters.append(c_left + c_right)
+
+    order = clusters[0]
+    weights = [1.0] * n
+
+    def _cluster_var(indices: list[int]) -> float:
+        inv_diag = [1.0 / max(1e-6, cov[idx][idx]) for idx in indices]
+        s_inv = sum(inv_diag)
+        w_loc = [x / s_inv for x in inv_diag]
+        var_c = 0.0
+        for p_a, ia in enumerate(indices):
+            for p_b, ib in enumerate(indices):
+                var_c += w_loc[p_a] * w_loc[p_b] * cov[ia][ib]
+        return max(1e-8, var_c)
+
+    items_queue: list[list[int]] = [order]
+    while items_queue:
+        next_q: list[list[int]] = []
+        for sub in items_queue:
+            if len(sub) <= 1:
+                continue
+            mid = len(sub) // 2
+            left = sub[:mid]
+            right = sub[mid:]
+            v_left = _cluster_var(left)
+            v_right = _cluster_var(right)
+            alpha = 1.0 - (v_left / (v_left + v_right))
+            for idx_l in left:
+                weights[idx_l] *= alpha
+            for idx_r in right:
+                weights[idx_r] *= (1.0 - alpha)
+            if len(left) > 1:
+                next_q.append(left)
+            if len(right) > 1:
+                next_q.append(right)
+        items_queue = next_q
+
+    w_sum = sum(weights)
+    if w_sum <= 0.0:
+        eq_w = round(100.0 / float(n), 1)
+        return {s: eq_w for s in syms}
+
+    raw_pcts = [round((weights[i] / w_sum) * 100.0, 1) for i in range(n)]
+    diff = round(100.0 - sum(raw_pcts), 1)
+    if abs(diff) > 0.0 and raw_pcts:
+        max_idx = max(range(n), key=lambda k: raw_pcts[k])
+        raw_pcts[max_idx] = round(max(0.1, raw_pcts[max_idx] + diff), 1)
+    return {syms[i]: raw_pcts[i] for i in range(n)}
+
+
+def _compute_active_heat_and_sectors(
+    watchlist: dict[str, Any],
+    init_cap: float = 10000.0,
+    max_heat: float = 6.0,
+) -> dict[str, Any]:
+    """Compute live dollar-at-risk portfolio heat, sector counts, and active symbols for open virtual positions."""
+    active_positions = [
+        p
+        for p in watchlist.get("positions", [])
+        if p.get("status") in {"ACTIVE_DCA", "WAITING_DCA", "TP1_HIT", "PAPER_TRACKED"}
+        and not p.get("closed_at")
+    ]
+    sector_counts: dict[str, int] = {}
+    heat_used = 0.0
+    active_syms: list[str] = []
+    for p in active_positions:
+        sym = (p.get("symbol") or "").upper()
+        if sym:
+            active_syms.append(sym)
+        sec = _sector_for_symbol(p.get("symbol") or "")
+        sector_counts[sec] = sector_counts.get(sec, 0) + 1
+        if p.get("status") == "TP1_HIT":
+            continue
+        alloc_p = p.get("sim_alloc_pct")
+        if alloc_p is None and p.get("sim_budget_usd") and init_cap > 0.0:
+            alloc_p = (float(p["sim_budget_usd"]) / init_cap) * 100.0
+        entry_p = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
+        sl_p = float(p.get("cut_loss") or 0.0)
+        if alloc_p is not None and entry_p > 0.0 and sl_p > 0.0:
+            if sl_p >= entry_p:
+                pos_risk = 0.0
+            else:
+                pos_risk = min(4.0, max(0.25, ((entry_p - sl_p) / entry_p) * float(alloc_p)))
+        else:
+            pos_risk = 1.5
+        heat_used += pos_risk
+    remaining_heat = max(0.0, max_heat - heat_used)
+    return {
+        "active_positions": active_positions,
+        "active_symbols": active_syms,
+        "sector_counts": sector_counts,
+        "current_heat_pct": round(heat_used, 2),
+        "remaining_heat_pct": round(remaining_heat, 2),
+        "heat_capped": bool(remaining_heat <= 0.0),
+    }
+
+
+def apply_portfolio_correlation_and_heat(
+    assets: list[dict[str, Any]],
+    watchlist: dict[str, Any],
+    paper_wallet: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    hmm_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce real-life risk guards (heat, sector caps, tail corr, turbulence, HMM stress, HRP, CVaR95, DD breaker) across 100% virtual positions."""
+    cfg = config or DEFAULT_CONFIG
+    max_per_sec = int(cfg.get("max_positions_per_sector", cfg.get("max_paper_per_sector", cfg.get("max_owned_per_sector", 2))))
+    cb_threshold = float(cfg.get("drawdown_circuit_breaker_pct", -5.0))
+    cb_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
+    tail_thresh = float(cfg.get("tail_corr_threshold", 0.85))
+    turb_pct_thresh = float(cfg.get("turbulence_percentile_threshold", 92.0))
+    turb_mult = float(cfg.get("turbulence_alloc_multiplier", 0.70))
+    hmm_thresh = float(cfg.get("hmm_stress_haircut_threshold_pct", 55.0))
+    hmm = hmm_info or {}
+
+    init_cap = float((paper_wallet or {}).get("initial_balance_usd", 10000.0))
+    max_heat = 6.0
+    heat_snap = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat)
+    active_positions = heat_snap["active_positions"]
+    sector_counts = heat_snap["sector_counts"]
+    active_syms = heat_snap["active_symbols"]
+    heat_used = heat_snap["current_heat_pct"]
+    remaining_heat = heat_snap["remaining_heat_pct"]
+
+    by_sym = {a["symbol"]: a for a in assets}
+    r2_vals = [a["btc_r2_30d"] for a in assets if not a.get("benchmark") and a.get("btc_r2_30d") is not None]
+    systemic_r2 = round(statistics.mean(r2_vals), 3) if r2_vals else None
+    high_systemic_coupling = bool(systemic_r2 is not None and systemic_r2 >= 0.75)
+
+    # Multivariate Mahalanobis Financial Turbulence Index
+    turb_info = calc_mahalanobis_turbulence(assets, threshold_pct=turb_pct_thresh)
+    btc_rets_60 = (by_sym.get("BTC", {}).get("_log_returns_60d") or None) if "BTC" in by_sym else None
+
+    # Aggregate diversification-adjusted Portfolio 20D CVaR95
+    cvar_items: list[tuple[str, float, float]] = []
+    for p in active_positions:
+        psym = (p.get("symbol") or "").upper()
+        a_rec = by_sym.get(psym)
+        if a_rec and a_rec.get("mc_cvar_95_pct") is not None:
+            w = float(p.get("sim_alloc_pct") or a_rec.get("max_position_size_pct") or 5.0)
+            cvar_items.append((psym, max(0.5, w), float(a_rec["mc_cvar_95_pct"])))
+
+    portfolio_cvar_95_pct: float | None = None
+    if len(cvar_items) == 1:
+        portfolio_cvar_95_pct = round(cvar_items[0][2], 2)
+    elif len(cvar_items) > 1:
+        total_w = sum(w for _, w, _ in cvar_items)
+        avg_cvar = sum(w * cv for _, w, cv in cvar_items) / total_w
+        pair_corrs: list[float] = []
+        for i in range(len(cvar_items)):
+            for j in range(i + 1, len(cvar_items)):
+                s1, s2 = cvar_items[i][0], cvar_items[j][0]
+                r1 = by_sym.get(s1, {}).get("_log_returns_60d") or []
+                r2 = by_sym.get(s2, {}).get("_log_returns_60d") or []
+                c_val = calc_pearson_corr(r1, r2)
+                if c_val is not None:
+                    pair_corrs.append(c_val)
+        rho_bar = statistics.mean(pair_corrs) if pair_corrs else (systemic_r2 or 0.65)
+        n_pos = float(len(cvar_items))
+        div_factor = math.sqrt((1.0 / n_pos) + ((n_pos - 1.0) / n_pos) * max(0.0, min(1.0, rho_bar)))
+        portfolio_cvar_95_pct = round(avg_cvar * div_factor, 2)
+
+    # Account Equity Drawdown Circuit Breaker
+    current_dd_pct = 0.0
+    if paper_wallet:
+        init_bal = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        curve = paper_wallet.get("equity_curve") or []
+        if curve:
+            eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve]
+            peak_eq = max(init_bal, max(eq_vals))
+            latest_eq = eq_vals[-1]
+            if peak_eq > 0.0:
+                current_dd_pct = min(0.0, ((latest_eq - peak_eq) / peak_eq) * 100.0)
+    circuit_breaker_active = bool(current_dd_pct <= cb_threshold)
+
+    for a in assets:
+        corr_map: dict[str, float] = {}
+        tail_corr_map: dict[str, float] = {}
+        r_cand = a.get("_log_returns_60d") or []
+        for asym in active_syms:
+            if asym == a["symbol"] or asym not in by_sym:
+                continue
+            r_act = by_sym[asym].get("_log_returns_60d") or []
+            c_val = calc_pearson_corr(r_cand, r_act)
+            if c_val is not None:
+                corr_map[asym] = round(c_val, 3)
+            tc_val = calc_left_tail_corr(r_cand, r_act, btc_rets=btc_rets_60)
+            if tc_val is not None:
+                tail_corr_map[asym] = round(tc_val, 3)
+
+        max_corr = max(corr_map.values()) if corr_map else 0.0
+        high_corr = bool(max_corr >= 0.85)
+        max_tail_corr = max(tail_corr_map.values()) if tail_corr_map else 0.0
+        high_tail_corr = bool(max_tail_corr >= tail_thresh and not high_corr)
+
+        a["corr_with_active"] = corr_map
+        a["max_corr_with_active"] = round(max_corr, 3) if corr_map else None
+        a["high_corr_penalty"] = high_corr
+        a["tail_corr_with_active"] = tail_corr_map
+        a["max_tail_corr_with_active"] = round(max_tail_corr, 3) if tail_corr_map else None
+        a["high_tail_corr_penalty"] = high_tail_corr
+
+        if high_corr:
+            a["scores"]["total"] = round(max(0.0, a["scores"]["total"] - 2.5), 1)
+            if a.get("max_position_size_pct") is not None:
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * 0.75, 1)
+        elif high_tail_corr:
+            a["scores"]["total"] = round(max(0.0, a["scores"]["total"] - 1.5), 1)
+            if a.get("max_position_size_pct") is not None:
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * 0.80, 1)
+
+        if remaining_heat < 1.5 and a.get("max_position_size_pct") is not None:
+            a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * (remaining_heat / 1.5), 1)
+
+        sec = a.get("sector_group") or _sector_for_symbol(a["symbol"])
+        sec_cnt = sector_counts.get(sec, 0)
+        a["sector_count"] = sec_cnt
+        a["sector_cap_exceeded"] = bool(sec != "UNCLASSIFIED" and sec_cnt >= max_per_sec)
+
+        if turb_info.get("turbulence_shock"):
+            if a.get("max_position_size_pct") is not None:
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * turb_mult, 1)
+            a["turbulence_haircut_applied"] = True
+        else:
+            a["turbulence_haircut_applied"] = False
+
+        hmm_stress_p = hmm.get("hmm_stress_prob_pct")
+        hmm_mult = float(hmm.get("hmm_alloc_multiplier") or 1.0)
+        if hmm_stress_p is not None and float(hmm_stress_p) >= hmm_thresh and hmm_mult < 1.0:
+            if a.get("max_position_size_pct") is not None:
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * hmm_mult, 1)
+            a["hmm_stress_haircut_applied"] = True
+        else:
+            a["hmm_stress_haircut_applied"] = False
+
+        if circuit_breaker_active:
+            if a.get("max_position_size_pct") is not None:
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * cb_mult, 1)
+            a["circuit_breaker_applied"] = True
+        else:
+            a["circuit_breaker_applied"] = False
+
+    hrp_pool = [
+        a
+        for a in sorted(
+            assets,
+            key=lambda x: float((x.get("scores") or {}).get("total") or 0.0),
+            reverse=True,
+        )
+        if not a.get("benchmark")
+        and len(a.get("_log_returns_60d") or []) >= 25
+        and float(a.get("max_position_size_pct") or 0.0) > 0.0
+    ][:8]
+    hrp_weights = (
+        calc_hrp_portfolio_weights(hrp_pool)
+        if (cfg.get("hrp_enabled", True) and len(hrp_pool) >= 2)
+        else {}
+    )
+    for a in assets:
+        a["hrp_weight_pct"] = hrp_weights.get(a["symbol"])
+
+    return {
+        "current_heat_pct": round(heat_used, 2),
+        "max_heat_pct": max_heat,
+        "remaining_heat_pct": round(remaining_heat, 2),
+        "heat_capped": heat_snap["heat_capped"],
+        "active_symbols": active_syms,
+        "systemic_absorption_r2": systemic_r2,
+        "high_systemic_coupling": high_systemic_coupling,
+        "sector_counts": sector_counts,
+        "max_per_sector": max_per_sec,
+        "portfolio_cvar_95_pct": portfolio_cvar_95_pct,
+        "circuit_breaker_active": circuit_breaker_active,
+        "circuit_breaker_drawdown_pct": round(current_dd_pct, 2),
+        "hrp_weights": hrp_weights,
+        "hmm_regime": hmm,
+        **turb_info,
+    }
+
+
+def evaluate_consensus_gate(asset: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate 4 independent quantitative dimensions for Confidence Tier rating."""
+    rsi_c = asset.get("rsi_1d_closed")
+    z50 = asset.get("zscore_50d")
+    dim1_valuation = bool((rsi_c is not None and rsi_c <= 36.0) or (z50 is not None and z50 <= -1.5))
+
+    tb7 = asset.get("taker_buy_pct_7d")
+    dim2_orderflow = bool(
+        asset.get("cvd_absorption")
+        or asset.get("bullish_divergence")
+        or asset.get("wyckoff_sfp_bullish")
+        or asset.get("ttm_squeeze_fired_bull")
+        or (asset.get("bear_trend_exhausting") and not asset.get("falling_knife_risk"))
+        or (tb7 is not None and tb7 >= 50.8)
+    )
+
+    idio = asset.get("idiosyncratic_alpha_30d_pct")
+    asym = asset.get("asymmetric_beta_ratio")
+    h100 = asset.get("hurst_100d")
+    pz = asset.get("peer_spread_zscore")
+    dim3_alpha = bool(
+        (idio is not None and idio > 0.0)
+        or asset.get("ff3_pure_alpha_positive")
+        or asset.get("rs_higher_low")
+        or (asym is not None and asym >= 1.05)
+        or (h100 is not None and h100 < 0.48)
+        or (pz is not None and pz <= -1.5)
+    )
+
+    dim4_empirical = bool(
+        (asset.get("bt_stat_significant") or asset.get("bt_positive_edge") or (asset.get("bt_dsr_prob") or 0.0) >= 0.75)
+        and not asset.get("high_corr_penalty")
+        and (asset.get("posterior_win_prob_pct") or 0.0) >= 52.0
+    )
+
+    dims = {
+        "valuation": dim1_valuation,
+        "orderflow": dim2_orderflow,
+        "alpha": dim3_alpha,
+        "empirical": dim4_empirical,
+    }
+    count = sum(1 for v in dims.values() if v)
+
+    if asset.get("falling_knife_risk"):
+        tier = "WATCH_FALLING_KNIFE"
+    elif count >= 3:
+        tier = f"HIGH_CONVICTION ({count}/4)"
+    elif count == 2:
+        tier = "MEDIUM_CONVICTION (2/4)"
+    elif count == 1:
+        tier = "PROBE_ONLY (1/4)"
+    else:
+        tier = "AVOID (0/4)"
+
+    return {"consensus_count": count, "consensus_dims": dims, "confidence_tier": tier}
+
+
+def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, Any]) -> dict[str, Any]:
+    """Enforce Stand-Aside / No-Buy eligibility so peaks, euphoria, falling knives, and low-edge setups stay in cash."""
+    reasons: list[str] = []
+    if macro_status.get("macro_blackout"):
+        reasons.append("Macro Event Blackout aktif")
+    if macro_status.get("btc_risk_off"):
+        reasons.append("Extreme Risk-Off BTC aktif")
+    if macro_status.get("market_overheated"):
+        reasons.append("Overheated Bull Peak global (F&G >= 75 / BTC RSI >= 72 / Z >= +2.0)")
+
+    rsi_c = asset.get("rsi_1d_closed")
+    z50 = asset.get("zscore_50d")
+    if rsi_c is not None and rsi_c >= 62.0:
+        reasons.append(f"Overbought (Closed 1D RSI {rsi_c} >= 62)")
+    if z50 is not None and z50 >= 1.2:
+        reasons.append(f"Harga di atas fair value (Z-Score {z50:+.2f} >= +1.2)")
+    if asset.get("structure") == "Distribution / Overextended":
+        reasons.append("Struktur Distribution / Overextended")
+    if asset.get("falling_knife_risk"):
+        reasons.append("WATCH_FALLING_KNIFE (ADX kuat berlawanan)")
+    if (asset.get("consensus_count") or 0) < 2:
+        reasons.append(f"Konsensus lemah ({asset.get('consensus_count', 0)}/4 pilar < 2)")
+    post_prob = float(asset.get("posterior_win_prob_pct") or 0.0)
+    if post_prob < 55.0:
+        reasons.append(f"Posterior Win Prob {post_prob}% < 55.0%")
+    bt_sigs = int(asset.get("bt_signals") or 0)
+    bt_ev = asset.get("bt_expectancy_pct")
+    if bt_sigs >= 6 and bt_ev is not None and float(bt_ev) <= 0.0:
+        reasons.append(f"Expectancy historis negatif ({bt_ev}% dari {bt_sigs} sinyal)")
+    alloc_pct = float(asset.get("max_position_size_pct") or 0.0)
+    if alloc_pct <= 0.0:
+        reasons.append("Alokasi Quarter-Kelly / Sisa Heat 0.0%")
+    if asset.get("sector_cap_exceeded"):
+        reasons.append("Sector Cap penuh untuk sektor ini (maks 2 posisi aktif)")
+    if asset.get("microstructure_gate_reject"):
+        reasons.append(asset.get("microstructure_gate_reason") or "Gagal Microstructure Hard Gate")
+
+    return {
+        "trade_eligible": len(reasons) == 0,
+        "eligibility_reject_reasons": reasons,
+    }
+
+
+def calc_conformal_price_intervals(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    hold_days: int = 16,
+    alpha: float = 0.20,
+) -> dict[str, Any]:
+    """Compute distribution-free finite-sample split conformal MFE/MAE price intervals."""
+    empty = {
+        "conformal_mfe_50_pct": None,
+        "conformal_mfe_75_pct": None,
+        "conformal_mae_80_pct": None,
+        "conformal_tp1_price": None,
+        "conformal_sl_price": None,
+        "conformal_samples": 0,
+    }
+    n = min(len(highs), len(lows), len(closes))
+    h_bars = max(5, min(30, int(hold_days)))
+    if n < h_bars + 30:
+        return empty
+
+    start_i = max(0, n - 365)
+    end_i = n - h_bars - 1
+    mfes: list[float] = []
+    maes: list[float] = []
+    for i in range(start_i, end_i):
+        c0 = closes[i]
+        if c0 <= 0.0:
+            continue
+        fwd_h = max(highs[i + 1 : i + 1 + h_bars])
+        fwd_l = min(lows[i + 1 : i + 1 + h_bars])
+        mfes.append(((fwd_h / c0) - 1.0) * 100.0)
+        maes.append(((fwd_l / c0) - 1.0) * 100.0)
+
+    m = len(mfes)
+    if m < 20:
+        return empty
+
+    mfes.sort()
+    maes.sort()
+    idx_50 = min(m - 1, max(0, int(round(0.50 * (m - 1)))))
+    idx_75 = min(m - 1, max(0, int(round(0.75 * (m - 1)))))
+    cov_q = max(0.05, min(0.45, float(alpha)))
+    idx_mae = min(m - 1, max(0, int(math.floor(cov_q * (m + 1))) - 1))
+
+    mfe_50 = round(max(0.5, mfes[idx_50]), 2)
+    mfe_75 = round(max(mfe_50, mfes[idx_75]), 2)
+    mae_80 = round(min(-0.5, maes[idx_mae]), 2)
+    cur_px = closes[-1] if closes[-1] > 0 else 0.0
+    return {
+        "conformal_mfe_50_pct": mfe_50,
+        "conformal_mfe_75_pct": mfe_75,
+        "conformal_mae_80_pct": mae_80,
+        "conformal_tp1_price": round(cur_px * (1.0 + mfe_50 / 100.0), 4) if cur_px > 0 else None,
+        "conformal_sl_price": round(max(0.0001, cur_px * (1.0 + mae_80 / 100.0)), 4) if cur_px > 0 else None,
+        "conformal_samples": m,
+    }
+
+
+def calc_algorithmic_execution_plan(asset: dict[str, Any]) -> dict[str, Any]:
+    """Compute adaptive 3-tranche DCA, ATR SL, algorithmic TP1/TP2 targets, and dynamic partial exit %."""
+    raw_price = asset.get("price")
+    if raw_price is None or float(raw_price) <= 0.0:
+        return {
+            "alg_tp1_price": None,
+            "alg_tp1_gain_pct": None,
+            "alg_tp2_price": None,
+            "alg_tp2_gain_pct": None,
+            "alg_tp1_exit_pct": 50.0,
+            "alg_tp2_exit_pct": 50.0,
+            "alg_cut_loss": None,
+            "alg_blended_dca": None,
+            "alg_dca1": None,
+            "alg_dca2": None,
+            "alg_dca3": None,
+            "alg_max_hold_days": 25,
+        }
+
+    price = float(raw_price)
+    spacing = float(asset.get("dca_spacing_multiplier") or 1.0)
+    t1_lo = round(price * (1.0 - 0.025 * spacing), 4)
+    t1_hi = round(price * 1.005, 4)
+    t2_lo = round(price * (1.0 - 0.075 * spacing), 4)
+    t2_hi = round(price * (1.0 - 0.040 * spacing), 4)
+    t3_lo = round(price * (1.0 - 0.130 * spacing), 4)
+    t3_hi = round(price * (1.0 - 0.090 * spacing), 4)
+    blended_dca = round(
+        0.40 * ((t1_lo + t1_hi) / 2.0)
+        + 0.35 * ((t2_lo + t2_hi) / 2.0)
+        + 0.25 * ((t3_lo + t3_hi) / 2.0),
+        4,
+    )
+
+    atr = float(asset.get("atr_14") or (price * 0.06))
+    atr_macro_sl = float(asset.get("atr_macro_sl") or (price * 0.84))
+    raw_sl = min(atr_macro_sl, t3_lo * 0.96, price * 0.92)
+    # Enforce tactical swing stop floor so a 52W low never pulls swing Cut-Loss below -24% / 3x ATR
+    swing_sl_floor = min(t3_lo * 0.96, max(price * 0.76, price - 3.0 * atr))
+    alg_cut_loss = round(max(0.0001, max(raw_sl, swing_sl_floor)), 4)
+
+    hurst = float(asset.get("hurst_100d") or 0.50)
+    vol_ratio = float(asset.get("vol_clustering_ratio") or 1.0)
+    post_prob = float(asset.get("posterior_win_prob_pct") or 50.0)
+
+    k1 = (2.0 + max(-0.4, min(0.8, (hurst - 0.50) * 4.0))) * min(1.25, max(0.85, vol_ratio))
+    atr_tp1 = price + k1 * atr
+    struct_tp1 = [
+        float(v)
+        for v in (asset.get("r1_resistance"), asset.get("hvn_price"))
+        if v is not None and float(v) >= price * 1.08
+    ]
+    raw_tp1 = (0.5 * statistics.mean(struct_tp1) + 0.5 * atr_tp1) if struct_tp1 else atr_tp1
+    conf_tp1 = asset.get("conformal_tp1_price")
+    if conf_tp1 is not None and float(conf_tp1) >= price * 1.08:
+        raw_tp1 = 0.70 * raw_tp1 + 0.30 * float(conf_tp1)
+
+    risk_dist = max(price * 0.04, price - alg_cut_loss)
+    min_rr_tp1 = price + 1.25 * risk_dist
+    alg_tp1_price = round(min(price * 1.32, max(price * 1.10, min_rr_tp1, raw_tp1)), 4)
+    alg_tp1_gain_pct = round(((alg_tp1_price - price) / price) * 100.0, 2)
+
+    k2 = 4.2 + max(-0.6, min(1.5, (hurst - 0.50) * 6.0)) + (post_prob - 50.0) * 0.04
+    atr_tp2 = price + k2 * atr
+    struct_tp2 = [
+        float(v)
+        for v in (asset.get("r2_major_resistance"), asset.get("avwap_90d_high"))
+        if v is not None and float(v) >= alg_tp1_price * 1.10
+    ]
+    raw_tp2 = (0.5 * statistics.mean(struct_tp2) + 0.5 * atr_tp2) if struct_tp2 else atr_tp2
+    tp2_floor = price * (1.0 + max(alg_tp1_gain_pct + 12.0, 24.0) / 100.0)
+    alg_tp2_price = round(min(price * 1.75, max(tp2_floor, raw_tp2)), 4)
+    alg_tp2_gain_pct = round(((alg_tp2_price - price) / price) * 100.0, 2)
+
+    exit_pct = 50.0
+    if hurst <= 0.46:
+        exit_pct += 10.0
+    elif hurst >= 0.55:
+        exit_pct -= 10.0
+    if post_prob >= 58.0 and asset.get("bt_positive_edge"):
+        exit_pct -= 5.0
+    elif post_prob < 48.0:
+        exit_pct += 5.0
+    if float(asset.get("mc_cvar_95_pct") or -25.0) <= -35.0 or asset.get("falling_knife_risk"):
+        exit_pct += 5.0
+
+    alg_tp1_exit_pct = round(min(70.0, max(35.0, exit_pct)), 1)
+    alg_tp2_exit_pct = round(100.0 - alg_tp1_exit_pct, 1)
+
+    ou_hl = asset.get("ou_half_life_days")
+    if ou_hl is not None and asset.get("coint_stationary"):
+        alg_max_hold_days = int(max(10, min(30, round(3.0 * float(ou_hl)))))
+    elif ou_hl is not None:
+        alg_max_hold_days = int(max(14, min(30, round(2.0 * float(ou_hl)))))
+    else:
+        alg_max_hold_days = 25
+
+    return {
+        "alg_tp1_price": alg_tp1_price,
+        "alg_tp1_gain_pct": alg_tp1_gain_pct,
+        "alg_tp2_price": alg_tp2_price,
+        "alg_tp2_gain_pct": alg_tp2_gain_pct,
+        "alg_tp1_exit_pct": alg_tp1_exit_pct,
+        "alg_tp2_exit_pct": alg_tp2_exit_pct,
+        "alg_cut_loss": alg_cut_loss,
+        "alg_blended_dca": blended_dca,
+        "alg_dca1": [t1_lo, t1_hi],
+        "alg_dca2": [t2_lo, t2_hi],
+        "alg_dca3": [t3_lo, t3_hi],
+        "alg_max_hold_days": alg_max_hold_days,
+    }
+
+
+def analyze_asset(
+    meta: dict[str, Any],
+    cg_map: dict[str, dict[str, Any]],
+    llama_chains: dict[str, dict[str, dict[str, Any]]],
+    llama_fees: dict[str, dict[str, Any]],
+    btc_closed_closes_1d: list[float],
+    cache_store: dict[str, Any],
+    warnings: list[str],
+    prefetched_k1d: tuple[list[dict[str, float]], str] | None = None,
+) -> dict[str, Any]:
+    """Fetch 500D candles and compute full Quant Science v5.0 snapshot for one asset."""
+    gid = meta["coingecko_id"]
+    bsym = meta["binance_symbol"]
+    cg = cg_map.get(gid, {})
+
+    if prefetched_k1d is not None:
+        k1d, k1d_src = prefetched_k1d
+    else:
+        k1d, k1d_src = fetch_binance_klines(bsym, "1d", 1500, cache_store, warnings)
+    k1w, _ = fetch_binance_klines(bsym, "1w", 80, cache_store, warnings)
+
+    data_degraded = len(k1d) < 200
+    if data_degraded:
+        warnings.append(f"[DATA DEGRADED] {meta['symbol']} hanya memiliki {len(k1d)} candle 1D (<200).")
+
+    closed_k1d = k1d[:-1] if len(k1d) > 35 else k1d
+    closes_closed = [c["close"] for c in closed_k1d]
+    highs_closed = [c["high"] for c in closed_k1d]
+    lows_closed = [c["low"] for c in closed_k1d]
+    qvols_closed = [c["quote_volume"] for c in closed_k1d]
+
+    closes_live = [c["close"] for c in k1d]
+    closes_1w = [c["close"] for c in k1w]
+
+    rsi_closed_series = calc_rsi_series(closes_closed, 14)
+    rsi_live_series = calc_rsi_series(closes_live, 14)
+    rsi_1w_series = calc_rsi_series(closes_1w, 14)
+
+    rsi_1d_closed = rsi_closed_series[-1] if rsi_closed_series else None
+    rsi_1d_live = rsi_live_series[-1] if rsi_live_series else None
+    rsi_1w = rsi_1w_series[-1] if rsi_1w_series else None
+
+    ema50 = calc_ema(closes_closed, 50)
+    ema200 = calc_ema(closes_closed, 200)
+    sma50 = calc_sma(closes_closed, 50)
+    sma200 = calc_sma(closes_closed, 200)
+    macd = calc_macd(closes_closed)
+    atr_14 = calc_atr(highs_closed, lows_closed, closes_closed, 14)
+    bull_div = detect_bullish_divergence(closes_closed, lows_closed, rsi_closed_series)
+    sr = calc_support_resistance(highs_closed, lows_closed, closes_closed, qvols_closed)
+
+    cvd_metrics = calc_spot_cvd_metrics(closed_k1d)
+    sfp_metrics = calc_wyckoff_sfp(closed_k1d)
+    avwap_metrics = calc_anchored_vwap(highs_closed, lows_closed, closes_closed, qvols_closed)
+    poc_metrics = calc_poc_migration_and_avwap_band(highs_closed, lows_closed, closes_closed, qvols_closed)
+    adx_bbw = calc_adx_and_bbw(highs_closed, lows_closed, closes_closed)
+    ttm_er_metrics = calc_ttm_squeeze_and_kaufman_er(highs_closed, lows_closed, closes_closed)
+    zh_metrics = calc_zscore_and_hurst(closes_closed)
+    ewma_metrics = calc_ewma_vol_clustering(closes_closed)
+    vol_cone_metrics = calc_realized_vol_cone(closes_closed)
+    conformal_metrics = calc_conformal_price_intervals(highs_closed, lows_closed, closes_closed)
+    bt_metrics = run_walk_forward_backtest(highs_closed, lows_closed, closes_closed)
+
+    live_price = closes_live[-1] if closes_live else cg.get("current_price")
+    closed_1d_close = closes_closed[-1] if closes_closed else live_price
+    low_24h = float(k1d[-1]["low"]) if k1d and k1d[-1].get("low") is not None else live_price
+    high_24h = float(k1d[-1]["high"]) if k1d and k1d[-1].get("high") is not None else live_price
+
+    atr_pct = (atr_14 / live_price * 100.0) if (atr_14 and live_price) else None
+    atr_suggested_sl = max(0.0001, sr["s1_support"] - 1.0 * atr_14) if (atr_14 and sr["s1_support"]) else None
+    atr_macro_sl = max(0.0001, sr["s2_macro_floor"] - 0.5 * atr_14) if (atr_14 and sr["s2_macro_floor"]) else None
+    max_position_size_pct = None
+    if live_price and atr_macro_sl and live_price > atr_macro_sl:
+        eff_sl = max(
+            atr_macro_sl,
+            live_price * 0.76,
+            (live_price - 3.0 * atr_14) if atr_14 else (live_price * 0.76),
+        )
+        eff_sl = min(eff_sl, live_price * 0.92)
+        stop_dist_pct = max(2.0, (live_price - eff_sl) / live_price * 100.0)
+        max_position_size_pct = round(min(20.0, max(3.0, (1.5 / stop_dist_pct) * 100.0)), 1)
+
+    rs_metrics = (
+        calc_relative_strength(closes_closed, btc_closed_closes_1d)
+        if meta["symbol"] != "BTC" and btc_closed_closes_1d
+        else {
+            "rs_7d_pct": None,
+            "rs_30d_pct": None,
+            "rs_above_ema50": False,
+            "rs_higher_low": False,
+            "btc_beta_30d": None,
+            "btc_corr_30d": None,
+            "btc_r2_30d": None,
+            "idiosyncratic_alpha_30d_pct": None,
+            "downside_beta_60d": None,
+            "upside_beta_60d": None,
+            "asymmetric_beta_ratio": None,
+        }
+    )
+
+    log_rets_60d: list[float] = []
+    if len(closes_closed) >= 61:
+        log_rets_60d = [
+            math.log(closes_closed[i] / closes_closed[i - 1])
+            for i in range(-60, 0)
+            if closes_closed[i] > 0 and closes_closed[i - 1] > 0
+        ]
+
+    log_rets_180d: list[float] = []
+    win180 = min(180, len(closes_closed) - 1)
+    if win180 >= 20:
+        log_rets_180d = [
+            math.log(closes_closed[i] / closes_closed[i - 1])
+            for i in range(-win180, 0)
+            if closes_closed[i] > 0 and closes_closed[i - 1] > 0
+        ]
+
+    log_closes_90d: list[float] = []
+    tail_90 = closes_closed[-90:]
+    if tail_90 and tail_90[0] > 0:
+        base_log = math.log(tail_90[0])
+        log_closes_90d = [math.log(p) - base_log for p in tail_90 if p > 0]
+
+    circ_supply = cg.get("circulating_supply")
+    total_supply = cg.get("total_supply")
+    max_supply = cg.get("max_supply")
+    denom = max_supply or total_supply
+    circ_ratio_pct = (circ_supply / denom * 100.0) if (circ_supply and denom and denom > 0) else None
+
+    vol_ratio_30d = None
+    if len(k1d) >= 31:
+        qvols_all = [c["quote_volume"] for c in k1d]
+        avg_30 = statistics.mean(qvols_all[-31:-1])
+        if avg_30 > 0:
+            vol_ratio_30d = qvols_all[-1] / avg_30
+
+    tvl = 0.0
+    chain_entry = llama_chains.get("by_gecko", {}).get(gid.lower())
+    if not chain_entry:
+        for cname in meta.get("llama_chain_names", []):
+            chain_entry = llama_chains.get("by_name", {}).get(cname.lower())
+            if chain_entry:
+                break
+    if chain_entry:
+        tvl = float(chain_entry.get("tvl") or 0.0)
+
+    fees_24h = fees_7d = fees_30d = 0.0
+    matched_slugs = []
+    for slug in meta.get("llama_fee_slugs", []):
+        p = llama_fees.get(slug.lower())
+        if p:
+            matched_slugs.append(p.get("name") or slug)
+            fees_24h += float(p.get("total24h") or 0.0)
+            fees_7d += float(p.get("total7d") or 0.0)
+            fees_30d += float(p.get("total30d") or 0.0)
+
+    change_24h = cg.get("price_change_percentage_24h_in_currency") or cg.get("price_change_percentage_24h")
+    change_7d = cg.get("price_change_percentage_7d_in_currency")
+    change_30d = cg.get("price_change_percentage_30d_in_currency")
+    structure = classify_structure(closed_1d_close, ema50, ema200, rsi_1d_closed, change_30d)
+
+    asset_record = {
+        "coingecko_id": gid,
+        "symbol": meta["symbol"],
+        "binance_symbol": bsym,
+        "name": meta["name"],
+        "category": meta["category"],
+        "benchmark": meta["benchmark"],
+        "llama_chain_names": meta.get("llama_chain_names", []),
+        "github_repo": meta.get("github_repo", ""),
+        "kline_source": k1d_src,
+        "data_degraded": data_degraded,
+        "price": live_price,
+        "closed_1d_close": closed_1d_close,
+        "low_24h": low_24h,
+        "high_24h": high_24h,
+        "market_cap": cg.get("market_cap"),
+        "market_cap_rank": cg.get("market_cap_rank"),
+        "fdv": cg.get("fully_diluted_valuation"),
+        "volume_24h": cg.get("total_volume"),
+        "circulating_supply": circ_supply,
+        "total_supply": total_supply,
+        "max_supply": max_supply,
+        "circ_ratio_pct": round(circ_ratio_pct, 2) if circ_ratio_pct is not None else None,
+        "change_24h_pct": round(change_24h, 2) if change_24h is not None else None,
+        "change_7d_pct": round(change_7d, 2) if change_7d is not None else None,
+        "change_30d_pct": round(change_30d, 2) if change_30d is not None else None,
+        "rsi_1d": round(rsi_1d_closed, 2) if rsi_1d_closed is not None else None,
+        "rsi_1d_closed": round(rsi_1d_closed, 2) if rsi_1d_closed is not None else None,
+        "rsi_1d_live": round(rsi_1d_live, 2) if rsi_1d_live is not None else None,
+        "rsi_1w": round(rsi_1w, 2) if rsi_1w is not None else None,
+        "ema50_1d": round(ema50, 4) if ema50 is not None else None,
+        "ema200_1d": round(ema200, 4) if ema200 is not None else None,
+        "sma50_1d": round(sma50, 4) if sma50 is not None else None,
+        "sma200_1d": round(sma200, 4) if sma200 is not None else None,
+        "macd_line": round(macd["line"], 5) if macd["line"] is not None else None,
+        "macd_signal": round(macd["signal"], 5) if macd["signal"] is not None else None,
+        "macd_hist": round(macd["histogram"], 5) if macd["histogram"] is not None else None,
+        "atr_14": round(atr_14, 4) if atr_14 is not None else None,
+        "atr_pct": round(atr_pct, 2) if atr_pct is not None else None,
+        "atr_suggested_sl": round(atr_suggested_sl, 4) if atr_suggested_sl is not None else None,
+        "atr_macro_sl": round(atr_macro_sl, 4) if atr_macro_sl is not None else None,
+        "max_position_size_pct": max_position_size_pct,
+        "bullish_divergence": bull_div,
+        "vol_ratio_30d": round(vol_ratio_30d, 2) if vol_ratio_30d is not None else None,
+        "s1_support": round(sr["s1_support"], 4) if sr["s1_support"] is not None else None,
+        "s2_macro_floor": round(sr["s2_macro_floor"], 4) if sr["s2_macro_floor"] is not None else None,
+        "r1_resistance": round(sr["r1_resistance"], 4) if sr["r1_resistance"] is not None else None,
+        "r2_major_resistance": round(sr["r2_major_resistance"], 4) if sr["r2_major_resistance"] is not None else None,
+        "high_52w": round(sr["high_52w"], 4) if sr["high_52w"] is not None else None,
+        "hvn_price": round(sr["hvn_price"], 4) if sr["hvn_price"] is not None else None,
+        "val_price": round(sr["val_price"], 4) if sr.get("val_price") is not None else None,
+        "vah_price": round(sr["vah_price"], 4) if sr.get("vah_price") is not None else None,
+        "structure": structure,
+        "defillama_tvl": round(tvl, 2),
+        "fees_24h": round(fees_24h, 2),
+        "fees_7d": round(fees_7d, 2),
+        "fees_30d": round(fees_30d, 2),
+        "llama_fee_sources": matched_slugs,
+        "shariah_tier": meta.get("shariah_tier", "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT"),
+        "shariah_screen": meta.get("shariah_tier", "HALAL_INFRA_CANDIDATE"),
+        "shariah_note": meta.get("shariah_note", ""),
+        "_log_returns_60d": log_rets_60d,
+        "_log_returns_180d": log_rets_180d,
+        "_log_closes_90d": log_closes_90d,
+        **cvd_metrics,
+        **sfp_metrics,
+        **avwap_metrics,
+        **poc_metrics,
+        **adx_bbw,
+        **ttm_er_metrics,
+        **zh_metrics,
+        **ewma_metrics,
+        **vol_cone_metrics,
+        **conformal_metrics,
+        **bt_metrics,
+        **rs_metrics,
+    }
+    asset_record["scores"] = compute_scores(asset_record)
+    return asset_record
+
+
+def fetch_orderbook_metrics(binance_symbol: str) -> dict[str, Any]:
+    """Fetch Binance Spot orderbook spread and +/-2% liquidity depth."""
+    url = f"https://data-api.binance.vision/api/v3/depth?symbol={binance_symbol}&limit=100"
+    data = http_get_json_resilient(url, timeout=8, max_retries=2)
+    if not isinstance(data, dict) or not data.get("bids") or not data.get("asks"):
+        return {"spread_bps": None, "bid_depth_2pct_usd": None, "ask_depth_2pct_usd": None, "ob_imbalance_ratio": None}
+    best_bid = float(data["bids"][0][0])
+    best_ask = float(data["asks"][0][0])
+    mid = (best_bid + best_ask) / 2.0
+    spread_bps = ((best_ask - best_bid) / mid * 10000.0) if mid > 0 else None
+
+    bid_floor = mid * 0.98
+    ask_ceil = mid * 1.02
+    bid_depth = sum(float(p) * float(q) for p, q in data["bids"] if float(p) >= bid_floor)
+    ask_depth = sum(float(p) * float(q) for p, q in data["asks"] if float(p) <= ask_ceil)
+    imbalance = (bid_depth / ask_depth) if ask_depth > 0 else None
+    return {
+        "spread_bps": round(spread_bps, 2) if spread_bps is not None else None,
+        "bid_depth_2pct_usd": round(bid_depth, 0),
+        "ask_depth_2pct_usd": round(ask_depth, 0),
+        "ob_imbalance_ratio": round(imbalance, 2) if imbalance is not None else None,
+    }
+
+
+def fetch_github_activity(github_repo: str) -> dict[str, Any]:
+    """Fetch recent commit velocity from public GitHub API."""
+    if not github_repo:
+        return {"latest_commit_date": None, "commits_14d_sampled": None, "unique_authors_sampled": None, "dev_status": "UNAVAILABLE"}
+    url = f"https://api.github.com/repos/{github_repo}/commits?per_page=30"
+    commits = http_get_json_resilient(url, timeout=8, max_retries=2)
+    if not isinstance(commits, list) or not commits:
+        return {"latest_commit_date": None, "commits_14d_sampled": None, "unique_authors_sampled": None, "dev_status": "UNAVAILABLE"}
+
+    now_utc = datetime.now(timezone.utc)
+    latest_date = None
+    commits_14d = 0
+    authors: set[str] = set()
+    for idx, c in enumerate(commits):
+        c_info = c.get("commit", {})
+        c_date_str = c_info.get("committer", {}).get("date")
+        author_name = c_info.get("author", {}).get("name")
+        if author_name:
+            authors.add(author_name)
+        if c_date_str:
+            try:
+                dt = datetime.fromisoformat(c_date_str.replace("Z", "+00:00"))
+                if idx == 0:
+                    latest_date = dt.date().isoformat()
+                if (now_utc - dt).days <= 14:
+                    commits_14d += 1
+            except Exception:
+                pass
+
+    dev_status = "ACTIVE" if commits_14d >= 10 else ("MODERATE" if commits_14d >= 2 else "STALE")
+    return {
+        "latest_commit_date": latest_date,
+        "commits_14d_sampled": commits_14d,
+        "unique_authors_sampled": len(authors),
+        "dev_status": dev_status,
+    }
+
+
+def fetch_chain_tvl_trend(chain_names: list[str], price_change_30d_pct: float | None) -> dict[str, Any]:
+    """Compare 30D DeFiLlama chain TVL change against token price move."""
+    if not chain_names:
+        return {"tvl_change_7d_pct": None, "tvl_change_30d_pct": None, "organic_tvl_delta_30d_pct": None, "tvl_flow_verdict": "N/A_NON_CHAIN"}
+    chain_slug = urllib.parse.quote(chain_names[0])
+    hist = http_get_json_resilient(f"https://api.llama.fi/v2/historicalChainTvl/{chain_slug}", timeout=10, max_retries=2)
+    if not isinstance(hist, list) or len(hist) < 32:
+        return {"tvl_change_7d_pct": None, "tvl_change_30d_pct": None, "organic_tvl_delta_30d_pct": None, "tvl_flow_verdict": "UNAVAILABLE"}
+
+    latest = float(hist[-1].get("tvl") or 0.0)
+    prev_7d = float(hist[-8].get("tvl") or 0.0)
+    prev_30d = float(hist[-31].get("tvl") or 0.0)
+    chg_7d = ((latest / prev_7d) - 1.0) * 100.0 if prev_7d > 0 else None
+    chg_30d = ((latest / prev_30d) - 1.0) * 100.0 if prev_30d > 0 else None
+    organic_delta = (chg_30d - (price_change_30d_pct or 0.0)) if chg_30d is not None else None
+
+    verdict = "NEUTRAL_TRACKING"
+    if organic_delta is not None:
+        if organic_delta >= 5.0:
+            verdict = "ORGANIC_INFLOW"
+        elif organic_delta <= -8.0:
+            verdict = "CAPITAL_OUTFLOW"
+
+    return {
+        "tvl_change_7d_pct": round(chg_7d, 2) if chg_7d is not None else None,
+        "tvl_change_30d_pct": round(chg_30d, 2) if chg_30d is not None else None,
+        "organic_tvl_delta_30d_pct": round(organic_delta, 2) if organic_delta is not None else None,
+        "tvl_flow_verdict": verdict,
+    }
+
+
+def fetch_4h_entry_confirmation(binance_symbol: str) -> dict[str, Any]:
+    """Inspect closed 4H candles to detect intraday waterfall sell-offs before Tranche 1 entry."""
+    url = f"https://data-api.binance.vision/api/v3/klines?symbol={binance_symbol}&interval=4h&limit=24"
+    raw = http_get_json_resilient(url, timeout=8, max_retries=2)
+    if not isinstance(raw, list) or len(raw) < 6:
+        return {
+            "rsi_4h": None,
+            "ret_12h_pct": None,
+            "red_4h_streak": 0,
+            "intraday_4h_waterfall": False,
+            "entry_4h_status": "UNAVAILABLE",
+        }
+    closed = raw[:-1] if len(raw) > 18 else raw
+    opens = [float(k[1]) for k in closed]
+    closes = [float(k[4]) for k in closed]
+    rsi_series = calc_rsi_series(closes, 14)
+    rsi_4h = round(rsi_series[-1], 2) if (rsi_series and rsi_series[-1] is not None) else None
+
+    ret_12h_pct: float | None = None
+    if len(closes) >= 4 and closes[-4] > 0.0:
+        ret_12h_pct = round(((closes[-1] - closes[-4]) / closes[-4]) * 100.0, 2)
+
+    red_streak = 0
+    for i in range(len(closes) - 1, max(-1, len(closes) - 4), -1):
+        if closes[i] < opens[i]:
+            red_streak += 1
+        else:
+            break
+
+    intraday_waterfall = bool(
+        (red_streak >= 3 and ret_12h_pct is not None and ret_12h_pct <= -6.0)
+        or (rsi_4h is not None and rsi_4h < 20.0 and ret_12h_pct is not None and ret_12h_pct <= -4.5)
+    )
+    if intraday_waterfall:
+        status_4h = "WATERFALL_WAIT"
+    elif rsi_4h is not None and rsi_4h >= 35.0 and len(closes) >= 2 and closes[-1] >= closes[-2]:
+        status_4h = "BULL_BOUNCE_CONFIRMED"
+    else:
+        status_4h = "STABILIZING"
+
+    return {
+        "rsi_4h": rsi_4h,
+        "ret_12h_pct": ret_12h_pct,
+        "red_4h_streak": red_streak,
+        "intraday_4h_waterfall": intraday_waterfall,
+        "entry_4h_status": status_4h,
+    }
+
+
+def calc_vpin_toxicity(
+    candles_1h: list[Any],
+    n_buckets: int = 30,
+    max_sell_toxicity: float = 0.48,
+) -> dict[str, Any]:
+    """Compute Volume-Synchronized Probability of Informed Trading (VPIN) from 1H kline taker flow.
+
+    Uses equal-volume quote buckets over Binance taker-buy vs implied taker-sell quote volume
+    so high aggressive buying stays permissible for Spot longs while concentrated sell-side
+    order-flow toxicity triggers defensive rejection.
+    """
+    if not candles_1h or n_buckets < 5:
+        return {
+            "vpin_score": None,
+            "vpin_sell_toxicity": None,
+            "taker_buy_ratio": None,
+            "n_buckets": 0,
+            "vpin_status": "UNAVAILABLE",
+        }
+
+    bars: list[tuple[float, float, float]] = []
+    for c in candles_1h:
+        try:
+            if isinstance(c, dict):
+                qv = float(c.get("quote_volume", 0.0) or 0.0)
+                tbq = float(c.get("taker_buy_quote", 0.0) or 0.0)
+            else:
+                qv = float(c[7])
+                tbq = float(c[10])
+        except (IndexError, KeyError, TypeError, ValueError):
+            continue
+        if qv <= 0:
+            continue
+        tbq = max(0.0, min(tbq, qv))
+        tsq = max(0.0, qv - tbq)
+        bars.append((qv, tbq, tsq))
+
+    total_vol = sum(b[0] for b in bars)
+    if len(bars) < 8 or total_vol <= 0:
+        return {
+            "vpin_score": None,
+            "vpin_sell_toxicity": None,
+            "taker_buy_ratio": None,
+            "n_buckets": 0,
+            "vpin_status": "UNAVAILABLE",
+        }
+
+    bucket_vol = total_vol / float(n_buckets)
+    buckets: list[tuple[float, float, float]] = []
+    cur_buy = 0.0
+    cur_sell = 0.0
+    cur_vol = 0.0
+    for qv, tbq, tsq in bars:
+        rem = qv
+        while rem > 1e-12:
+            need = bucket_vol - cur_vol
+            take = rem if rem < need else need
+            frac = take / qv
+            cur_buy += tbq * frac
+            cur_sell += tsq * frac
+            cur_vol += take
+            rem -= take
+            if cur_vol >= bucket_vol - 1e-9:
+                buckets.append((cur_buy, cur_sell, cur_vol))
+                cur_buy = 0.0
+                cur_sell = 0.0
+                cur_vol = 0.0
+
+    if not buckets:
+        return {
+            "vpin_score": None,
+            "vpin_sell_toxicity": None,
+            "taker_buy_ratio": None,
+            "n_buckets": 0,
+            "vpin_status": "UNAVAILABLE",
+        }
+
+    abs_imbs = [abs(b - s) / v for b, s, v in buckets if v > 0]
+    vpin_score = round(sum(abs_imbs) / len(abs_imbs), 4) if abs_imbs else None
+
+    recent = buckets[-min(10, len(buckets)) :]
+    recent_vol = sum(v for _, _, v in recent)
+    recent_buy = sum(b for b, _, _ in recent)
+    taker_buy_ratio = round(recent_buy / recent_vol, 4) if recent_vol > 0 else None
+    sell_toxs = [max(0.0, (s - b) / v) for b, s, v in recent if v > 0]
+    sell_toxicity = round(sum(sell_toxs) / len(sell_toxs), 4) if sell_toxs else None
+
+    status = "BALANCED"
+    if sell_toxicity is not None and sell_toxicity > max_sell_toxicity:
+        status = "TOXIC_SELL"
+    elif taker_buy_ratio is not None and taker_buy_ratio >= 0.58 and (sell_toxicity is None or sell_toxicity <= 0.15):
+        status = "ACCUMULATION"
+    elif vpin_score is not None and vpin_score >= 0.55:
+        status = "TOXIC_TWO_SIDED"
+
+    return {
+        "vpin_score": vpin_score,
+        "vpin_sell_toxicity": sell_toxicity,
+        "taker_buy_ratio": taker_buy_ratio,
+        "n_buckets": len(buckets),
+        "vpin_status": status,
+    }
+
+
+def fetch_vpin_metrics(
+    binance_symbol: str,
+    config: dict[str, Any] | None = None,
+    cache_store: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch 96 recent 1H Binance klines and compute VPIN order-flow toxicity."""
+    cfg = config or DEFAULT_CONFIG
+    max_sell_tox = float(cfg.get("max_vpin_sell_toxicity", 0.48))
+    url = f"https://api.binance.com/api/v3/klines?symbol={binance_symbol}&interval=1h&limit=96"
+    try:
+        raw = http_get_json_resilient(
+            url,
+            cache_key=f"binance_1h_vpin_{binance_symbol}",
+            timeout=10,
+            max_retries=2,
+            cache_store=cache_store,
+        )
+    except Exception as exc:
+        return {
+            "vpin_score": None,
+            "vpin_sell_toxicity": None,
+            "taker_buy_ratio": None,
+            "n_buckets": 0,
+            "vpin_status": "UNAVAILABLE",
+            "error": str(exc)[:100],
+        }
+    if not isinstance(raw, list) or len(raw) < 12:
+        return calc_vpin_toxicity([], max_sell_toxicity=max_sell_tox)
+    closed = raw[:-1] if len(raw) > 30 else raw
+    return calc_vpin_toxicity(closed, n_buckets=30, max_sell_toxicity=max_sell_tox)
+
+
+def fetch_multi_exchange_dispersion(
+    binance_symbol: str,
+    asset_symbol: str,
+    binance_price: float | None = None,
+    config: dict[str, Any] | None = None,
+    cache_store: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare live Binance Spot price against Bybit & OKX Spot tickers in basis points."""
+    cfg = config or DEFAULT_CONFIG
+    max_disp_bps = float(cfg.get("max_cross_exchange_disp_bps", 75.0))
+    bn_p = float(binance_price) if binance_price and binance_price > 0 else None
+    if bn_p is None:
+        try:
+            bn_raw = http_get_json_resilient(
+                f"https://api.binance.com/api/v3/ticker/price?symbol={binance_symbol}",
+                cache_key=f"bn_px_{binance_symbol}",
+                timeout=6,
+                max_retries=1,
+                cache_store=cache_store,
+            )
+            if isinstance(bn_raw, dict) and bn_raw.get("price"):
+                bn_p = float(bn_raw["price"])
+        except Exception:
+            bn_p = None
+
+    bybit_p: float | None = None
+    try:
+        bybit_raw = http_get_json_resilient(
+            f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={asset_symbol.upper()}USDT",
+            cache_key=f"bybit_px_{asset_symbol.upper()}",
+            timeout=6,
+            max_retries=1,
+            cache_store=cache_store,
+        )
+        items = ((bybit_raw or {}).get("result") or {}).get("list") or []
+        if items and isinstance(items[0], dict):
+            last_px = items[0].get("lastPrice")
+            if last_px and float(last_px) > 0:
+                bybit_p = float(last_px)
+    except Exception:
+        bybit_p = None
+
+    okx_p: float | None = None
+    try:
+        okx_raw = http_get_json_resilient(
+            f"https://www.okx.com/api/v5/market/ticker?instId={asset_symbol.upper()}-USDT",
+            cache_key=f"okx_px_{asset_symbol.upper()}",
+            timeout=6,
+            max_retries=1,
+            cache_store=cache_store,
+        )
+        items = (okx_raw or {}).get("data") or []
+        if items and isinstance(items[0], dict):
+            last_px = items[0].get("last")
+            if last_px and float(last_px) > 0:
+                okx_p = float(last_px)
+    except Exception:
+        okx_p = None
+
+    venues = ["binance"] if bn_p else []
+    peer_bps: list[float] = []
+    for name, px in (("bybit", bybit_p), ("okx", okx_p)):
+        if px and px > 0:
+            venues.append(name)
+            if bn_p and bn_p > 0:
+                mid = 0.5 * (bn_p + px)
+                peer_bps.append(abs(bn_p - px) / mid * 10000.0)
+
+    dispersion_bps = round(max(peer_bps), 2) if peer_bps else None
+    if dispersion_bps is None:
+        disp_status = "SINGLE_VENUE"
+    elif dispersion_bps > max_disp_bps:
+        disp_status = "WIDE_DISLOCATION"
+    elif dispersion_bps > 30.0:
+        disp_status = "ELEVATED"
+    else:
+        disp_status = "TIGHT"
+
+    return {
+        "binance_price": round(bn_p, 8) if bn_p else None,
+        "bybit_price": round(bybit_p, 8) if bybit_p else None,
+        "okx_price": round(okx_p, 8) if okx_p else None,
+        "dispersion_bps": dispersion_bps,
+        "venues_checked": venues,
+        "dispersion_status": disp_status,
+    }
+
+
+def apply_microstructure_hard_gate(
+    asset: dict[str, Any], config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Reject finalists failing spread/depth, 4H waterfall, VPIN sell toxicity, cross-exchange dispersion, or TVL outflow."""
+    cfg = config or DEFAULT_CONFIG
+    max_spread = float(cfg.get("max_orderbook_spread_bps", 35.0))
+    min_depth = float(cfg.get("min_orderbook_bid_depth_usd", 25000.0))
+    max_outflow = float(cfg.get("max_organic_tvl_outflow_pct", -15.0))
+    max_vpin_sell = float(cfg.get("max_vpin_sell_toxicity", 0.48))
+    max_disp_bps = float(cfg.get("max_cross_exchange_disp_bps", 75.0))
+
+    ob = asset.get("orderbook") or {}
+    e4h = asset.get("entry_4h") or {}
+    tvl_t = asset.get("tvl_trend") or {}
+    vpin = asset.get("vpin") or {}
+    disp = asset.get("cross_exchange") or {}
+
+    reasons: list[str] = []
+    spread = ob.get("spread_bps")
+    depth = ob.get("bid_depth_2pct_usd")
+    if spread is not None and float(spread) > max_spread:
+        reasons.append(f"Orderbook spread terlalu lebar ({spread} bps > {max_spread} bps)")
+    if depth is not None and float(depth) < min_depth:
+        reasons.append(f"Bid depth ±2% tipis ({fmt_usd(float(depth))} < {fmt_usd(min_depth)})")
+    if e4h.get("intraday_4h_waterfall"):
+        reasons.append(
+            f"4H Intraday Waterfall aktif (12h {e4h.get('ret_12h_pct')}%, 4H RSI {e4h.get('rsi_4h')}) — tunggu pantulan 4H"
+        )
+    org_delta = tvl_t.get("organic_tvl_delta_30d_pct")
+    if org_delta is not None and float(org_delta) <= max_outflow:
+        reasons.append(f"DeFiLlama Capital Outflow tajam ({org_delta}% <= {max_outflow}%)")
+    vpin_sell = vpin.get("vpin_sell_toxicity")
+    if vpin_sell is not None and float(vpin_sell) > max_vpin_sell:
+        reasons.append(f"VPIN Sell Toxicity ekstrem ({vpin_sell} > {max_vpin_sell}) — informed selling aktif")
+    disp_bps = disp.get("dispersion_bps")
+    if disp_bps is not None and float(disp_bps) > max_disp_bps:
+        reasons.append(f"Cross-Exchange Dispersion lebar ({disp_bps} bps > {max_disp_bps} bps)")
+
+    if reasons:
+        asset["microstructure_gate_reject"] = True
+        asset["microstructure_gate_reason"] = "; ".join(reasons)
+        asset["trade_eligible"] = False
+        existing = list(asset.get("eligibility_reject_reasons") or [])
+        for r in reasons:
+            if r not in existing:
+                existing.append(r)
+        asset["eligibility_reject_reasons"] = existing
+    else:
+        asset["microstructure_gate_reject"] = False
+        asset["microstructure_gate_reason"] = ""
+    return asset
+
+
+def enrich_top_finalist(
+    asset: dict[str, Any], config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Attach Orderbook, GitHub, Organic TVL, 4H Confirmation, VPIN, & Cross-Exchange Dispersion, then enforce gate."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        f_ob = pool.submit(fetch_orderbook_metrics, asset["binance_symbol"])
+        f_gh = pool.submit(fetch_github_activity, asset.get("github_repo", ""))
+        f_tvl = pool.submit(fetch_chain_tvl_trend, asset.get("llama_chain_names", []), asset.get("change_30d_pct"))
+        f_4h = pool.submit(fetch_4h_entry_confirmation, asset["binance_symbol"])
+        f_vpin = pool.submit(fetch_vpin_metrics, asset["binance_symbol"], config)
+        f_disp = pool.submit(
+            fetch_multi_exchange_dispersion,
+            asset["binance_symbol"],
+            asset["symbol"],
+            asset.get("price"),
+            config,
+        )
+        asset["orderbook"] = f_ob.result()
+        asset["github"] = f_gh.result()
+        asset["tvl_trend"] = f_tvl.result()
+        asset["entry_4h"] = f_4h.result()
+        asset["vpin"] = f_vpin.result()
+        asset["cross_exchange"] = f_disp.result()
+    return apply_microstructure_hard_gate(asset, config=config)
+
+
+def evaluate_macro_regime(
+    today: date,
+    macro_cal: dict[str, Any],
+    btc: dict[str, Any] | None,
+    fng: dict[str, Any],
+    external_macro: dict[str, Any] | None = None,
+    prev_regime: str | None = None,
+) -> dict[str, Any]:
+    """Compute macro blackout/warning flags, BTC risk-off, and external dominance/funding crowding filter."""
+    blackout_days = int(macro_cal.get("blackout_days_before", 2))
+    warning_days = int(macro_cal.get("warning_days_before", 7))
+
+    upcoming_events = []
+    macro_blackout = False
+    macro_warning = False
+
+    for ev in macro_cal.get("events", []):
+        try:
+            ev_date = date.fromisoformat(ev["date"])
+        except Exception:
+            continue
+        delta = (ev_date - today).days
+        if delta < 0:
+            continue
+        item = {**ev, "days_until": delta}
+        upcoming_events.append(item)
+        if 0 <= delta <= blackout_days:
+            macro_blackout = True
+        elif delta <= warning_days:
+            macro_warning = True
+
+    upcoming_events.sort(key=lambda x: x["days_until"])
+
+    btc_risk_off = False
+    market_overheated = False
+    btc_notes: list[str] = []
+    if btc:
+        btc_chg = btc.get("change_24h_pct")
+        btc_price = btc.get("price")
+        btc_s1 = btc.get("s1_support")
+        btc_rsi = btc.get("rsi_1d_closed")
+        btc_z = btc.get("zscore_50d")
+        if btc_chg is not None and btc_chg <= -5.0:
+            btc_risk_off = True
+            btc_notes.append(f"BTC 24h turun tajam ({btc_chg}%)")
+        if btc_price is not None and btc_s1 is not None and btc_price < btc_s1:
+            btc_risk_off = True
+            btc_notes.append(f"BTC (${btc_price:,.0f}) menembus S1 (${btc_s1:,.0f})")
+        if btc_rsi is not None and btc_rsi >= 72.0:
+            market_overheated = True
+            btc_notes.append(f"BTC Closed 1D RSI overheated ({btc_rsi} >= 72)")
+        if btc_z is not None and btc_z >= 2.0:
+            market_overheated = True
+            btc_notes.append(f"BTC Z-Score(50D) di puncak statistik ({btc_z:+.2f} >= +2.0)")
+
+    fng_val = fng.get("value")
+    fng_delta = fng.get("delta_1d") or 0
+    if fng_val is not None and fng_val <= 15 and fng_delta <= -8:
+        btc_risk_off = True
+        btc_notes.append(f"Fear & Greed jatuh cepat ke {fng_val} ({fng_delta:+d})")
+    if fng_val is not None and fng_val >= 75:
+        market_overheated = True
+        btc_notes.append(f"Fear & Greed di puncak Extreme Greed ({fng_val} >= 75)")
+
+    ext = external_macro or {}
+    btc_rsi_val = (btc.get("rsi_1d_closed") or 0.0) if btc else 0.0
+    if (
+        ext.get("derivatives_crowding") == "LONG_CROWDED_EUPHORIA"
+        and ((fng_val is not None and fng_val >= 68) or btc_rsi_val >= 66.0)
+    ):
+        market_overheated = True
+        btc_notes.append(
+            f"Derivatives Long Crowding ekstrem (Funding Rate {ext.get('btc_funding_rate_pct')}% di area jenuh beli)"
+        )
+
+    if macro_blackout:
+        regime = "MACRO_EVENT_BLACKOUT"
+        verdict_rule = "DEFENSIVE / NO NEW ENTRY MODE — Fokus pantau posisi aktif dan siapkan limit order di support bawah."
+    elif btc_risk_off:
+        regime = "EXTREME_RISK_OFF"
+        verdict_rule = "WATCHLIST ONLY — Tunggu konfirmasi Daily Close BTC sebelum eksekusi tranche beli baru."
+    elif market_overheated:
+        regime = "OVERHEATED_BULL_PEAK"
+        verdict_rule = "NO TRADE / STAND ASIDE — Pasar euforia/jenuh beli di puncak; tahan 100% kas hingga pullback sehat."
+    elif macro_warning:
+        regime = "CAUTIOUS_MACRO_WATCH"
+        verdict_rule = "STAGGERED DCA ONLY — Eksekusi bertahap dengan porsi awal defensif menjelang rilis makro."
+    else:
+        regime = "NORMAL_SPOT_SCAN"
+        verdict_rule = "NORMAL SPOT DCA — Lanjutkan seleksi 5 Pilar dengan disiplin cut-loss."
+
+    blocked_regimes = {"EXTREME_RISK_OFF", "MACRO_EVENT_BLACKOUT", "OVERHEATED_BULL_PEAK"}
+    active_regimes = {"NORMAL_SPOT_SCAN", "CAUTIOUS_MACRO_WATCH"}
+    macro_recovery_signal = bool(prev_regime in blocked_regimes and regime in active_regimes)
+    macro_recovery_note = ""
+    if macro_recovery_signal:
+        b_px = fmt_price(btc.get("price")) if btc else "N/A"
+        b_s1 = fmt_price(btc.get("s1_support")) if btc else "N/A"
+        b_rsi = btc.get("rsi_1d_closed") if btc else "N/A"
+        macro_recovery_note = (
+            f"Transisi rezim dari {prev_regime} -> {regime} "
+            f"(BTC {b_px} di atas S1 {b_s1}, Closed 1D RSI {b_rsi}) — "
+            f"Fase Stand-Aside berakhir, kas virtual siap dikerahkan pada kandidat lolos gate."
+        )
+
+    return {
+        "regime": regime,
+        "previous_regime": prev_regime,
+        "macro_recovery_signal": macro_recovery_signal,
+        "macro_recovery_note": macro_recovery_note,
+        "verdict_rule": verdict_rule,
+        "macro_blackout": macro_blackout,
+        "macro_warning": macro_warning,
+        "btc_risk_off": btc_risk_off,
+        "market_overheated": market_overheated,
+        "btc_notes": btc_notes,
+        "upcoming_events": upcoming_events,
+        "calendar_stale": (not upcoming_events) or (upcoming_events[-1]["days_until"] < 21),
+        "btc_dominance_pct": ext.get("btc_dominance_pct"),
+        "stable_dominance_pct": ext.get("stable_dominance_pct"),
+        "btc_funding_rate_pct": ext.get("btc_funding_rate_pct"),
+        "derivatives_crowding": ext.get("derivatives_crowding", "UNAVAILABLE"),
+    }
+
+
+def default_paper_wallet() -> dict[str, Any]:
+    """Return default $10,000 uncapped virtual paper-trading wallet."""
+    return {
+        "initial_balance_usd": 10000.0,
+        "cash_balance_usd": 10000.0,
+        "overflow_capital_deployed_usd": 0.0,
+        "paper_fee_bps": 12.5,
+        "deduct_fees_from_cash": False,
+        "total_fees_paid_usd": 0.0,
+        "total_slippage_usd": 0.0,
+        "realized_profit_usd": 0.0,
+        "realized_loss_usd": 0.0,
+        "net_realized_pnl_usd": 0.0,
+        "tp1_partial_hits_count": 0,
+        "tp2_full_hits_count": 0,
+        "trailing_profit_exits_count": 0,
+        "breakeven_exits_count": 0,
+        "stopped_out_count": 0,
+        "time_stop_exits_count": 0,
+        "equity_curve": [],
+        "trade_history": [],
+    }
+
+
+def _debit_virtual_cash(wallet: dict[str, Any], amount_usd: float) -> None:
+    """Debit virtual USD from cash_balance_usd, spilling excess to overflow ledger so signals never block."""
+    amt = max(0.0, float(amount_usd))
+    cash = float(wallet.get("cash_balance_usd", 0.0))
+    if cash >= amt:
+        wallet["cash_balance_usd"] = round(cash - amt, 2)
+    else:
+        shortfall = amt - cash
+        wallet["cash_balance_usd"] = 0.0
+        wallet["overflow_capital_deployed_usd"] = round(
+            float(wallet.get("overflow_capital_deployed_usd", 0.0)) + shortfall, 2
+        )
+
+
+def _credit_virtual_cash(wallet: dict[str, Any], amount_usd: float) -> None:
+    """Credit virtual USD proceeds back to overflow ledger first, then cash_balance_usd."""
+    amt = max(0.0, float(amount_usd))
+    overflow = float(wallet.get("overflow_capital_deployed_usd", 0.0))
+    if overflow > 0.0:
+        repay = min(overflow, amt)
+        wallet["overflow_capital_deployed_usd"] = round(overflow - repay, 2)
+        amt -= repay
+    wallet["cash_balance_usd"] = round(float(wallet.get("cash_balance_usd", 0.0)) + amt, 2)
+
+
+def _record_realized_pnl(wallet: dict[str, Any], pnl: float) -> None:
+    """Accumulate realized profit/loss in virtual paper wallet."""
+    if pnl >= 0.0:
+        wallet["realized_profit_usd"] = round(float(wallet.get("realized_profit_usd", 0.0)) + pnl, 2)
+    else:
+        wallet["realized_loss_usd"] = round(float(wallet.get("realized_loss_usd", 0.0)) + abs(pnl), 2)
+    wallet["net_realized_pnl_usd"] = round(
+        float(wallet.get("realized_profit_usd", 0.0)) - float(wallet.get("realized_loss_usd", 0.0)), 2
+    )
+
+
+def calc_orderbook_slippage_bps(
+    usd_amount: float,
+    orderbook: dict[str, Any] | None = None,
+    is_market_order: bool = True,
+) -> float:
+    """Estimate real-life market order execution slippage (bps) from orderbook spread and +/-2% depth."""
+    if not is_market_order or not isinstance(orderbook, dict):
+        return 0.0
+    spread = orderbook.get("spread_bps")
+    depth = orderbook.get("ask_depth_2pct_usd") or orderbook.get("bid_depth_2pct_usd")
+    if spread is None and depth is None:
+        return 0.0
+    half_spread = max(0.0, float(spread or 0.0)) * 0.5
+    impact = (
+        (max(0.0, float(usd_amount)) / max(5000.0, float(depth))) * 25.0
+        if depth and float(depth) > 0
+        else 0.0
+    )
+    return round(min(35.0, half_spread + impact), 2)
+
+
+def _log_paper_trade(
+    wallet: dict[str, Any],
+    trade_id: str,
+    trade_date: str,
+    symbol: str,
+    action: str,
+    price: float,
+    qty: float,
+    usd_amount: float,
+    pnl_usd: float | None = None,
+    note: str = "",
+    slippage_bps: float = 0.0,
+) -> None:
+    """Append an idempotent trade execution record (with fee and slippage accounting) to virtual paper wallet history."""
+    history = wallet.setdefault("trade_history", [])
+    if any(t.get("trade_id") == trade_id for t in history):
+        return
+    fee_bps = float(wallet.get("paper_fee_bps", 12.5))
+    fee_usd = round(max(0.0, float(usd_amount)) * (fee_bps / 10000.0), 2)
+    slip_bps = max(0.0, float(slippage_bps or 0.0))
+    slippage_usd = round(max(0.0, float(usd_amount)) * (slip_bps / 10000.0), 2)
+    wallet["total_fees_paid_usd"] = round(float(wallet.get("total_fees_paid_usd", 0.0)) + fee_usd, 2)
+    wallet["total_slippage_usd"] = round(float(wallet.get("total_slippage_usd", 0.0)) + slippage_usd, 2)
+    if wallet.get("deduct_fees_from_cash", False) and fee_usd > 0.0:
+        _debit_virtual_cash(wallet, fee_usd)
+
+    entry: dict[str, Any] = {
+        "trade_id": trade_id,
+        "date": trade_date,
+        "symbol": symbol,
+        "action": action,
+        "price": round(float(price), 4),
+        "qty": round(float(qty), 6),
+        "usd_amount": round(float(usd_amount), 2),
+        "fee_usd": fee_usd,
+        "slippage_bps": round(slip_bps, 2),
+        "slippage_usd": slippage_usd,
+    }
+    if pnl_usd is not None:
+        entry["pnl_usd"] = round(float(pnl_usd), 2)
+    if note:
+        entry["note"] = note
+    history.append(entry)
+
+
+def _record_trade_post_mortem(
+    today: date,
+    pos: dict[str, Any],
+    exit_action: str,
+    exec_price: float,
+    pnl: float,
+) -> None:
+    """Attach structured post-mortem review summary when a tracked position closes."""
+    try:
+        added = date.fromisoformat(pos["date_added"])
+        hold_days = max(0, (today - added).days)
+    except Exception:
+        hold_days = 0
+    total_realized = round(float(pos.get("realized_pnl_usd") or 0.0), 2)
+    if exit_action == "SELL_TP2_FINAL":
+        outcome = "FULL_WIN_TP2"
+    elif exit_action == "SELL_TRAILING_PROFIT_RUNNER":
+        outcome = "TRAILING_PROFIT_LOCK_WIN"
+    elif exit_action == "SELL_BREAKEVEN_RUNNER":
+        outcome = "TP1_PARTIAL_WIN_BREAKEVEN_RUNNER"
+    elif exit_action == "SELL_STOP_LOSS":
+        outcome = "STOPPED_OUT_LOSS"
+    else:
+        outcome = "TIME_STOP_ROTATION"
+
+    pos["post_mortem"] = {
+        "id": pos.get("id"),
+        "symbol": (pos.get("symbol") or "").upper(),
+        "mode": "VIRTUAL_SIM",
+        "entry_date": pos.get("date_added"),
+        "exit_date": today.isoformat(),
+        "hold_days": hold_days,
+        "exit_action": exit_action,
+        "avg_entry_price": pos.get("avg_entry_price") or pos.get("reference_spot_price"),
+        "exit_price": round(float(exec_price), 4),
+        "realized_pnl_usd": total_realized,
+        "predicted_win_prob": pos.get("predicted_win_prob"),
+        "tranches_filled": pos.get("tranches_filled", []),
+        "outcome_vs_expectation": outcome,
+    }
+
+
+def _init_paper_position(
+    today: date,
+    pos: dict[str, Any],
+    live: dict[str, Any],
+    wallet: dict[str, Any],
+    pos_alerts: list[str],
+) -> None:
+    """Initialize virtual $10,000 paper allocation and execute Tranche 1 buy."""
+    sym = (pos.get("symbol") or "").upper()
+    alloc_pct = float(pos.get("sim_alloc_pct") or live.get("max_position_size_pct") or 5.0)
+    tp1_exit_pct = float(pos.get("tp1_exit_pct") or live.get("alg_tp1_exit_pct") or 50.0)
+    base_cap = float(wallet.get("initial_balance_usd", 10000.0))
+    budget_usd = round(base_cap * (alloc_pct / 100.0), 2)
+    entry_t1 = float(pos.get("reference_spot_price") or live.get("price") or 1.0)
+    t1_usd = round(budget_usd * 0.40, 2)
+    t1_qty = (t1_usd / entry_t1) if entry_t1 > 0.0 else 0.0
+
+    _debit_virtual_cash(wallet, t1_usd)
+    slip_bps = calc_orderbook_slippage_bps(t1_usd, live.get("orderbook"), is_market_order=True)
+    _log_paper_trade(
+        wallet,
+        f"{pos.get('id')}:BUY_T1",
+        pos.get("date_added") or today.isoformat(),
+        sym,
+        "BUY_TRANCHE_1",
+        entry_t1,
+        t1_qty,
+        t1_usd,
+        note=f"Alloc {alloc_pct:.1f}% (${budget_usd:.2f} budget), Alg TP1 Exit {tp1_exit_pct:.1f}%",
+        slippage_bps=slip_bps,
+    )
+
+    pos["sim_initialized"] = True
+    pos["sim_alloc_pct"] = round(alloc_pct, 1)
+    pos["sim_budget_usd"] = budget_usd
+    pos["tp1_exit_pct"] = round(tp1_exit_pct, 1)
+    pos["tranches_filled"] = [1]
+    pos["invested_usd"] = t1_usd
+    pos["cost_basis_remaining_usd"] = t1_usd
+    pos["total_qty_bought"] = round(t1_qty, 6)
+    pos["remaining_qty"] = round(t1_qty, 6)
+    pos["avg_entry_price"] = round(entry_t1, 4)
+    pos["realized_pnl_usd"] = 0.0
+    pos["tp1_partial_executed"] = False
+    pos["runner_status"] = "OPEN"
+    pos_alerts.append(
+        f"[PAPER SIM BUY T1 - {sym}] Masuk virtual ${t1_usd:.2f} @ {fmt_price(entry_t1)} "
+        f"(Budget ${budget_usd:.2f} / {alloc_pct:.1f}%, TP1 Exit {tp1_exit_pct:.1f}%)"
+    )
+
+
+def _maybe_fill_paper_dca(
+    today: date,
+    pos: dict[str, Any],
+    live_price: float | None,
+    wallet: dict[str, Any],
+    pos_alerts: list[str],
+    intraday_low: float | None = None,
+    age_days: int = 0,
+) -> bool:
+    """Auto-execute DCA Tranche 2 (35%) and Tranche 3 (25%) using live price or safe Day-1+ intraday wick limit fill."""
+    if live_price is None or live_price <= 0.0:
+        return False
+    sym = (pos.get("symbol") or "").upper()
+    filled = list(pos.get("tranches_filled") or [1])
+    budget_usd = float(pos.get("sim_budget_usd") or 500.0)
+    did_fill = False
+
+    cut_loss_val = float(pos.get("cut_loss") or 0.0)
+    use_wick = (
+        age_days >= 1
+        and intraday_low is not None
+        and float(intraday_low) > 0.0
+        and float(intraday_low) > cut_loss_val
+    )
+    probe_price = min(float(live_price), float(intraday_low)) if use_wick else float(live_price)
+
+    for idx, key, weight in ((2, "dca_tranche_2", 0.35), (3, "dca_tranche_3", 0.25)):
+        if idx in filled:
+            continue
+        rng = pos.get(key)
+        if not (isinstance(rng, list) and len(rng) == 2):
+            continue
+        lo, hi = float(rng[0]), float(rng[1])
+        if probe_price <= hi:
+            if float(live_price) <= hi:
+                fill_px = max(lo, float(live_price)) if float(live_price) < lo else float(live_price)
+                fill_mode = "live"
+            else:
+                fill_px = round(max(lo, min(hi, float(intraday_low))), 4)
+                fill_mode = "intraday-limit"
+            t_usd = round(budget_usd * weight, 2)
+            t_qty = (t_usd / fill_px) if fill_px > 0.0 else 0.0
+            _debit_virtual_cash(wallet, t_usd)
+
+            new_invested = round(float(pos.get("invested_usd") or 0.0) + t_usd, 2)
+            new_cost_rem = round(float(pos.get("cost_basis_remaining_usd") or 0.0) + t_usd, 2)
+            new_total_qty = round(float(pos.get("total_qty_bought") or 0.0) + t_qty, 6)
+            new_rem_qty = round(float(pos.get("remaining_qty") or 0.0) + t_qty, 6)
+
+            pos["invested_usd"] = new_invested
+            pos["cost_basis_remaining_usd"] = new_cost_rem
+            pos["total_qty_bought"] = new_total_qty
+            pos["remaining_qty"] = new_rem_qty
+            if new_rem_qty > 0.0:
+                pos["avg_entry_price"] = round(new_cost_rem / new_rem_qty, 4)
+
+            filled.append(idx)
+            pos["tranches_filled"] = filled
+            _log_paper_trade(
+                wallet,
+                f"{pos.get('id')}:BUY_T{idx}",
+                today.isoformat(),
+                sym,
+                f"BUY_TRANCHE_{idx}",
+                fill_px,
+                t_qty,
+                t_usd,
+                note=f"Auto-DCA ({fill_mode}) zone ${lo}-${hi}; new avg {pos['avg_entry_price']}",
+            )
+            pos_alerts.append(
+                f"[PAPER SIM DCA - {sym}] Tranche {idx} terbeli otomatis via {fill_mode} (${t_usd:.2f} @ {fmt_price(fill_px)}, Avg baru {fmt_price(pos['avg_entry_price'])})"
+            )
+            did_fill = True
+    return did_fill
+
+
+def _execute_paper_tp1_partial(
+    today: date, pos: dict[str, Any], wallet: dict[str, Any], exec_price: float
+) -> float:
+    """Liquidate dynamic alg_tp1_exit_pct% at TP1 and move cut_loss to breakeven avg_entry_price."""
+    exit_pct = float(pos.get("tp1_exit_pct") or 50.0)
+    frac = min(1.0, max(0.1, exit_pct / 100.0))
+    rem_qty = float(pos.get("remaining_qty") or 0.0)
+    cost_rem = float(pos.get("cost_basis_remaining_usd") or 0.0)
+    sell_qty = rem_qty * frac
+    cost_sold = round(cost_rem * frac, 2)
+    proceeds = round(sell_qty * exec_price, 2)
+    pnl = round(proceeds - cost_sold, 2)
+
+    _credit_virtual_cash(wallet, proceeds)
+    _record_realized_pnl(wallet, pnl)
+    wallet["tp1_partial_hits_count"] = int(wallet.get("tp1_partial_hits_count", 0)) + 1
+
+    pos["realized_pnl_usd"] = round(float(pos.get("realized_pnl_usd") or 0.0) + pnl, 2)
+    pos["remaining_qty"] = round(max(0.0, rem_qty - sell_qty), 6)
+    pos["cost_basis_remaining_usd"] = round(max(0.0, cost_rem - cost_sold), 2)
+    pos["tp1_partial_executed"] = True
+    pos["tp1_hit_date"] = today.isoformat()
+    pos["status"] = "TP1_HIT"
+    pos["runner_status"] = f"RUNNER_{round(100.0 - exit_pct, 1)}PCT_ACTIVE"
+    if "initial_cut_loss" not in pos and pos.get("cut_loss") is not None:
+        pos["initial_cut_loss"] = pos.get("cut_loss")
+    breakeven_px = float(pos.get("avg_entry_price") or pos.get("reference_spot_price") or pos.get("cut_loss") or exec_price)
+    pos["cut_loss"] = round(breakeven_px, 4)
+
+    _log_paper_trade(
+        wallet,
+        f"{pos.get('id')}:SELL_TP1_PARTIAL",
+        today.isoformat(),
+        (pos.get("symbol") or "").upper(),
+        "SELL_TP1_PARTIAL",
+        exec_price,
+        sell_qty,
+        proceeds,
+        pnl_usd=pnl,
+        note=f"Cairkan {exit_pct:.1f}% di TP1; geser SL ke breakeven {pos['cut_loss']}",
+    )
+    return pnl
+
+
+def _execute_paper_exit(
+    today: date,
+    pos: dict[str, Any],
+    wallet: dict[str, Any],
+    action: str,
+    exec_price: float,
+    new_status: str,
+    runner_status: str,
+) -> float:
+    """Close remaining virtual holdings cleanly and settle realized PnL into cash_balance_usd."""
+    rem_qty = float(pos.get("remaining_qty") or 0.0)
+    cost_rem = float(pos.get("cost_basis_remaining_usd") or 0.0)
+    proceeds = round(rem_qty * exec_price, 2)
+    pnl = round(proceeds - cost_rem, 2)
+
+    _credit_virtual_cash(wallet, proceeds)
+    _record_realized_pnl(wallet, pnl)
+
+    pos["realized_pnl_usd"] = round(float(pos.get("realized_pnl_usd") or 0.0) + pnl, 2)
+    pos["remaining_qty"] = 0.0
+    pos["cost_basis_remaining_usd"] = 0.0
+    pos["status"] = new_status
+    pos["runner_status"] = runner_status
+    pos["closed_at"] = today.isoformat()
+
+    _log_paper_trade(
+        wallet,
+        f"{pos.get('id')}:{action}",
+        today.isoformat(),
+        (pos.get("symbol") or "").upper(),
+        action,
+        exec_price,
+        rem_qty,
+        proceeds,
+        pnl_usd=pnl,
+        note=runner_status,
+    )
+    _record_trade_post_mortem(today, pos, action, exec_price, pnl)
+    return pnl
+
+
+def evaluate_portfolio(
+    today: date,
+    watchlist: dict[str, Any],
+    assets_by_sym: dict[str, dict[str, Any]],
+    paper_wallet: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[str], set[str], bool]:
+    """Audit positions, run virtual $10,000 DCA/partial-TP/trailing-stop simulation, and emit alerts."""
+    cfg = config or DEFAULT_CONFIG
+    trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
+    trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
+    cd_days = int(watchlist.get("cooldown_days", watchlist.get("paper_cooldown_days", 5)))
+    cooldown_symbols: set[str] = set()
+    radar_alerts: list[str] = []
+    audited: list[dict[str, Any]] = []
+    state_changed = False
+
+    for pos in watchlist.get("positions", []):
+        sym = (pos.get("symbol") or "").upper()
+        status = pos.get("status", "PAPER_TRACKED")
+        try:
+            added = date.fromisoformat(pos["date_added"])
+            age_days = (today - added).days
+        except Exception:
+            age_days = 0
+
+        cd_limit = int(pos.get("cooldown_days", cd_days))
+        is_cooldown = 0 <= age_days < cd_limit
+        if is_cooldown:
+            cooldown_symbols.add(sym)
+
+        live = assets_by_sym.get(sym, {})
+        live_price = live.get("price")
+        closed_1d = live.get("closed_1d_close")
+        ref_price = pos.get("reference_spot_price")
+        blended = pos.get("blended_dca_target")
+        cut_loss = pos.get("cut_loss")
+        tp1 = pos.get("tp1")
+        tp2 = pos.get("tp2")
+        max_hold_days = int(pos.get("max_hold_days", 25))
+
+        pos_alerts: list[str] = []
+        if (
+            paper_wallet is not None
+            and not pos.get("sim_initialized")
+            and not pos.get("closed_at")
+            and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
+        ):
+            _init_paper_position(today, pos, live, paper_wallet, pos_alerts)
+            state_changed = True
+
+        stop_triggered_now = bool(cut_loss and closed_1d is not None and closed_1d < cut_loss)
+        tp1_triggered_now = bool(tp1 and live_price is not None and live_price >= tp1)
+        if (
+            paper_wallet is not None
+            and pos.get("sim_initialized")
+            and not pos.get("closed_at")
+            and not pos.get("tp1_partial_executed")
+            and not stop_triggered_now
+            and not tp1_triggered_now
+            and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED"}
+        ):
+            if _maybe_fill_paper_dca(
+                today,
+                pos,
+                live_price,
+                paper_wallet,
+                pos_alerts,
+                intraday_low=live.get("low_24h"),
+                age_days=age_days,
+            ):
+                state_changed = True
+
+        avg_entry = pos.get("avg_entry_price") or ref_price
+        ret_vs_ref = ((live_price - ref_price) / ref_price * 100.0) if (live_price and ref_price) else None
+        ret_vs_blend = ((live_price - avg_entry) / avg_entry * 100.0) if (live_price and avg_entry) else None
+
+        is_open = (
+            status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
+        ) and not pos.get("closed_at")
+
+        if is_open:
+            if stop_triggered_now:
+                if paper_wallet is not None and pos.get("sim_initialized"):
+                    if pos.get("tp1_partial_executed") and float(pos.get("remaining_qty") or 0.0) > 0.0:
+                        avg_ep = float(pos.get("avg_entry_price") or 0.0)
+                        if pos.get("trailing_stop_active") and cut_loss and float(cut_loss) > avg_ep:
+                            tr_px = float(cut_loss)
+                            _execute_paper_exit(
+                                today,
+                                pos,
+                                paper_wallet,
+                                action="SELL_TRAILING_PROFIT_RUNNER",
+                                exec_price=tr_px,
+                                new_status="TP1_HIT",
+                                runner_status="CLOSED_TRAILING_PROFIT",
+                            )
+                            paper_wallet["trailing_profit_exits_count"] = int(
+                                paper_wallet.get("trailing_profit_exits_count", 0)
+                            ) + 1
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] RUNNER TRAILING PROFIT EXIT — Sisa posisi ditutup profit pada Trailing Stop {fmt_price(tr_px)}!"
+                            )
+                        else:
+                            be_px = float(pos.get("avg_entry_price") or cut_loss)
+                            _execute_paper_exit(
+                                today,
+                                pos,
+                                paper_wallet,
+                                action="SELL_BREAKEVEN_RUNNER",
+                                exec_price=be_px,
+                                new_status="TP1_HIT",
+                                runner_status="CLOSED_BREAKEVEN",
+                            )
+                            paper_wallet["breakeven_exits_count"] = int(paper_wallet.get("breakeven_exits_count", 0)) + 1
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] RUNNER BREAKEVEN EXIT — Sisa posisi ditutup impas pada {fmt_price(be_px)}; profit TP1 tetap aman!"
+                            )
+                    else:
+                        if float(pos.get("remaining_qty") or 0.0) > 0.0:
+                            _execute_paper_exit(
+                                today,
+                                pos,
+                                paper_wallet,
+                                action="SELL_STOP_LOSS",
+                                exec_price=float(closed_1d),
+                                new_status="STOPPED_OUT",
+                                runner_status="STOPPED_OUT",
+                            )
+                            paper_wallet["stopped_out_count"] = int(paper_wallet.get("stopped_out_count", 0)) + 1
+                        else:
+                            pos["status"] = "STOPPED_OUT"
+                            pos["closed_at"] = today.isoformat()
+                        status = "STOPPED_OUT"
+                        pos_alerts.append(
+                            f"[STATE TRANSITION - {sym}] STOPPED_OUT — Confirmed 1D Close ({fmt_price(closed_1d)}) ditutup di bawah Cut-Loss ({fmt_price(cut_loss)})!"
+                        )
+                    state_changed = True
+                else:
+                    pos["status"] = "STOPPED_OUT"
+                    pos["closed_at"] = today.isoformat()
+                    status = "STOPPED_OUT"
+                    state_changed = True
+                    pos_alerts.append(
+                        f"[STATE TRANSITION - {sym}] STOPPED_OUT — Confirmed 1D Close ({fmt_price(closed_1d)}) ditutup di bawah Cut-Loss ({fmt_price(cut_loss)})!"
+                    )
+            elif cut_loss and live_price is not None and live_price <= cut_loss:
+                pos_alerts.append(
+                    f"[WICK WARNING - {sym}] Harga intraday ({fmt_price(live_price)}) menyentuh bawah Cut-Loss ({fmt_price(cut_loss)}), tetapi 1D Close terakhir ({fmt_price(closed_1d)}) masih aman — tunggu konfirmasi penutupan harian!"
+                )
+            elif cut_loss and live_price is not None and abs(live_price - cut_loss) / cut_loss <= 0.03:
+                pos_alerts.append(
+                    f"[PRICE ALERT - {sym}] Mendekati batas CUT-LOSS ({fmt_price(cut_loss)}), spot saat ini {fmt_price(live_price)}"
+                )
+
+            if status != "STOPPED_OUT" and not pos.get("closed_at"):
+                if paper_wallet is not None:
+                    if (
+                        tp1_triggered_now
+                        and not pos.get("tp1_partial_executed")
+                        and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "WATCHLIST_ONLY"}
+                    ):
+                        exit_pct = float(pos.get("tp1_exit_pct") or 50.0)
+                        if pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0:
+                            exec_tp1 = float(tp1) if (tp2 and live_price >= tp2) else float(live_price)
+                            pnl_tp1 = _execute_paper_tp1_partial(today, pos, paper_wallet, exec_tp1)
+                            pnl_note = f"+${pnl_tp1:.2f}" if pnl_tp1 >= 0 else f"-${abs(pnl_tp1):.2f}"
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] TARGET TP1 ({fmt_price(tp1)}) TERCAPAI — Cairkan {exit_pct:.1f}% posisi ({pnl_note}) & geser stop-loss ke breakeven ({fmt_price(pos.get('cut_loss'))})!"
+                            )
+                        else:
+                            pos["status"] = "TP1_HIT"
+                            pos["tp1_hit_date"] = today.isoformat()
+                            pos["tp1_partial_executed"] = True
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] TARGET TP1 ({fmt_price(tp1)}) TERCAPAI — Geser stop-loss ke breakeven!"
+                            )
+                        status = "TP1_HIT"
+                        cut_loss = pos.get("cut_loss")
+                        state_changed = True
+
+                    if tp2 and live_price is not None and live_price >= tp2 and not pos.get("closed_at"):
+                        if pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0:
+                            _execute_paper_exit(
+                                today,
+                                pos,
+                                paper_wallet,
+                                action="SELL_TP2_FINAL",
+                                exec_price=float(live_price),
+                                new_status="TP2_HIT",
+                                runner_status="CLOSED_TP2_FULL",
+                            )
+                            paper_wallet["tp2_full_hits_count"] = int(paper_wallet.get("tp2_full_hits_count", 0)) + 1
+                        else:
+                            pos["status"] = "TP2_HIT"
+                            pos["closed_at"] = today.isoformat()
+                        status = "TP2_HIT"
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[STATE TRANSITION - {sym}] TARGET TP2 ({fmt_price(tp2)}) TERCAPAI ({fmt_price(live_price)}) — Sisa posisi dicairkan penuh!"
+                        )
+                    elif status != "TP2_HIT" and tp1 and live_price is not None and not pos.get("tp1_partial_executed") and abs(tp1 - live_price) / tp1 <= 0.03:
+                        pos_alerts.append(
+                            f"[PRICE ALERT - {sym}] Dalam ±3% menuju TP1 ({fmt_price(tp1)}), spot {fmt_price(live_price)}"
+                        )
+                else:
+                    if tp2 and live_price is not None and live_price >= tp2:
+                        pos["status"] = "TP2_HIT"
+                        pos["closed_at"] = today.isoformat()
+                        status = "TP2_HIT"
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[STATE TRANSITION - {sym}] TARGET TP2 ({fmt_price(tp2)}) TERCAPAI ({fmt_price(live_price)})!"
+                        )
+                    elif status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED"} and tp1_triggered_now:
+                        pos["status"] = "TP1_HIT"
+                        pos["tp1_hit_date"] = today.isoformat()
+                        status = "TP1_HIT"
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[STATE TRANSITION - {sym}] TARGET TP1 ({fmt_price(tp1)}) TERCAPAI — Geser stop-loss ke breakeven!"
+                        )
+                    elif tp1 and live_price is not None and abs(tp1 - live_price) / tp1 <= 0.03:
+                        pos_alerts.append(
+                            f"[PRICE ALERT - {sym}] Dalam ±3% menuju TP1 ({fmt_price(tp1)}), spot {fmt_price(live_price)}"
+                        )
+
+            # ATR Profit-Lock Trailing Stop after TP1_HIT when runner rallies >= 50% toward TP2
+            if (
+                not pos.get("closed_at")
+                and (status == "TP1_HIT" or pos.get("tp1_partial_executed"))
+                and live_price is not None
+                and tp1
+                and tp2
+                and float(tp2) > float(tp1)
+            ):
+                prev_high = float(pos.get("highest_price_since_tp1") or tp1 or live_price)
+                high_since_tp1 = max(prev_high, float(live_price))
+                if round(high_since_tp1, 4) != pos.get("highest_price_since_tp1"):
+                    pos["highest_price_since_tp1"] = round(high_since_tp1, 4)
+                    state_changed = True
+                trigger_px = float(tp1) + trail_act_prog * (float(tp2) - float(tp1))
+                if high_since_tp1 >= trigger_px:
+                    atr_val = float(live.get("atr_14") or ((float(tp2) - float(tp1)) * 0.35))
+                    profit_lock_floor = float(tp1) + 0.15 * (high_since_tp1 - float(tp1))
+                    trail_candidate = round(max(profit_lock_floor, high_since_tp1 - trail_atr_mult * atr_val), 4)
+                    if cut_loss is None or trail_candidate > float(cut_loss):
+                        pos["cut_loss"] = trail_candidate
+                        cut_loss = trail_candidate
+                        pos["trailing_stop_active"] = True
+                        pos["runner_status"] = "RUNNER_TRAILING_PROFIT_LOCKED"
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[TRAILING STOP LOCK - {sym}] Harga mencapai {fmt_price(high_since_tp1)} "
+                            f"(>=50% menuju TP2) — Stop Runner dinaikkan ke {fmt_price(trail_candidate)} (profit di atas TP1 terkunci)!"
+                        )
+
+            if live_price is not None and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED"} and not pos.get("closed_at"):
+                for idx, key in enumerate(("dca_tranche_1", "dca_tranche_2", "dca_tranche_3"), start=1):
+                    rng = pos.get(key)
+                    if isinstance(rng, list) and len(rng) == 2:
+                        lo, hi = float(rng[0]), float(rng[1])
+                        if lo <= live_price <= hi:
+                            pos_alerts.append(f"[PRICE ALERT - {sym}] Berada di zona DCA Tranche {idx} (${lo}–${hi})")
+                        elif lo > 0 and (abs(live_price - hi) / hi <= 0.03 or abs(live_price - lo) / lo <= 0.03):
+                            pos_alerts.append(f"[PRICE ALERT - {sym}] Mendekati (±3%) zona DCA Tranche {idx} (${lo}–${hi})")
+
+            if (
+                status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "WATCHLIST_ONLY"}
+                and not pos.get("tp1_partial_executed")
+                and not pos.get("closed_at")
+                and age_days >= max_hold_days
+            ):
+                if paper_wallet is not None and pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0 and live_price is not None:
+                    _execute_paper_exit(
+                        today,
+                        pos,
+                        paper_wallet,
+                        action="SELL_TIME_STOP",
+                        exec_price=float(live_price),
+                        new_status="TIME_STOP_EXIT",
+                        runner_status="CLOSED_TIME_STOP",
+                    )
+                    paper_wallet["time_stop_exits_count"] = int(paper_wallet.get("time_stop_exits_count", 0)) + 1
+                    status = "TIME_STOP_EXIT"
+                    state_changed = True
+                    pos_alerts.append(
+                        f"[STATE TRANSITION - {sym}] TIME-STOP EXIT ({age_days}/{max_hold_days} hari) — Posisi ditutup di {fmt_price(live_price)} untuk rotasi modal!"
+                    )
+                else:
+                    pos_alerts.append(
+                        f"[TIME-STOP ALERT - {sym}] Posisi melewati batas vertikal {age_days}/{max_hold_days} hari tanpa TP1 — Evaluasi rotasi modal!"
+                    )
+
+        unlock_str = pos.get("next_unlock_date")
+        if unlock_str:
+            try:
+                udate = date.fromisoformat(unlock_str)
+                udays = (udate - today).days
+                if 0 <= udays <= 7:
+                    pos_alerts.append(
+                        f"[UNLOCK ALERT - {sym}] H-{udays} menuju potensi unlock ({unlock_str}): {pos.get('next_unlock_note', '')}"
+                    )
+            except Exception:
+                pass
+
+        if live.get("bullish_divergence"):
+            pos_alerts.append(f"[DIVERGENCE ALERT - {sym}] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!")
+
+        rem_qty = float(pos.get("remaining_qty") or 0.0)
+        cost_rem = float(pos.get("cost_basis_remaining_usd") or 0.0)
+        invested_usd = float(pos.get("invested_usd") or 0.0)
+        realized_pnl = float(pos.get("realized_pnl_usd") or 0.0)
+        mark_px = live_price if live_price is not None else avg_entry
+        unrealized_val = round(rem_qty * float(mark_px), 2) if (mark_px is not None and rem_qty > 0.0) else 0.0
+        unrealized_pnl = round(unrealized_val - cost_rem, 2) if rem_qty > 0.0 else 0.0
+        total_pnl = round(realized_pnl + unrealized_pnl, 2)
+        total_pnl_pct = round((total_pnl / invested_usd) * 100.0, 2) if invested_usd > 0.0 else 0.0
+        floating_pnl_pct = round((unrealized_pnl / cost_rem) * 100.0, 2) if cost_rem > 0.0 else 0.0
+
+        radar_alerts.extend(pos_alerts)
+        audited.append(
+            {
+                "id": pos.get("id"),
+                "date_added": pos.get("date_added"),
+                "symbol": sym,
+                "name": pos.get("name"),
+                "mode": "VIRTUAL_SIM",
+                "status": status,
+                "runner_status": pos.get("runner_status", "OPEN"),
+                "closed_at": pos.get("closed_at"),
+                "cooldown_limit_days": cd_limit,
+                "reference_spot_price": ref_price,
+                "avg_entry_price": avg_entry,
+                "live_price": round(live_price, 4) if live_price is not None else None,
+                "closed_1d_close": round(closed_1d, 4) if closed_1d is not None else None,
+                "return_vs_ref_pct": round(ret_vs_ref, 2) if ret_vs_ref is not None else None,
+                "return_vs_blended_pct": round(ret_vs_blend, 2) if ret_vs_blend is not None else None,
+                "cut_loss": pos.get("cut_loss"),
+                "tp1": tp1,
+                "tp2": tp2,
+                "tp1_exit_pct": pos.get("tp1_exit_pct", 50.0),
+                "sim_alloc_pct": pos.get("sim_alloc_pct"),
+                "tranches_filled": pos.get("tranches_filled", []),
+                "invested_usd": round(invested_usd, 2),
+                "remaining_qty": rem_qty,
+                "cost_basis_remaining_usd": round(cost_rem, 2),
+                "unrealized_value_usd": unrealized_val,
+                "realized_pnl_usd": round(realized_pnl, 2),
+                "unrealized_pnl_usd": unrealized_pnl,
+                "floating_pnl_pct": floating_pnl_pct,
+                "total_pnl_usd": total_pnl,
+                "total_pnl_pct": total_pnl_pct,
+                "predicted_win_prob": pos.get("predicted_win_prob"),
+                "max_hold_days": max_hold_days,
+                "cooldown_active": is_cooldown,
+                "days_since_added": age_days,
+                "alerts": pos_alerts,
+                "report_path": pos.get("report_path"),
+            }
+        )
+
+    return audited, radar_alerts, cooldown_symbols, state_changed
+
+
+def compute_portfolio_telemetry(audited_positions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute win-rate, average return, drawdown, and Brier Score calibration."""
+    total = len(audited_positions)
+    active = sum(
+        1
+        for p in audited_positions
+        if p["status"] in {"ACTIVE_DCA", "WAITING_DCA", "TP1_HIT", "PAPER_TRACKED"}
+        and not p.get("closed_at")
+    )
+    tp_hits = sum(1 for p in audited_positions if p["status"] in {"TP1_HIT", "TP2_HIT"})
+    stopped = sum(1 for p in audited_positions if p["status"] == "STOPPED_OUT")
+
+    resolved_list = [p for p in audited_positions if p["status"] in {"TP1_HIT", "TP2_HIT", "STOPPED_OUT"}]
+    win_rate = round((tp_hits / len(resolved_list)) * 100.0, 1) if resolved_list else None
+
+    brier_score = None
+    if resolved_list:
+        sq_errs = []
+        for p in resolved_list:
+            pred = p.get("predicted_win_prob")
+            prob_val = float(pred) if pred is not None else 0.60
+            if prob_val > 1.0:
+                prob_val /= 100.0
+            outcome = 1.0 if p["status"] in {"TP1_HIT", "TP2_HIT"} else 0.0
+            sq_errs.append((prob_val - outcome) ** 2)
+        brier_score = round(statistics.mean(sq_errs), 4)
+
+    rets_ref = [p["return_vs_ref_pct"] for p in audited_positions if p.get("return_vs_ref_pct") is not None]
+    rets_blend = [p["return_vs_blended_pct"] for p in audited_positions if p.get("return_vs_blended_pct") is not None]
+    avg_ref = round(statistics.mean(rets_ref), 2) if rets_ref else None
+    avg_blend = round(statistics.mean(rets_blend), 2) if rets_blend else None
+    max_dd = round(min(min(rets_ref), 0.0), 2) if rets_ref else None
+
+    return {
+        "total_count": total,
+        "active_count": active,
+        "tp_hit_count": tp_hits,
+        "stopped_count": stopped,
+        "win_rate_pct": win_rate,
+        "brier_score": brier_score,
+        "avg_return_vs_ref_pct": avg_ref,
+        "avg_return_vs_blended_pct": avg_blend,
+        "max_drawdown_pct": max_dd,
+    }
+
+
+def summarize_paper_wallet(
+    today: date, wallet: dict[str, Any], audited_positions: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Compute mark-to-market virtual equity, ROI, profit factor, and equity curve drawdown."""
+    init_bal = float(wallet.get("initial_balance_usd", 10000.0))
+    cash = float(wallet.get("cash_balance_usd", init_bal))
+    overflow = float(wallet.get("overflow_capital_deployed_usd", 0.0))
+    realized_profit = float(wallet.get("realized_profit_usd", 0.0))
+    realized_loss = float(wallet.get("realized_loss_usd", 0.0))
+    net_realized = round(realized_profit - realized_loss, 2)
+
+    invested_cost_basis = round(sum(float(p.get("cost_basis_remaining_usd") or 0.0) for p in audited_positions), 2)
+    unrealized_value = round(sum(float(p.get("unrealized_value_usd") or 0.0) for p in audited_positions), 2)
+    unrealized_pnl = round(unrealized_value - invested_cost_basis, 2)
+
+    total_equity = round(cash + unrealized_value - overflow, 2)
+    total_roi_pct = round(((total_equity - init_bal) / init_bal) * 100.0, 2) if init_bal > 0.0 else 0.0
+    profit_factor = round(realized_profit / realized_loss, 2) if realized_loss > 0.0 else None
+
+    today_iso = today.isoformat()
+    curve = list(wallet.get("equity_curve") or [])
+    snap = {"date": today_iso, "equity_usd": total_equity, "roi_pct": total_roi_pct}
+    if curve and curve[-1].get("date") == today_iso:
+        curve[-1] = snap
+    else:
+        curve.append(snap)
+    wallet["equity_curve"] = curve
+
+    peak = init_bal
+    max_eq_dd_pct = 0.0
+    for pt in curve:
+        eq = float(pt.get("equity_usd", init_bal))
+        if eq > peak:
+            peak = eq
+        if peak > 0.0:
+            dd = ((eq - peak) / peak) * 100.0
+            if dd < max_eq_dd_pct:
+                max_eq_dd_pct = dd
+
+    total_fees_paid = round(float(wallet.get("total_fees_paid_usd", 0.0)), 2)
+    total_slippage_usd = round(float(wallet.get("total_slippage_usd", 0.0)), 2)
+    deducted = bool(wallet.get("deduct_fees_from_cash", False))
+    net_after_fees_pnl = round(net_realized - total_fees_paid, 2)
+    net_after_fees_equity = round(total_equity - (0.0 if deducted else total_fees_paid), 2)
+    net_after_fees_roi_pct = round(((net_after_fees_equity - init_bal) / init_bal) * 100.0, 2) if init_bal > 0.0 else 0.0
+
+    wallet["last_updated"] = today_iso
+    return {
+        "initial_balance_usd": round(init_bal, 2),
+        "cash_balance_usd": round(cash, 2),
+        "overflow_capital_deployed_usd": round(overflow, 2),
+        "invested_cost_basis_usd": invested_cost_basis,
+        "unrealized_value_usd": unrealized_value,
+        "unrealized_pnl_usd": unrealized_pnl,
+        "realized_profit_usd": round(realized_profit, 2),
+        "realized_loss_usd": round(realized_loss, 2),
+        "net_realized_pnl_usd": net_realized,
+        "total_fees_paid_usd": total_fees_paid,
+        "total_slippage_usd": total_slippage_usd,
+        "net_after_fees_pnl_usd": net_after_fees_pnl,
+        "total_equity_usd": total_equity,
+        "total_roi_pct": total_roi_pct,
+        "net_after_fees_equity_usd": net_after_fees_equity,
+        "net_after_fees_roi_pct": net_after_fees_roi_pct,
+        "profit_factor": profit_factor,
+        "equity_max_drawdown_pct": round(max_eq_dd_pct, 2),
+        "tp1_partial_hits_count": int(wallet.get("tp1_partial_hits_count", 0)),
+        "tp2_full_hits_count": int(wallet.get("tp2_full_hits_count", 0)),
+        "trailing_profit_exits_count": int(wallet.get("trailing_profit_exits_count", 0)),
+        "breakeven_exits_count": int(wallet.get("breakeven_exits_count", 0)),
+        "stopped_out_count": int(wallet.get("stopped_out_count", 0)),
+        "time_stop_exits_count": int(wallet.get("time_stop_exits_count", 0)),
+        "total_trades_logged": len(wallet.get("trade_history", [])),
+    }
+
+
+def fmt_usd(val: float | None) -> str:
+    """Format large USD numbers compactly."""
+    if val is None or val == 0:
+        return "N/A"
+    sign = "-" if val < 0 else ""
+    aval = abs(val)
+    if aval >= 1e9:
+        return f"{sign}${aval / 1e9:.2f}B"
+    if aval >= 1e6:
+        return f"{sign}${aval / 1e6:.2f}M"
+    if aval >= 1e3:
+        return f"{sign}${aval / 1e3:.1f}K"
+    return f"{sign}${aval:.2f}"
+
+
+def fmt_price(val: float | None) -> str:
+    """Format token prices cleanly across price magnitudes."""
+    if val is None:
+        return "N/A"
+    if val >= 1000:
+        return f"${val:,.0f}"
+    if val >= 10:
+        return f"${val:,.2f}"
+    if val >= 1:
+        return f"${val:,.3f}"
+    return f"${val:,.4f}"
+
+
+def _progress_bar(ratio_pct: float, width: int = 10) -> str:
+    """Render compact ASCII/Unicode bar for Markdown dashboards."""
+    clamped = max(0.0, min(100.0, float(ratio_pct)))
+    filled = int(round((clamped / 100.0) * width))
+    return f"`{'█' * filled}{'░' * (width - filled)}` {clamped:.1f}%"
+
+
+def _fmt_sector_badges(counts: dict[str, int], max_cap: int) -> str:
+    """Format sector allocation dictionary cleanly for Markdown UI."""
+    if not counts:
+        return "Belum ada posisi aktif (`0`)"
+    parts: list[str] = []
+    for sec, cnt in sorted(counts.items()):
+        tag = "Penuh" if cnt >= max_cap else "Aman"
+        parts.append(f"`{sec}` **{cnt}/{max_cap}** ({tag})")
+    return " • ".join(parts)
+
+
+def _count_nonempty_lines(path: Path) -> int:
+    """Count non-empty lines in a text/JSONL file safely."""
+    if not path.exists():
+        return 0
+    try:
+        return sum(1 for raw in path.read_text(encoding="utf-8").splitlines() if raw.strip())
+    except Exception:
+        return 0
+
+
+def audit_universe_drift(
+    top100: list[dict[str, Any]],
+    universe: list[dict[str, Any]] | None = None,
+    top_candidates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compare non-benchmark UNIVERSE assets against CoinGecko Top-100 ranks and replacement candidates."""
+    univ = UNIVERSE if universe is None else universe
+    by_sym: dict[str, dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in top100 or []:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "").upper()
+        cid = str(row.get("id") or row.get("coingecko_id") or "").lower()
+        if sym and sym not in by_sym:
+            by_sym[sym] = row
+        if cid:
+            by_id[cid] = row
+
+    dropped_from_top100: list[dict[str, Any]] = []
+    weak_rank_warning: list[dict[str, Any]] = []
+    for u in univ:
+        if u.get("benchmark"):
+            continue
+        sym = str(u.get("symbol") or "").upper()
+        cid = str(u.get("coingecko_id") or "").lower()
+        match = by_id.get(cid) or by_sym.get(sym)
+        rank = match.get("market_cap_rank") if isinstance(match, dict) else None
+        if match is None or rank is None or int(rank) > 100:
+            dropped_from_top100.append(
+                {
+                    "symbol": sym,
+                    "name": u.get("name", sym),
+                    "coingecko_id": u.get("coingecko_id", ""),
+                    "status": "OUTSIDE_TOP_100",
+                    "market_cap_rank": int(rank) if rank is not None else None,
+                }
+            )
+        elif 85 <= int(rank) <= 100:
+            weak_rank_warning.append(
+                {
+                    "symbol": sym,
+                    "name": u.get("name", sym),
+                    "market_cap_rank": int(rank),
+                }
+            )
+
+    replacements = [
+        {
+            "symbol": c.get("symbol"),
+            "name": c.get("name"),
+            "market_cap_rank": c.get("market_cap_rank"),
+            "discovery_score": c.get("discovery_score"),
+            "bt_expectancy_pct": c.get("bt_expectancy_pct"),
+            "bt_pvalue": c.get("bt_pvalue"),
+        }
+        for c in (top_candidates or [])
+        if float(c.get("discovery_score") or 0.0) >= 70.0
+    ][:5]
+
+    return {
+        "dropped_from_top100": dropped_from_top100,
+        "weak_rank_warning": weak_rank_warning,
+        "replacement_candidates": replacements,
+    }
+
+
+def needs_bootstrap_discovery(
+    today: date,
+    watchlist: dict[str, Any],
+    config: dict[str, Any],
+    universe: list[dict[str, Any]] | None = None,
+    history_path: Path | None = None,
+    journal_path: Path | None = None,
+    discovery_path: Path | None = None,
+    force: bool = False,
+) -> tuple[bool, str]:
+    """Determine whether Monthly Discovery Radar must run (empty universe, 0-reset, missing baseline, or monthly day)."""
+    univ = UNIVERSE if universe is None else universe
+    h_path = history_path or SCANS_HISTORY_PATH
+    j_path = journal_path or TRADE_JOURNAL_PATH
+    d_path = discovery_path or DISCOVERY_LATEST_PATH
+
+    if force:
+        return True, "Dipicu manual melalui --trigger-discovery"
+
+    tradable_count = sum(1 for u in univ if not u.get("benchmark"))
+    if len(univ) == 0 or tradable_count == 0:
+        return (
+            True,
+            f"UNIVERSE kosong/hanya benchmark ({len(univ)} total, {tradable_count} non-benchmark) — perlu screening Top-100 & kurasi Syariah Stage-2",
+        )
+
+    pos_cnt = len(watchlist.get("positions") or [])
+    hist_cnt = _count_nonempty_lines(h_path)
+    jrn_cnt = _count_nonempty_lines(j_path)
+    if pos_cnt == 0 and hist_cnt == 0 and jrn_cnt == 0:
+        if d_path.exists():
+            existing_disc = load_json(d_path, {})
+            gen_at = str(existing_disc.get("generated_at") or "")
+            if gen_at[:10] == today.isoformat() and int(existing_disc.get("evaluated_count") or 0) > 0:
+                return False, ""
+        return (
+            True,
+            "Reset total dari 0 terdeteksi (watchlist, scans_history, dan trade_journal kosong)",
+        )
+
+    if not d_path.exists():
+        return True, "discovery_latest.json belum tersedia — membangun baseline kandidat Top-100"
+
+    sched_day = int(config.get("run_monthly_discovery_on_day", 1))
+    if today.day == sched_day:
+        existing_disc = load_json(d_path, {})
+        gen_at = str(existing_disc.get("generated_at") or "")
+        if gen_at[:10] != today.isoformat():
+            return True, f"Jadwal screening bulanan rutin (tanggal {sched_day})"
+
+    return False, ""
+
+
+def maybe_run_bootstrap_discovery(
+    today: date,
+    watchlist: dict[str, Any],
+    config: dict[str, Any],
+    dry_run: bool = False,
+    auto_discovery_override: bool | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Run discover_candidates.py automatically when bootstrap/reset/monthly discovery condition holds."""
+    enabled = True if auto_discovery_override is None else bool(auto_discovery_override)
+    needed, reason = needs_bootstrap_discovery(today, watchlist, config, force=force)
+    if not needed:
+        return {"triggered": False, "status": "NOT_NEEDED", "reason": "", "evaluated_count": 0, "top_candidates": []}
+    if not enabled:
+        return {"triggered": False, "status": "DISABLED_BY_FLAG", "reason": reason, "evaluated_count": 0, "top_candidates": []}
+    if dry_run and not force:
+        return {"triggered": False, "status": "SKIPPED_DRY_RUN", "reason": reason, "evaluated_count": 0, "top_candidates": []}
+
+    script_path = BASE_DIR / "discover_candidates.py"
+    if not script_path.exists():
+        return {"triggered": True, "status": "SCRIPT_MISSING", "reason": reason, "evaluated_count": 0, "top_candidates": []}
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        disc_data = load_json(DISCOVERY_LATEST_PATH, {})
+        top_cands = [
+            {
+                "symbol": c.get("symbol"),
+                "name": c.get("name"),
+                "rank": c.get("market_cap_rank"),
+                "price": c.get("price"),
+                "score": c.get("discovery_score"),
+                "bt_signals": c.get("bt_signals"),
+                "bt_expectancy_pct": c.get("bt_expectancy_pct"),
+                "bt_pvalue": c.get("bt_pvalue"),
+            }
+            for c in (disc_data.get("top_candidates") or [])[:5]
+        ]
+        status_tag = "OK" if proc.returncode == 0 else f"EXIT_{proc.returncode}"
+        err_snip = (proc.stderr or "").strip()[:240]
+        return {
+            "triggered": True,
+            "status": status_tag,
+            "reason": reason,
+            "evaluated_count": int(disc_data.get("evaluated_count") or 0),
+            "top_candidates": top_cands,
+            "universe_drift": disc_data.get("universe_drift") or {},
+            "error": err_snip if proc.returncode != 0 else "",
+        }
+    except Exception as exc:
+        return {
+            "triggered": True,
+            "status": "ERROR",
+            "reason": reason,
+            "evaluated_count": 0,
+            "top_candidates": [],
+            "error": str(exc)[:240],
+        }
+
+
+def build_decision_audit(
+    assets: list[dict[str, Any]],
+    non_cooldown: list[dict[str, Any]],
+    qualified_candidates: list[dict[str, Any]],
+    top3: list[dict[str, Any]],
+    cooldown_symbols: set[str],
+    macro_status: dict[str, Any],
+    portfolio_heat: dict[str, Any],
+    ic_audit: dict[str, Any],
+    stand_aside_info: dict[str, Any],
+    discovery_status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build deterministic step-by-step Decision Pipeline audit across all quant, tech & statistical gates."""
+    reject_counts: dict[str, int] = {}
+    for a in non_cooldown:
+        if not a.get("trade_eligible"):
+            for r in a.get("eligibility_reject_reasons") or ["Tidak lolos gate"]:
+                if r.startswith("Posterior Win Prob"):
+                    key = "Posterior Win Prob < 55%"
+                elif r.startswith("Overbought"):
+                    key = "Overbought (RSI >= 62)"
+                elif r.startswith("Harga di atas fair value"):
+                    key = "Overvalued (Z >= +1.2)"
+                elif r.startswith("Konsensus lemah"):
+                    key = "Konsensus lemah (< 2/4)"
+                elif "Quarter-Kelly" in r:
+                    key = "Quarter-Kelly / Heat 0%"
+                else:
+                    key = r.split(" (")[0].strip()
+                reject_counts[key] = reject_counts.get(key, 0) + 1
+
+    tradable = [a for a in assets if a.get("price") is not None]
+    preview_pool = [a for a in non_cooldown if not a.get("benchmark")] or tradable
+    macro_blocked = bool(
+        macro_status.get("macro_blackout")
+        or macro_status.get("market_overheated")
+        or macro_status.get("btc_risk_off")
+    )
+    return {
+        "universe_total": len(UNIVERSE),
+        "analyzed_total": len(tradable),
+        "cooldown_count": len(cooldown_symbols),
+        "non_cooldown_count": len(non_cooldown),
+        "macro_gate": {
+            "status": "BLOCKED" if macro_blocked else "PASS",
+            "regime": macro_status.get("regime"),
+            "notes": macro_status.get("btc_notes", []),
+            "turbulence_index": portfolio_heat.get("turbulence_index"),
+            "turbulence_percentile": portfolio_heat.get("turbulence_percentile"),
+            "turbulence_shock": bool(portfolio_heat.get("turbulence_shock")),
+            "circuit_breaker_active": bool(portfolio_heat.get("circuit_breaker_active")),
+            "systemic_r2": portfolio_heat.get("systemic_absorption_r2"),
+        },
+        "signal_counts": {
+            "wyckoff_sfp": sum(1 for a in tradable if a.get("wyckoff_sfp_bullish")),
+            "ttm_squeeze_fire": sum(1 for a in tradable if a.get("ttm_squeeze_fired_bull")),
+            "rsi_bull_div": sum(1 for a in tradable if a.get("bullish_divergence")),
+            "cvd_absorption": sum(1 for a in tradable if a.get("cvd_absorption")),
+            "poc_cap_reclaim": sum(1 for a in tradable if a.get("poc_accumulation_shift") and a.get("avwap_cap_reclaimed")),
+            "ff3_pure_alpha": sum(1 for a in tradable if a.get("ff3_pure_alpha_positive")),
+            "bt_stat_significant": sum(1 for a in tradable if a.get("bt_stat_significant")),
+            "dsr_ge_75": sum(1 for a in tradable if (a.get("bt_dsr_prob") or 0.0) >= 0.75),
+            "coint_stationary": sum(1 for a in tradable if a.get("coint_stationary")),
+            "consensus_ge_2": sum(1 for a in tradable if (a.get("consensus_count") or 0) >= 2),
+            "posterior_ge_55": sum(1 for a in tradable if (a.get("posterior_win_prob_pct") or 0.0) >= 55.0),
+        },
+        "ic_audit": {
+            "status": ic_audit.get("status"),
+            "snapshots_evaluated": ic_audit.get("snapshots_evaluated"),
+            "min_required_snapshots": ic_audit.get("min_required_snapshots"),
+            "mean_total_rank_ic": ic_audit.get("mean_total_rank_ic"),
+            "pillar_weights": ic_audit.get("pillar_weights"),
+        },
+        "eligibility_funnel": {
+            "qualified_count": len(qualified_candidates),
+            "final_top3_count": len(top3),
+            "reject_reasons_breakdown": reject_counts,
+        },
+        "verdict": "NO_TRADE / STAY_IN_CASH" if stand_aside_info.get("active") else "QUALIFIED_SPOT_CANDIDATES",
+        "verdict_reason": stand_aside_info.get("reason", ""),
+        "top_preview_symbols": [a["symbol"] for a in preview_pool[:3]],
+        "bootstrap_discovery": discovery_status or {"triggered": False},
+    }
+
+
+def _build_quant_details_lines(items: list[dict[str, Any]], summary_label: str) -> list[str]:
+    """Build collapsible deep technical, quant & statistical Markdown table for candidate assets."""
+    out: list[str] = [
+        "",
+        "<details>",
+        f"<summary>{summary_label}</summary>",
+        "",
+        "| Rank | Aset | Skor / Consensus / HRP | Teknikal, SFP/Sqz & Vol Cone | POC / Cap AVWAP | Backtest 1500D & DSR | p / FDR-q / Stable | FF3 Alpha / Peer Z / OU HL | TailRisk & Conformal | 4H / OB / VPIN / Disp / Dev / TVL |",
+        "| :---: | :--- | :--- | :--- | :--- | :--- | :---: | :--- | :--- | :--- |",
+    ]
+    for idx, c in enumerate(items, start=1):
+        q_val = c.get("bt_fdr_pvalue") if c.get("bt_fdr_pvalue") is not None else c.get("bt_pvalue")
+        sc_tot = (c.get("scores") or {}).get("total")
+        hrp_w = c.get("hrp_weight_pct")
+        hrp_str = f"HRP `{hrp_w}%`" if hrp_w is not None else "HRP `-`"
+        sfp_tag = "SFP✅" if c.get("wyckoff_sfp_bullish") else "SFP-"
+        rv_30 = c.get("rv_30d_pct")
+        vc_pct = c.get("vol_14d_percentile")
+        vc_reg = c.get("vol_cone_regime", "UNAVAILABLE")
+        tech_str = (
+            f"RSI `{c.get('rsi_1d_closed')}` • Z `{c.get('zscore_50d')}` • H `{c.get('hurst_100d')}`<br>"
+            f"`{sfp_tag}` • Sqz `{c.get('ttm_squeeze_state', 'NEUTRAL')}` • ER `{c.get('kaufman_er_14')}`<br>"
+            f"VolCone: 30D `{rv_30}%` (`P{vc_pct}%`, `{vc_reg}`)"
+        )
+        poc_str = (
+            f"POC `{c.get('poc_migration_pct')}%` (`{c.get('poc_accumulation_shift')}`)<br>"
+            f"CapAVWAP Reclaim: `{c.get('avwap_cap_reclaimed')}`"
+        )
+        bt_str = (
+            f"`{c.get('bt_signals')}` sigs, EV `{c.get('bt_expectancy_pct')}%` "
+            f"(B `{c.get('bt_bull_ev_pct')}%` / S `{c.get('bt_bear_ev_pct')}%`)<br>"
+            f"Sharpe `{c.get('bt_trade_sharpe')}` • DSR `{c.get('bt_dsr_prob')}` • Hold `{c.get('bt_avg_hold_days')}d`"
+        )
+        ff3_str = (
+            f"FF3 `{c.get('ff3_alpha_annual_pct')}%/yr` (R² `{c.get('ff3_r2')}`)<br>"
+            f"Peer Z `{c.get('peer_spread_zscore')}` • HL `{c.get('ou_half_life_days')}d` (Max `{c.get('alg_max_hold_days') or 25}d`)"
+        )
+        conf_tp1 = fmt_price(c.get("conformal_tp1_price")) if c.get("conformal_tp1_price") is not None else "N/A"
+        conf_sl = fmt_price(c.get("conformal_sl_price")) if c.get("conformal_sl_price") is not None else "N/A"
+        tail_str = (
+            f"Win `{c.get('posterior_win_prob_pct')}%` • CVaR `{c.get('mc_cvar_95_pct')}%`<br>"
+            f"Q-Kelly `{c.get('kelly_quarter_pct')}%` • TailCorr `{c.get('max_tail_corr_with_active')}`<br>"
+            f"Conf TP1 `{conf_tp1}` • SL `{conf_sl}`"
+        )
+        e4h = c.get("entry_4h") or {}
+        ob = c.get("orderbook") or {}
+        gh = c.get("github") or {}
+        tvl_t = c.get("tvl_trend") or {}
+        vpin = c.get("vpin") or {}
+        disp = c.get("cross_exchange") or {}
+        bid_d = ob.get("bid_depth_2pct_usd")
+        bid_str = fmt_usd(bid_d) if bid_d is not None else "N/A"
+        micro_str = (
+            f"4H: `{e4h.get('entry_4h_status', 'N/A')}` (RSI `{e4h.get('rsi_4h')}`)<br>"
+            f"OB: `{ob.get('spread_bps')}` bps • Bid `{bid_str}`<br>"
+            f"VPIN: `{vpin.get('vpin_score')}` (Sell `{vpin.get('vpin_sell_toxicity')}`, `{vpin.get('vpin_status', 'N/A')}`) • Disp `{disp.get('dispersion_bps')}` bps<br>"
+            f"Dev: `{gh.get('dev_status', 'N/A')}` (`{gh.get('commits_14d')}`c) • TVL Δ `{tvl_t.get('organic_tvl_delta_30d_pct')}%`"
+        )
+        out.append(
+            f"| #{idx} | **{c['symbol']}** | **{sc_tot}/100**<br>`{c.get('confidence_tier')}`<br>{hrp_str} | {tech_str} | "
+            f"{poc_str} | {bt_str} | `{c.get('bt_pvalue')}` / `{q_val}` / `{c.get('bt_regime_stable')}` | "
+            f"{ff3_str} | {tail_str} | {micro_str} |"
+        )
+    out.extend(["", "</details>"])
+    return out
+
+
+def write_dashboard(
+    now_str: str,
+    fng: dict[str, Any],
+    macro_status: dict[str, Any],
+    btc: dict[str, Any] | None,
+    eth: dict[str, Any] | None,
+    audited_positions: list[dict[str, Any]],
+    telemetry: dict[str, Any],
+    portfolio_heat: dict[str, Any],
+    radar_alerts: list[str],
+    top3: list[dict[str, Any]],
+    warnings: list[str],
+    paper_summary: dict[str, Any] | None = None,
+    stand_aside_info: dict[str, Any] | None = None,
+    calibration_info: dict[str, Any] | None = None,
+    ic_audit: dict[str, Any] | None = None,
+    decision_audit: dict[str, Any] | None = None,
+    ranked_pool: list[dict[str, Any]] | None = None,
+    discovery_status: dict[str, Any] | None = None,
+) -> None:
+    """Generate rich, beginner-friendly Quant Science v8.0 DASHBOARD.md atomically."""
+    regime = macro_status.get("regime", "UNKNOWN")
+    is_stand_aside = bool(stand_aside_info and stand_aside_info.get("active"))
+    if regime in {"MACRO_EVENT_BLACKOUT", "OVERHEATED_BULL_PEAK", "EXTREME_RISK_OFF"} or is_stand_aside:
+        alert_type = "WARNING" if regime != "EXTREME_RISK_OFF" else "CAUTION"
+        status_badge = "🔴 TAHAN KAS (STAND ASIDE)"
+    elif regime == "CAUTIOUS_MACRO_WATCH":
+        alert_type = "IMPORTANT"
+        status_badge = "🟡 WASPADA MAKRO (DCA BERTAHAP)"
+    else:
+        alert_type = "TIP"
+        status_badge = "🟢 SIAP PANTAU & DCA SPOT"
+
+    lines: list[str] = [
+        "# 📊 Daily Crypto Spot Analyst — Quant Science v8.0",
+        "",
+        f"**Update Terakhir:** `{now_str}` &nbsp;|&nbsp; **Status Hari Ini:** {status_badge}",
+        "",
+        f"> [!{alert_type}]",
+        f"> **Mode Pasar `{regime}`:** {macro_status.get('verdict_rule', '')}",
+        "",
+    ]
+
+    # 1. Market Pulse Table
+    fng_val = fng.get("value")
+    fng_cls = fng.get("classification", "N/A")
+    fng_delta = fng.get("delta_1d", 0)
+    btc_dom = f"{macro_status.get('btc_dominance_pct')}%" if macro_status.get("btc_dominance_pct") is not None else "N/A"
+    stable_dom = f"{macro_status.get('stable_dominance_pct')}%" if macro_status.get("stable_dominance_pct") is not None else "N/A"
+    fund_pct = f"{macro_status.get('btc_funding_rate_pct')}%" if macro_status.get("btc_funding_rate_pct") is not None else "N/A"
+    crowding = macro_status.get("derivatives_crowding", "UNAVAILABLE")
+
+    upcoming = macro_status.get("upcoming_events") or []
+    next_ev_str = (
+        f"**H-{upcoming[0]['days_until']}** ({upcoming[0]['date']}) — {upcoming[0]['name']}"
+        if upcoming
+        else "Tidak ada jadwal dekat (<21 hari — perlu refresh)"
+    )
+
+    lines.extend([
+        "## 🌐 Kondisi Pasar & Kompas Makro",
+        "",
+        "| Indikator | Nilai Saat Ini | Catatan Singkat |",
+        "| :--- | :--- | :--- |",
+        f"| **Fear & Greed Index** | **{fng_val} ({fng_cls})** (`{fng_delta:+d}` 1d) | Sentimen pasar kripto global |",
+    ])
+    if btc:
+        lines.append(
+            f"| **Bitcoin (BTC)** | **{fmt_price(btc.get('price'))}** | 1D RSI `{btc.get('rsi_1d_closed')}` • Z-Score `{btc.get('zscore_50d')}` • ADX `{btc.get('adx_14')}` |"
+        )
+    if eth:
+        lines.append(
+            f"| **Ethereum (ETH)** | **{fmt_price(eth.get('price'))}** | 1D RSI `{eth.get('rsi_1d_closed')}` • Z-Score `{eth.get('zscore_50d')}` |"
+        )
+    hmm_r = macro_status.get("hmm_regime") or portfolio_heat.get("hmm_regime") or {}
+    hmm_p = hmm_r.get("hmm_stress_prob_pct")
+    hmm_st = hmm_r.get("hmm_regime_label", "UNAVAILABLE")
+    hmm_mult = hmm_r.get("hmm_alloc_multiplier", 1.0)
+    hmm_badge = (
+        f"🔴 `{hmm_st}` (P(Stress) `{hmm_p}%`, mult `{hmm_mult}x`)"
+        if hmm_p is not None and float(hmm_p) >= 55.0
+        else (f"🟢 `{hmm_st}` (P(Stress) `{hmm_p}%`, mult `{hmm_mult}x`)" if hmm_p is not None else "Standby")
+    )
+
+    lines.extend([
+        f"| **Dominasi & Likuiditas** | BTC.D `{btc_dom}` • Stablecoin.D `{stable_dom}` | Kompas rotasi modal BTC vs Altcoin |",
+        f"| **Regime HMM (BTC 2-State)** | {hmm_badge} | Hidden Markov 2-state transmisi tenang vs stres volatilitas |",
+        f"| **Sentimen Leverage (Info)** | Funding `{fund_pct}` (`{crowding}`) | Termometer crowding saja (trading tetap 100% Spot Halal) |",
+        f"| **Event Makro Terdekat** | {next_ev_str} | Blackout otomatis aktif pada H-2 |",
+    ])
+
+    # 2. Virtual $10,000 Paper Wallet & Risk Guards
+    lines.extend([
+        "",
+        "## 💼 Simulasi Portofolio Virtual `$10,000` & Sabuk Pengaman Risiko",
+        "",
+    ])
+
+    if paper_summary:
+        init_b = float(paper_summary.get("initial_balance_usd", 10000.0))
+        cash_b = float(paper_summary.get("cash_balance_usd", init_b))
+        cash_pct = (cash_b / init_b * 100.0) if init_b > 0 else 100.0
+        eq_gross = float(paper_summary.get("total_equity_usd", init_b))
+        roi_gross = float(paper_summary.get("total_roi_pct", 0.0))
+        eq_net = float(paper_summary.get("net_after_fees_equity_usd", eq_gross))
+        roi_net = float(paper_summary.get("net_after_fees_roi_pct", roi_gross))
+        roi_icon = "🟢" if roi_net >= 0.0 else "🔴"
+        pf_val = f"{paper_summary['profit_factor']:.2f}" if paper_summary.get("profit_factor") is not None else "Pending"
+        ovf_val = float(paper_summary.get("overflow_capital_deployed_usd", 0.0))
+        ovf_str = f" • Overflow `${ovf_val:,.2f}`" if ovf_val > 0.0 else ""
+
+        lines.extend([
+            "| Metrik Simulasi Virtual (`$10,000`) | Nilai | Keterangan |",
+            "| :--- | :--- | :--- |",
+            f"| **Total Ekuitas (Gross / Net)** | {roi_icon} **`${eq_gross:,.2f}` (`{roi_gross:+.2f}%`)** | Setelah biaya fee: **`${eq_net:,.2f}` (`{roi_net:+.2f}%`)** |",
+            f"| **Sisa Kas Menganggur** | **`${cash_b:,.2f}`** | {_progress_bar(cash_pct)}{ovf_str} |",
+            f"| **Modal Aktif di Koin** | Cost `${paper_summary['invested_cost_basis_usd']:,.2f}` → Nilai `${paper_summary['unrealized_value_usd']:,.2f}` | Unrealized PnL `${paper_summary['unrealized_pnl_usd']:+,.2f}` • Fee tercatat `${paper_summary.get('total_fees_paid_usd', 0.0):,.2f}` |",
+            f"| **Profit / Loss Terealisasi** | **`${paper_summary['net_realized_pnl_usd']:+,.2f}`** (`+${paper_summary['realized_profit_usd']:,.2f}` / `-${paper_summary['realized_loss_usd']:,.2f}`) | Net After-Fee `${paper_summary.get('net_after_fees_pnl_usd', paper_summary['net_realized_pnl_usd']):+,.2f}` • Profit Factor `{pf_val}` • MaxDD `{paper_summary['equity_max_drawdown_pct']:.2f}%` |",
+            f"| **Riwayat Exit Algoritmik** | `{paper_summary['total_trades_logged']}` eksekusi tercatat | TP1 Parsial `{paper_summary['tp1_partial_hits_count']}` • Trailing `{paper_summary.get('trailing_profit_exits_count', 0)}` • TP2 `{paper_summary['tp2_full_hits_count']}` • Breakeven `{paper_summary['breakeven_exits_count']}` • SL `{paper_summary['stopped_out_count']}` • Time-Stop `{paper_summary['time_stop_exits_count']}` |",
+            "",
+        ])
+
+    wr = f"{telemetry['win_rate_pct']}%" if telemetry["win_rate_pct"] is not None else "Pending"
+    bs = f"{telemetry['brier_score']}" if telemetry["brier_score"] is not None else "Pending"
+    heat_used = float(portfolio_heat.get("current_heat_pct", 0.0))
+    heat_max = float(portfolio_heat.get("max_heat_pct", 6.0))
+    heat_pct_bar = (heat_used / heat_max * 100.0) if heat_max > 0 else 0.0
+    cb_flag = "🔴 AKTIF (Alokasi 50%)" if portfolio_heat.get("circuit_breaker_active") else "🟢 Normal"
+    cal_str = (
+        f"`{calibration_info.get('status')}` (Shift `{calibration_info.get('calibration_shift_pct', 0.0):+.2f}%`)"
+        if calibration_info
+        else "Standby"
+    )
+    max_sec = int(portfolio_heat.get("max_per_sector", 2))
+
+    turb_idx = portfolio_heat.get("turbulence_index")
+    turb_pct = portfolio_heat.get("turbulence_percentile")
+    turb_badge = "🚨 SHOCK (Alloc 70%)" if portfolio_heat.get("turbulence_shock") else "🟢 Normal"
+    turb_str = f"{turb_badge} `D²={turb_idx}` (`P{turb_pct}%`)" if turb_idx is not None else "Standby"
+    ic_status = (ic_audit or {}).get("status", "Standby")
+    ic_mean = (ic_audit or {}).get("mean_total_rank_ic")
+    ic_eval = (ic_audit or {}).get("snapshots_evaluated", 0)
+    ic_req = (ic_audit or {}).get("min_required_snapshots", 10)
+    ic_w = (ic_audit or {}).get("pillar_weights") or {}
+    ic_w_str = (
+        f"W: T `{ic_w.get('technical', 1.0)}` • Tok `{ic_w.get('tokenomics', 1.0)}` • OC `{ic_w.get('onchain', 1.0)}` • Liq `{ic_w.get('liquidity', 1.0)}`"
+        if ic_w
+        else ""
+    )
+
+    hrp_w_map = portfolio_heat.get("hrp_weights") or {}
+    hrp_top_str = ", ".join(f"{s} `{w}%`" for s, w in list(hrp_w_map.items())[:5]) if hrp_w_map else "Standby"
+
+    lines.extend([
+        "| Sabuk Pengaman Risiko (Real-Life Virtual) | Status | Detail |",
+        "| :--- | :--- | :--- |",
+        f"| **Portfolio Heat ($10,000 Virtual)** | **`{heat_used}%` / `{heat_max}%` max** | {_progress_bar(heat_pct_bar)} • Sisa kapasitas `{portfolio_heat.get('remaining_heat_pct', 6.0)}%` |",
+        f"| **Posisi Simulasi Terpantau** | Total **{telemetry['total_count']}** (**{telemetry.get('active_count', 0)}** Aktif) | Win Rate `{wr}` • Brier Score `{bs}` • Kalibrasi {cal_str} |",
+        f"| **Batas Sektor Aktif** | Cap maks `{max_sec}` per sektor | {_fmt_sector_badges(portfolio_heat.get('sector_counts', {}), max_sec)} |",
+        f"| **Risiko Ekor & Circuit Breaker** | {cb_flag} (DD `{portfolio_heat.get('circuit_breaker_drawdown_pct', 0.0)}%`) | CVaR95 `{portfolio_heat.get('portfolio_cvar_95_pct')}%` • BTC R² `{portfolio_heat.get('systemic_absorption_r2')}` • Turb {turb_str} |",
+        f"| **Bobot HRP & Regime HMM** | HMM `{hmm_st}` (`{hmm_p}%`) | Top HRP: {hrp_top_str} |",
+        f"| **Audit Faktor (Spearman Rank IC)** | `{ic_status}` (`{ic_eval}/{ic_req}` snap) | Mean IC `{ic_mean}` • {ic_w_str} |",
+    ])
+
+    if discovery_status and discovery_status.get("triggered"):
+        disc_cands = discovery_status.get("top_candidates") or []
+        lines.extend([
+            "",
+            "> [!IMPORTANT]",
+            f"> **🔍 Monthly Discovery Radar Terpicu Otomatis:** {discovery_status.get('reason')} (Status: `{discovery_status.get('status')}`, Teruji: `{discovery_status.get('evaluated_count', 0)}` aset Top-100 CoinGecko).",
+            "",
+        ])
+        if disc_cands:
+            lines.extend([
+                "| Rank Discovery | Aset (MCap#) | Skor Discovery | 1500D Backtest EV | Raw p-value | Tindak Lanjut |",
+                "| :---: | :--- | :---: | :---: | :---: | :--- |",
+            ])
+            for d_idx, dc_item in enumerate(disc_cands, start=1):
+                lines.append(
+                    f"| #{d_idx} | **{dc_item.get('symbol')}** ({dc_item.get('name')}, #{dc_item.get('rank')}) | **{dc_item.get('score')}/100** | `{dc_item.get('bt_expectancy_pct')}%` ({dc_item.get('bt_signals')} sigs) | `{dc_item.get('bt_pvalue')}` | Verifikasi Syariah Stage-2 → `/watch-asset add` |"
+                )
+
+    if decision_audit:
+        mg = decision_audit.get("macro_gate") or {}
+        sc_cnt = decision_audit.get("signal_counts") or {}
+        ef = decision_audit.get("eligibility_funnel") or {}
+        macro_icon = "🔴 BLOKIR" if mg.get("status") == "BLOCKED" else "🟢 LOLOS"
+        gate2_ok = decision_audit.get("non_cooldown_count", 0) > 0
+        stat_icon = "🟢 ADA" if sc_cnt.get("bt_stat_significant", 0) > 0 or sc_cnt.get("ff3_pure_alpha", 0) > 0 else "🟡 MINIM"
+        gate5_ok = ef.get("qualified_count", 0) > 0
+        rej_map = ef.get("reject_reasons_breakdown") or {}
+        rej_top = ", ".join(f"{k}: `{v}`" for k, v in list(rej_map.items())[:4]) or "Tidak ada penolakan"
+        lines.extend([
+            "",
+            "## 🧭 Alur Pengambilan Keputusan (Gate-by-Gate Pipeline)",
+            "",
+            "| Tahap Pipeline | Status | Ringkasan Bukti Kuantitatif | Pengaruh ke Keputusan Hari Ini |",
+            "| :--- | :---: | :--- | :--- |",
+            f"| **1. Kompas Makro & Turbulence** | {macro_icon} | Regime `{mg.get('regime')}` • Turb `D²={mg.get('turbulence_index')}` (`P{mg.get('turbulence_percentile')}%`, Shock: `{mg.get('turbulence_shock')}`) • CB `{mg.get('circuit_breaker_active')}` | {'Menghentikan entri beli baru (`STAND ASIDE / 100% KAS`)' if mg.get('status') == 'BLOCKED' else 'Kondisi makro aman untuk mencari entri spot selektif'} |",
+            f"| **2. Teknikal, Orderflow & SFP/Squeeze** | {'🟢 AKTIF' if gate2_ok else '🔴 KOSONG'} | Diuji `{decision_audit.get('analyzed_total')}` aset • SFP `{sc_cnt.get('wyckoff_sfp', 0)}` • TTM BullFire `{sc_cnt.get('ttm_squeeze_fire', 0)}` • BullDiv `{sc_cnt.get('rsi_bull_div', 0)}` • POC+AVWAP `{sc_cnt.get('poc_cap_reclaim', 0)}` | Memberi skor pilar Teknikal (`0–35`) & sinyal *timing* beli |",
+            f"| **3. Uji Statistik 1500D, DSR & FF3 Alpha** | {stat_icon} | Stat-Sig (FDR/DSR): `{sc_cnt.get('bt_stat_significant', 0)}` • `DSR >= 0.75`: `{sc_cnt.get('dsr_ge_75', 0)}` • FF3 Pure Alpha+: `{sc_cnt.get('ff3_pure_alpha', 0)}` • Stationary OU: `{sc_cnt.get('coint_stationary', 0)}` | Menyaring *false positive* & menentukan horizon `Hold Max` (`alg_max_hold_days`) |",
+            f"| **4. Bayes Win Prob, Kelly & Tail-Corr** | `IC {decision_audit.get('ic_audit', {}).get('snapshots_evaluated', 0)}/{decision_audit.get('ic_audit', {}).get('min_required_snapshots', 10)}` | `Consensus >= 2/4`: `{sc_cnt.get('consensus_ge_2', 0)}` • `PostWin >= 55%`: `{sc_cnt.get('posterior_ge_55', 0)}` | Menggabungkan seluruh sinyal ke peluang menang & ukuran posisi aman (`Quarter-Kelly`) |",
+            f"| **5. Eligibility, 4H & Microstructure Gate** | {'🟢 LOLOS' if gate5_ok else '⛔ TERTAHAN'} | Lolos: **`{ef.get('qualified_count', 0)}`** (`Top3: {ef.get('final_top3_count', 0)}`) dari `{decision_audit.get('non_cooldown_count', 0)}` non-cooldown | **Penolakan:** {rej_top} → Verdict: **`{decision_audit.get('verdict')}`** |",
+        ])
+
+    # 3. Qualified Finalists (Easy Action Table + Collapsible Deep Quant)
+    lines.extend([
+        "",
+        "## 🎯 Peluang Beli Terbaik Hari Ini (Lolos Seluruh Gate)",
+        "",
+    ])
+    cooldown_active_syms = {str(p.get("symbol") or "").upper() for p in audited_positions if p.get("cooldown_active")}
+    preview_pool = [
+        a
+        for a in (ranked_pool or [])
+        if not a.get("benchmark") and a.get("price") is not None and str(a.get("symbol") or "").upper() not in cooldown_active_syms
+    ][:3] or [
+        a for a in (ranked_pool or []) if not a.get("benchmark") and a.get("price") is not None
+    ][:3]
+    if is_stand_aside:
+        lines.extend([
+            "> [!WARNING]",
+            f"> **KEPUTUSAN HARI INI: `NO TRADE / TAHAN 100% KAS`** — {stand_aside_info.get('reason', '')}",
+            "",
+        ])
+        rejected = stand_aside_info.get("rejected_preview") or []
+        if rejected:
+            lines.append("| Kandidat Teratas (Ditolak Gate) | Skor | Peluang Menang | Alasan Penolakan |")
+            lines.append("| :--- | :---: | :---: | :--- |")
+            for rc in rejected:
+                lines.append(
+                    f"| **{rc['symbol']}** | {rc['score']}/100 | {rc['posterior_win_prob_pct']}% | {'; '.join(rc['reasons'])} |"
+                )
+        if preview_pool:
+            lines.extend(
+                _build_quant_details_lines(
+                    preview_pool,
+                    "🔬 Lihat Hasil Lengkap Metode Teknikal, Quant & Statistik (Top-3 Kandidat Hari Ini — Status Ditolak Gate)",
+                )
+            )
+    elif top3:
+        lines.extend([
+            "| Rank | Aset | Skor & Peluang | Syariah, 4H & Sinyal v8 | Alokasi Modal Virtual & HRP | Zona Beli DCA (T1 / T2 / T3) | Cut-Loss & Hold Maks | Target Profit (`TP1` / `TP2`) |",
+            "| :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |",
+        ])
+        for idx, c in enumerate(top3, start=1):
+            sc = c["scores"]["total"]
+            tier_short = "Tier-1 Pure" if c["shariah_tier"] == "TIER_1_PURE_HALAL_UTILITY" else "Tier-2 Neutral"
+            e4h = c.get("entry_4h") or {}
+            st_4h = e4h.get("entry_4h_status", "N/A")
+            sfp_badge = "SFP✅" if c.get("wyckoff_sfp_bullish") else "SFP-"
+            sqz_state = c.get("ttm_squeeze_state", "NEUTRAL")
+            p_win = f"{c.get('posterior_win_prob_pct')}%"
+            dca1 = c.get("alg_dca1") or []
+            dca2 = c.get("alg_dca2") or []
+            dca3 = c.get("alg_dca3") or []
+            dca_str = (
+                f"T1: `{dca1[0]}–{dca1[1]}`<br>T2: `{dca2[0]}–{dca2[1]}`<br>T3: `{dca3[0]}–{dca3[1]}`"
+                if (len(dca1) == 2 and len(dca2) == 2 and len(dca3) == 2)
+                else "-"
+            )
+            tp_str = (
+                f"**TP1:** {fmt_price(c.get('alg_tp1_price'))} (`+{c.get('alg_tp1_gain_pct')}%`, cair `{c.get('alg_tp1_exit_pct')}%`)<br>"
+                f"**TP2:** {fmt_price(c.get('alg_tp2_price'))} (`+{c.get('alg_tp2_gain_pct')}%`, sisa `{c.get('alg_tp2_exit_pct')}%`)"
+            )
+            max_hold = c.get("alg_max_hold_days") or 25
+            alloc_pct_v = float(c.get("max_position_size_pct") or 0.0)
+            hrp_v = c.get("hrp_weight_pct")
+            hrp_tag = f"<br>HRP `{hrp_v}%`" if hrp_v is not None else ""
+            lines.append(
+                f"| **#{idx}** | **{c['symbol']}** ({c['name']}) | **{sc}/100**<br>Win `{p_win}` | `{tier_short}`<br>4H: `{st_4h}` • `{sfp_badge}` • Sqz `{sqz_state}` | "
+                f"**`{alloc_pct_v}%`** (`${alloc_pct_v * 100.0:,.0f}`){hrp_tag} | "
+                f"{dca_str} | **{fmt_price(c.get('alg_cut_loss'))}**<br>Hold ≤ `{max_hold}d` | {tp_str} |"
+            )
+
+        lines.extend(
+            _build_quant_details_lines(
+                top3,
+                "🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v8.0 (HMM, Vol Cone, Conformal TP/SL, HRP, VPIN, Cross-Exch Disp, DSR, FF3 Alpha)",
+            )
+        )
+    else:
+        lines.append("- Tidak ada kandidat memenuhi syarat beli pada sesi ini (`NO_TRADE / STAY IN CASH`).")
+
+    # 4. Tracked Positions (Self-Audit)
+    lines.extend([
+        "",
+        "## 📌 Posisi Aktif & Riwayat Pantauan (Self-Audit)",
+        "",
+    ])
+    if not audited_positions:
+        lines.append("- Belum ada posisi yang tercatat di `watchlist_state.json`.")
+    else:
+        lines.extend([
+            "| Tgl Masuk | Aset (Simulasi Virtual) | Status / Runner | Modal (Tranche) | Harga Avg → Live | Batas SL / TP1 / TP2 | Total PnL | Cooldown | Laporan |",
+            "| :--- | :--- | :--- | ---: | ---: | :--- | ---: | :--- | :--- |",
+        ])
+        for p in audited_positions:
+            cd_lim = int(p.get("cooldown_limit_days", 5))
+            cd = f"⏳ {cd_lim - p['days_since_added']} hr" if p["cooldown_active"] else "✅ Siap"
+            rpt = f"[📄 Buka]({p['report_path']})" if p.get("report_path") else "-"
+            tr_list = p.get("tranches_filled") or []
+            tr_str = "+".join(f"T{t}" for t in tr_list) if tr_list else "-"
+            inv_col = f"${p.get('invested_usd', 0.0):,.2f} ({tr_str})"
+            avg_px = fmt_price(p.get("avg_entry_price") or p["reference_spot_price"])
+            live_px = fmt_price(p["live_price"])
+            lvl_col = (
+                f"SL {fmt_price(p['cut_loss'])}<br>"
+                f"TP1 {fmt_price(p['tp1'])} ({float(p.get('tp1_exit_pct', 50.0)):.0f}%) • TP2 {fmt_price(p['tp2'])}"
+            )
+            pnl_usd = float(p.get("total_pnl_usd", 0.0))
+            pnl_pct = float(p.get("total_pnl_pct", 0.0))
+            pnl_icon = "🟢" if pnl_usd >= 0.0 else "🔴"
+            pnl_signed = f"+${pnl_usd:,.2f}" if pnl_usd >= 0.0 else f"-${abs(pnl_usd):,.2f}"
+            pnl_col = f"{pnl_icon} **{pnl_signed}** (`{pnl_pct:+.2f}%`)"
+            st_col = f"`{p['status']}`<br>`{p.get('runner_status', 'OPEN')}`"
+            lines.append(
+                f"| {p['date_added']} | **{p['symbol']}** ({p['name']})<br>🧪 H+{p['days_since_added']}/{p['max_hold_days']}d | {st_col} | "
+                f"{inv_col} | {avg_px} → **{live_px}** | {lvl_col} | {pnl_col} | {cd} | {rpt} |"
+            )
+
+    # 5. Categorized Radar Alerts
+    critical_alerts: list[str] = []
+    price_alerts: list[str] = []
+    div_alerts: list[str] = []
+    other_alerts: list[str] = []
+    for a in radar_alerts:
+        if "[DIVERGENCE ALERT" in a:
+            div_alerts.append(a)
+        elif "[PRICE ALERT" in a:
+            price_alerts.append(a)
+        elif any(
+            tag in a
+            for tag in (
+                "[STAND ASIDE",
+                "[OVERHEATED",
+                "[CIRCUIT BREAKER",
+                "[STATE TRANSITION",
+                "[TRAILING STOP LOCK",
+                "[UNLOCK ALERT",
+                "[WICK WARNING",
+                "[TIME-STOP",
+                "[AUTO-PAPER",
+                "[PAPER SIM",
+                "[MACRO ALERT",
+                "[MACRO CALENDAR STALE",
+                "[SYSTEMIC COUPLING",
+                "[TURBULENCE SHOCK",
+                "[HMM STRESS REGIME",
+                "[SFP SPRING ALERT",
+                "[BOOTSTRAP DISCOVERY",
+                "[UNIVERSE KOSONG",
+                "[MACRO RECOVERY SIGNAL",
+                "[UNIVERSE DRIFT AUDIT",
+            )
+        ):
+            critical_alerts.append(a)
+        else:
+            other_alerts.append(a)
+
+    lines.extend([
+        "",
+        "## 🔔 Peringatan & Sinyal Radar",
+        "",
+    ])
+    if critical_alerts:
+        lines.append("### ⚡ Aksi & Peringatan Penting")
+        for a in critical_alerts:
+            lines.append(f"- {a}")
+        lines.append("")
+    if price_alerts:
+        lines.append("### 💰 Posisi Dekat Zona Beli / Target")
+        for a in price_alerts:
+            lines.append(f"- {a}")
+        lines.append("")
+    if other_alerts or warnings:
+        lines.append("### 🛠️ Kesehatan Sistem & Info Lainnya")
+        for a in other_alerts:
+            lines.append(f"- {a}")
+        for w in warnings:
+            lines.append(f"- {w}")
+        lines.append("")
+    if div_alerts:
+        seen_divs: list[str] = []
+        for d in div_alerts:
+            if d not in seen_divs:
+                seen_divs.append(d)
+        lines.extend([
+            "<details>",
+            f"<summary>📈 Deteksi Bullish 1D RSI Divergence ({len(seen_divs)} sinyal terpantau)</summary>",
+            "",
+        ])
+        for d in seen_divs:
+            lines.append(f"- {d}")
+        lines.extend(["", "</details>"])
+
+    if not radar_alerts and not warnings:
+        lines.append("- ✅ Tidak ada alert darurat atau degradasi data pada sesi ini.")
+
+    # 6. Beginner Glossary
+    lines.extend([
+        "",
+        "---",
+        "<details>",
+        "<summary>📖 Panduan Singkat Membaca Istilah Dashboard (Untuk Pemula)</summary>",
+        "",
+        "- **`DCA T1 / T2 / T3`:** Beli bertahap menjadi 3 cicilan (`40%` / `35%` / `25%` budget) agar rata-rata harga beli lebih aman saat pasar bergejolak.",
+        "- **`Cut-Loss (1D Close)`:** Batas rugi maksimal. Sistem menunggu penutupan candle harian (`00:00 UTC`), bukan *wick* sesaat, agar tidak mudah terkena jebakan turun sebentar.",
+        "- **`TP1` & `Trailing Stop`:** Begitu harga menyentuh `TP1`, sebagian posisi dicairkan otomatis dan stop-loss sisanya naik ke **impas (breakeven)**. Jika harga naik lagi ≥50% menuju `TP2`, **ATR Trailing Stop** aktif mengunci profit di atas `TP1`.",
+        "- **`Portfolio Heat` & `Sector Cap`:** Rem risiko real-life pada **dompet simulasi virtual `$10,000`** — maksimal `6.0%` risiko paralel dan maksimal `2` koin aktif di sektor yang sama.",
+        "- **`Tier-1 Pure` vs `Tier-2 Neutral`:** Klasifikasi pra-screening Syariah — `Tier-1` utilitas murni halal, `Tier-2` infrastruktur netral (wajib *hold spot murni*, tanpa staking/lending ribawi).",
+        "- **`Wyckoff SFP & TTM Squeeze`:** `SFP` mendeteksi sapuan stop-loss di bawah low 30 hari yang langsung direbut kembali oleh pembeli; `TTM Squeeze` menandai ledakan volatilitas naik setelah fase kompresi sempit (`BB < KC`).",
+        "- **`FF3 Alpha, DSR & Hold Maks Dinamis`:** `FF3 Alpha` mengukur kelebihan cuan murni di luar pasar/ukuran/momentum; `DSR` mencegah overfitting banyak koin; `Hold Maks` mengikuti kecepatan rata-rata *reversion* aset (`OU Half-Life`).",
+        "- **`Turbulence Index & Tail Corr`:** Mengukur guncangan korelasi lintas aset saat pasar panik; jika memuncak, sistem memangkas porsi beli baru otomatis.",
+        "",
+        "</details>",
+    ])
+
+    atomic_write_text(DASHBOARD_PATH, "\n".join(lines) + "\n")
+
+
+def print_digest(
+    now_str: str,
+    fng: dict[str, Any],
+    macro_status: dict[str, Any],
+    btc: dict[str, Any] | None,
+    eth: dict[str, Any] | None,
+    audited_positions: list[dict[str, Any]],
+    telemetry: dict[str, Any],
+    portfolio_heat: dict[str, Any],
+    radar_alerts: list[str],
+    warnings: list[str],
+    ranked_pool: list[dict[str, Any]],
+    top3: list[dict[str, Any]],
+    cooldown_symbols: set[str],
+    paper_summary: dict[str, Any] | None = None,
+    stand_aside_info: dict[str, Any] | None = None,
+    calibration_info: dict[str, Any] | None = None,
+    ic_audit: dict[str, Any] | None = None,
+    decision_audit: dict[str, Any] | None = None,
+    discovery_status: dict[str, Any] | None = None,
+) -> None:
+    """Print deterministic Quant Science v8.0 Digest to stdout."""
+    print(f"# QUANT SCIENCE MARKET DIGEST v8.0 ({now_str})")
+    print(f"- **Regime:** `{macro_status['regime']}` — {macro_status['verdict_rule']}")
+    hmm_r = macro_status.get("hmm_regime") or portfolio_heat.get("hmm_regime") or {}
+    if hmm_r:
+        print(
+            f"- **BTC 2-State HMM Regime:** State `{hmm_r.get('hmm_regime_label')}` | "
+            f"P(Stress) `{hmm_r.get('hmm_stress_prob_pct')}%` | Alloc Mult `{hmm_r.get('hmm_alloc_multiplier', 1.0)}x` | "
+            f"Obs `{hmm_r.get('hmm_obs_used')}d`"
+        )
+    print(f"- **Fear & Greed Index:** {fng.get('value')} ({fng.get('classification')}) | 1d Delta: {fng.get('delta_1d', 0):+d}")
+    if macro_status.get("btc_dominance_pct") is not None or macro_status.get("btc_funding_rate_pct") is not None:
+        print(
+            f"- **Macro & Crowding Compass:** BTC.D `{macro_status.get('btc_dominance_pct')}%` | "
+            f"USDT+USDC.D `{macro_status.get('stable_dominance_pct')}%` | "
+            f"BTC Perp Funding `{macro_status.get('btc_funding_rate_pct')}%` (`{macro_status.get('derivatives_crowding')}`)"
+        )
+    if btc:
+        print(
+            f"- **BTC Benchmark:** Live {fmt_price(btc.get('price'))} (Closed 1D: {fmt_price(btc.get('closed_1d_close'))}) | "
+            f"24h: {btc.get('change_24h_pct')}% | Closed 1D RSI: {btc.get('rsi_1d_closed')} | Z-50D: {btc.get('zscore_50d')} | "
+            f"ADX(14): {btc.get('adx_14')} | 7D Taker Buy: {btc.get('taker_buy_pct_7d')}% | S1: {fmt_price(btc.get('s1_support'))}"
+        )
+    if eth:
+        print(
+            f"- **ETH Benchmark:** Live {fmt_price(eth.get('price'))} | 24h: {eth.get('change_24h_pct')}% | "
+            f"Closed 1D RSI: {eth.get('rsi_1d_closed')} | Z-50D: {eth.get('zscore_50d')} | S1: {fmt_price(eth.get('s1_support'))}"
+        )
+
+    if warnings:
+        print("\n## DATA INTEGRITY & FALLBACK WARNINGS")
+        for w in warnings:
+            print(f"- {w}")
+
+    print("\n## UPCOMING MACRO EVENTS")
+    for ev in macro_status["upcoming_events"][:3]:
+        print(f"- **H-{ev['days_until']} ({ev['date']}):** {ev['name']} — {ev.get('notes', '')}")
+
+    print("\n## PORTFOLIO RADAR, CALIBRATION & SYSTEMIC COUPLING")
+    wr = f"{telemetry['win_rate_pct']}%" if telemetry["win_rate_pct"] is not None else "Pending"
+    bs = f"{telemetry['brier_score']}" if telemetry["brier_score"] is not None else "Pending"
+    avg_r = f"{telemetry['avg_return_vs_ref_pct']:+.2f}%" if telemetry["avg_return_vs_ref_pct"] is not None else "N/A"
+    print(
+        f"- **Telemetry:** Total {telemetry['total_count']} | Active {telemetry.get('active_count', 0)} | "
+        f"TP Hits {telemetry['tp_hit_count']} | "
+        f"Stopped {telemetry['stopped_count']} | Win Rate {wr} | Brier Score {bs} | Avg Return {avg_r}"
+    )
+    cb_state = "ACTIVE (Alloc 50%)" if portfolio_heat.get("circuit_breaker_active") else "Normal"
+    print(
+        f"- **Portfolio Heat, CVaR & Guards (100% Virtual Real-Life Rules):** Heat `{portfolio_heat['current_heat_pct']}%` / `{portfolio_heat['max_heat_pct']}%` "
+        f"(Remaining: `{portfolio_heat['remaining_heat_pct']}%`) | Systemic BTC R²: `{portfolio_heat.get('systemic_absorption_r2')}` "
+        f"| Portfolio CVaR95: `{portfolio_heat.get('portfolio_cvar_95_pct')}%` | Circuit Breaker: `{cb_state}` "
+        f"| Active Sectors: `{portfolio_heat.get('sector_counts', {})}`"
+    )
+    print(
+        f"- **Mahalanobis Turbulence Index:** D² `{portfolio_heat.get('turbulence_index')}` "
+        f"(Pct: `{portfolio_heat.get('turbulence_percentile')}%`, Shock: `{portfolio_heat.get('turbulence_shock')}`, "
+        f"Assets: `{portfolio_heat.get('turbulence_assets_used')}`)"
+    )
+    if portfolio_heat.get("hrp_weights"):
+        hrp_items = ", ".join(f"{s} `{w}%`" for s, w in list((portfolio_heat.get("hrp_weights") or {}).items())[:8])
+        print(f"- **HRP Risk-Parity Portfolio Weights (Top Pool):** {hrp_items}")
+    if ic_audit:
+        print(
+            f"- **Spearman Rank IC Audit:** Status `{ic_audit.get('status')}` | "
+            f"Evaluated `{ic_audit.get('snapshots_evaluated')}/{ic_audit.get('min_required_snapshots')}` | "
+            f"Mean Total IC `{ic_audit.get('mean_total_rank_ic')}` | "
+            f"Weights `{ic_audit.get('pillar_weights')}`"
+        )
+    if calibration_info:
+        print(
+            f"- **Bayesian Self-Calibration:** Status `{calibration_info.get('status')}` | "
+            f"Resolved `{calibration_info.get('resolved_count', 0)}` | "
+            f"Shift `{calibration_info.get('calibration_shift_pct', 0.0):+.2f}%`"
+        )
+    if paper_summary:
+        pf_val = f"{paper_summary['profit_factor']:.2f}" if paper_summary.get("profit_factor") is not None else "Pending"
+        print(
+            f"- **Virtual $10,000 Paper Wallet:** Gross Equity `${paper_summary['total_equity_usd']:,.2f}` (`{paper_summary['total_roi_pct']:+.2f}%`) | "
+            f"Net After-Fee `${paper_summary.get('net_after_fees_equity_usd', paper_summary['total_equity_usd']):,.2f}` (`{paper_summary.get('net_after_fees_roi_pct', paper_summary['total_roi_pct']):+.2f}%`) | "
+            f"Cash `${paper_summary['cash_balance_usd']:,.2f}` | Fees Paid `${paper_summary.get('total_fees_paid_usd', 0.0):,.2f}` | "
+            f"Active Value `${paper_summary['unrealized_value_usd']:,.2f}` (Unrealized `${paper_summary['unrealized_pnl_usd']:+,.2f}`) | "
+            f"Net Realized `${paper_summary['net_realized_pnl_usd']:+,.2f}` (PF `{pf_val}`) | "
+            f"Equity MaxDD `{paper_summary['equity_max_drawdown_pct']:.2f}%`"
+        )
+        print(
+            f"- **Simulation Exits:** TP1 Partial `{paper_summary['tp1_partial_hits_count']}` | "
+            f"Trailing Profit `{paper_summary.get('trailing_profit_exits_count', 0)}` | "
+            f"TP2 Full `{paper_summary['tp2_full_hits_count']}` | Breakeven Runner `{paper_summary['breakeven_exits_count']}` | "
+            f"Stopped `{paper_summary['stopped_out_count']}` | Time-Stop `{paper_summary['time_stop_exits_count']}` | "
+            f"Trades Logged `{paper_summary['total_trades_logged']}`"
+        )
+    if radar_alerts:
+        for a in radar_alerts:
+            print(f"- {a}")
+    else:
+        print("- Tidak ada `[PRICE ALERT]` / `[UNLOCK ALERT]` / `[TIME-STOP ALERT]` pada watchlist aktif.")
+    print(f"- **Cooldown Symbols:** {', '.join(sorted(cooldown_symbols)) if cooldown_symbols else 'None'}")
+
+    for p in audited_positions:
+        tr_list = p.get("tranches_filled") or []
+        tr_str = "+".join(f"T{t}" for t in tr_list) if tr_list else "-"
+        avg_px = fmt_price(p.get("avg_entry_price") or p["reference_spot_price"])
+        fl_usd = float(p.get("unrealized_pnl_usd", 0.0))
+        fl_pct = float(p.get("floating_pnl_pct", 0.0))
+        print(
+            f"- Pos `{p['id']}` ({p['symbol']} | `VIRTUAL_SIM` | `{p['status']}` / `{p.get('runner_status', 'OPEN')}` | "
+            f"Alloc `{p.get('sim_alloc_pct') or 0:.1f}%` | H+{p['days_since_added']}/{p['max_hold_days']}d): Avg {avg_px} -> Live {fmt_price(p['live_price'])} | "
+            f"Inv `${p.get('invested_usd', 0.0):,.2f}` ({tr_str}) -> Val `${p.get('unrealized_value_usd', 0.0):,.2f}` | "
+            f"FloatPnL `${fl_usd:+,.2f}` (`{fl_pct:+.2f}%`) | TotalPnL `${p.get('total_pnl_usd', 0.0):+,.2f}` (`{p.get('total_pnl_pct', 0.0):+.2f}%`) | "
+            f"SL {fmt_price(p['cut_loss'])} | TP1 {fmt_price(p['tp1'])} ({float(p.get('tp1_exit_pct', 50.0)):.0f}%) | TP2 {fmt_price(p['tp2'])}"
+        )
+
+    if discovery_status and discovery_status.get("triggered"):
+        print("\n## BOOTSTRAP MONTHLY DISCOVERY RADAR (AUTO-TRIGGERED)")
+        print(f"- **Alasan Trigger:** {discovery_status.get('reason')} | Status: `{discovery_status.get('status')}` | Evaluated: `{discovery_status.get('evaluated_count', 0)}`")
+        for idx_d, dc_item in enumerate(discovery_status.get("top_candidates") or [], start=1):
+            print(
+                f"  - Disc #{idx_d} `{dc_item.get('symbol')}` ({dc_item.get('name')}, #{dc_item.get('rank')}): "
+                f"Score {dc_item.get('score')}/100 | EV {dc_item.get('bt_expectancy_pct')}% ({dc_item.get('bt_signals')} sigs) | p={dc_item.get('bt_pvalue')}"
+            )
+
+    if decision_audit:
+        mg = decision_audit.get("macro_gate") or {}
+        sc_cnt = decision_audit.get("signal_counts") or {}
+        ef = decision_audit.get("eligibility_funnel") or {}
+        print("\n## DECISION PIPELINE AUDIT (ALL METHODS & GATES)")
+        print(
+            f"- **Stage 1 Makro & Turbulence:** `{mg.get('status')}` | Regime `{mg.get('regime')}` | "
+            f"Turb D²=`{mg.get('turbulence_index')}` (P`{mg.get('turbulence_percentile')}%`, Shock `{mg.get('turbulence_shock')}`) | "
+            f"Circuit Breaker `{mg.get('circuit_breaker_active')}` | Systemic R² `{mg.get('systemic_r2')}`"
+        )
+        print(
+            f"- **Stage 2-3 Signal Coverage ({decision_audit.get('analyzed_total')}/{decision_audit.get('universe_total')} assets):** "
+            f"SFP={sc_cnt.get('wyckoff_sfp', 0)} | TTM BullFire={sc_cnt.get('ttm_squeeze_fire', 0)} | "
+            f"BullDiv={sc_cnt.get('rsi_bull_div', 0)} | CVD Abs={sc_cnt.get('cvd_absorption', 0)} | "
+            f"POC+AVWAP={sc_cnt.get('poc_cap_reclaim', 0)} | FF3 Pure+={sc_cnt.get('ff3_pure_alpha', 0)} | "
+            f"StatSig={sc_cnt.get('bt_stat_significant', 0)} | DSR>=0.75={sc_cnt.get('dsr_ge_75', 0)} | "
+            f"OU Stationary={sc_cnt.get('coint_stationary', 0)} | Cons>=2/4={sc_cnt.get('consensus_ge_2', 0)} | PostWin>=55%={sc_cnt.get('posterior_ge_55', 0)}"
+        )
+        print(
+            f"- **Stage 4-5 Eligibility Funnel & Verdict:** Qualified `{ef.get('qualified_count', 0)}` / Non-Cooldown `{decision_audit.get('non_cooldown_count', 0)}` | "
+            f"Reject Breakdown `{ef.get('reject_reasons_breakdown', {})}` | Final Verdict: **`{decision_audit.get('verdict')}`** — {decision_audit.get('verdict_reason')}"
+        )
+
+    if stand_aside_info and stand_aside_info.get("active"):
+        print("\n## DAILY SIGNAL VERDICT: `NO_TRADE / STAY IN CASH (STAND ASIDE)`")
+        print(f"- **Alasan Utama:** {stand_aside_info.get('reason')}")
+        print(f"- **Qualified Candidates:** `0` dari `{stand_aside_info.get('non_cooldown_count', 0)}` kandidat non-cooldown")
+        for rc in stand_aside_info.get("rejected_preview") or []:
+            print(
+                f"  - Rejected `{rc['symbol']}` (Score {rc['score']}/100, PostWin {rc['posterior_win_prob_pct']}%): "
+                f"{'; '.join(rc['reasons'])}"
+            )
+
+    detail_items = top3
+    if top3:
+        print("\n## QUALIFIED QUANT SCIENCE FINALISTS (STAGE 1 FUNNEL)")
+    else:
+        print("\n## QUALIFIED QUANT SCIENCE FINALISTS (STAGE 1 FUNNEL)")
+        print("- Tidak ada kandidat yang lolos Trade Eligibility Gate hari ini (`NO_TRADE / HOLD 100% CASH`).")
+        detail_items = [
+            a
+            for a in ranked_pool
+            if not a.get("benchmark") and a.get("price") is not None and a["symbol"] not in cooldown_symbols
+        ][:3] or [a for a in ranked_pool if not a.get("benchmark") and a.get("price") is not None][:3]
+        if detail_items:
+            print("\n## TOP CANDIDATES FULL QUANT & STATISTICAL AUDIT (BLOCKED BY GATE)")
+
+    for idx, c in enumerate(detail_items, start=1):
+        sc = c["scores"]
+        div_tag = " | **[DIVERGENCE ALERT: Bullish 1D RSI Divergence]**" if c["bullish_divergence"] else ""
+        print(
+            f"### Finalist #{idx}: {c['name']} (`{c['symbol']}`) — Score {sc['total']}/100 | "
+            f"Posterior Win Prob: **`{c.get('posterior_win_prob_pct')}%`** (Prior {c.get('prior_win_prob_pct')}%) | "
+            f"Consensus: `{c['confidence_tier']}`{div_tag}"
+        )
+        dims = c.get("consensus_dims", {})
+        print(
+            f"- **Consensus ({c.get('consensus_count')}/4):** Valuation={dims.get('valuation')} | "
+            f"Orderflow={dims.get('orderflow')} | Alpha={dims.get('alpha')} | Empirical={dims.get('empirical')}"
+        )
+        print(
+            f"- **Breakdown:** Tech/Quant {sc['technical']}/35 | Tokenomics/Syariah {sc['tokenomics']}/25 | "
+            f"On-Chain/Fees {sc['onchain']}/25 | Liquidity {sc['liquidity']}/15"
+        )
+        print(
+            f"- **Market:** Live {fmt_price(c['price'])} (Closed 1D: {fmt_price(c['closed_1d_close'])}, Src: `{c['kline_source']}`) | "
+            f"MCap {fmt_usd(c['market_cap'])} (Rank #{c.get('market_cap_rank')}) | FDV {fmt_usd(c['fdv'])} | 24h Vol {fmt_usd(c['volume_24h'])}"
+        )
+        print(
+            f"- **Supply:** Circ {c.get('circulating_supply') or 0:,.0f} / Max {c.get('max_supply') or 'Uncapped'} "
+            f"(Circ Ratio: {c.get('circ_ratio_pct')}%)"
+        )
+        print(
+            f"- **Technicals (Confirmed 1D Close):** 1D RSI `{c['rsi_1d_closed']}` (Live: `{c['rsi_1d_live']}`) | "
+            f"1W RSI `{c['rsi_1w']}` | EMA50 `{fmt_price(c['ema50_1d'])}` | EMA200 `{fmt_price(c['ema200_1d'])}` | "
+            f"MACD Hist `{c['macd_hist']}` | Structure: `{c['structure']}`"
+        )
+        print(
+            f"- **Econometric Regime & Volatility:** Z-Score(50D) `{c.get('zscore_50d')}` | Hurst(100D) `{c.get('hurst_100d')}` (`{c.get('hurst_regime')}`) | "
+            f"ADX(14) `{c.get('adx_14')}` (+DI `{c.get('plus_di')}` / -DI `{c.get('minus_di')}`, Exhausting: `{c.get('bear_trend_exhausting')}`, "
+            f"FallingKnife: `{c.get('falling_knife_risk')}`) | BBW Squeeze: `{c.get('bbw_squeeze')}` | "
+            f"TTM Squeeze: `{c.get('ttm_squeeze_state')}` (Slope `{c.get('ttm_momentum_slope')}%`) | Kaufman ER(14): `{c.get('kaufman_er_14')}` | "
+            f"EWMA Vol Ratio `{c.get('vol_clustering_ratio')}` (DCA Spacing Mult: `{c.get('dca_spacing_multiplier')}x`) | "
+            f"VolCone 30D `{c.get('rv_30d_pct')}%` (14D 1Y `P{c.get('vol_14d_percentile')}%`, `{c.get('vol_cone_regime')}`)"
+        )
+        print(
+            f"- **Spot Orderflow, Wyckoff SFP & AVWAP:** 7D Taker Buy `{c.get('taker_buy_pct_7d')}%` | 7D Net CVD `{fmt_usd(c.get('cvd_net_7d_usd'))}` | "
+            f"CVD Absorption: `{c.get('cvd_absorption')}` | Wyckoff SFP: `{c.get('wyckoff_sfp_bullish')}` (Wick `{c.get('sfp_wick_ratio')}x`, Sweep `{fmt_price(c.get('sfp_sweep_level'))}`) | "
+            f"POC Mig: `{c.get('poc_migration_pct')}%` (Shift: `{c.get('poc_accumulation_shift')}`) | Cap AVWAP: `{fmt_price(c.get('avwap_capitulation'))}` (Reclaimed: `{c.get('avwap_cap_reclaimed')}`) | "
+            f"AVWAP(90D High) `{fmt_price(c.get('avwap_90d_high'))}` | AVWAP(52W Low) `{fmt_price(c.get('avwap_52w_low'))}`"
+        )
+        print(
+            f"- **Alpha, Crypto 3-Factor & Sector Cointegration:** Idio Alpha 30D `{c.get('idiosyncratic_alpha_30d_pct')}%` | "
+            f"FF3 Alpha `{c.get('ff3_alpha_annual_pct')}%/yr` (Resid Z `{c.get('ff3_resid_zscore')}`, R² `{c.get('ff3_r2')}`, Pure+ `{c.get('ff3_pure_alpha_positive')}`) | "
+            f"BTC R² `{c.get('btc_r2_30d')}` | Asym Beta `{c.get('asymmetric_beta_ratio')}` (Down `{c.get('downside_beta_60d')}` / Up `{c.get('upside_beta_60d')}`) | "
+            f"Sector `{c.get('sector_group')}` Spread Z: `{c.get('peer_spread_zscore')}` | OU HL: `{c.get('ou_half_life_days')}d` "
+            f"(ADF t: `{c.get('coint_tstat')}`, Stationary: `{c.get('coint_stationary')}`)"
+        )
+        print(
+            f"- **1500D Purged Backtest, DSR & FDR:** Signals `{c.get('bt_signals')}` | Win Rate `{c.get('bt_win_rate_pct')}%` | "
+            f"EV `{c.get('bt_expectancy_pct')}%` (95% CI: `[{c.get('bt_ci95_low_pct')}%, {c.get('bt_ci95_high_pct')}%]`) | "
+            f"Sharpe `{c.get('bt_trade_sharpe')}` | Sortino `{c.get('bt_trade_sortino')}` | DSR Prob `{c.get('bt_dsr_prob')}` | AvgHold `{c.get('bt_avg_hold_days')}d` | "
+            f"Bull `{c.get('bt_bull_signals')}`/`{c.get('bt_bull_ev_pct')}%` | Bear `{c.get('bt_bear_signals')}`/`{c.get('bt_bear_ev_pct')}%` | "
+            f"raw p `{c.get('bt_pvalue')}` | BH q `{c.get('bt_fdr_pvalue')}` | Epochs `{c.get('bt_epoch1_ev_pct')}%`/`{c.get('bt_epoch2_ev_pct')}%` "
+            f"(Stable: `{c.get('bt_regime_stable')}`, Stat-Sig: `{c.get('bt_stat_significant')}`)"
+        )
+        print(
+            f"- **Vol-Scaled Monte Carlo & Dynamic Kelly Sizing:** 20D VaR 95% `{c.get('mc_var_95_pct')}%` | CVaR 95% `{c.get('mc_cvar_95_pct')}%` "
+            f"(VolScale `{c.get('mc_vol_scale')}x`) | Payoff b `{c.get('kelly_payoff_b')}` | Quarter-Kelly `{c.get('kelly_quarter_pct')}%` | "
+            f"Max Corr `{c.get('max_corr_with_active')}` (Pen `{c.get('high_corr_penalty')}`) | Max Tail Corr `{c.get('max_tail_corr_with_active')}` (TailPen `{c.get('high_tail_corr_penalty')}`) | "
+            f"Turb Haircut `{c.get('turbulence_haircut_applied')}` | HMM Haircut `{c.get('hmm_stress_haircut_applied')}` | "
+            f"HRP Weight `{c.get('hrp_weight_pct')}%` | ATR `{fmt_price(c['atr_14'])}` (`{c['atr_pct']}%`) | ATR SL `{fmt_price(c['atr_macro_sl'])}` | "
+            f"Virtual Sim Alloc: **`{c['max_position_size_pct']}%`**"
+        )
+        print(
+            f"- **Algorithmic Execution Plan (Dynamic TP, Conformal & OU Hold):** Alloc `{c.get('max_position_size_pct')}%` | "
+            f"Max Hold `{c.get('alg_max_hold_days') or 25}d` | DCA1 `{c.get('alg_dca1')}` | DCA2 `{c.get('alg_dca2')}` | DCA3 `{c.get('alg_dca3')}` | "
+            f"Blended `{fmt_price(c.get('alg_blended_dca'))}` | SL `{fmt_price(c.get('alg_cut_loss'))}` | "
+            f"Conformal 1Y Bounds (n=`{c.get('conformal_samples')}`): TP1 `{fmt_price(c.get('conformal_tp1_price'))}` / SL `{fmt_price(c.get('conformal_sl_price'))}` | "
+            f"Alg TP1 `{fmt_price(c.get('alg_tp1_price'))}` (`+{c.get('alg_tp1_gain_pct')}%`, Exit **`{c.get('alg_tp1_exit_pct')}%`**) | "
+            f"Alg TP2 `{fmt_price(c.get('alg_tp2_price'))}` (`+{c.get('alg_tp2_gain_pct')}%`, Runner **`{c.get('alg_tp2_exit_pct')}%`**)"
+        )
+        print(
+            f"- **Key Levels & 90D Volume Profile:** S1 `{fmt_price(c['s1_support'])}` | S2 (52W Low) `{fmt_price(c['s2_macro_floor'])}` | "
+            f"R1 `{fmt_price(c['r1_resistance'])}` | R2 (90D High) `{fmt_price(c['r2_major_resistance'])}` | "
+            f"VAL/HVN/VAH `{fmt_price(c.get('val_price'))}` / `{fmt_price(c['hvn_price'])}` / `{fmt_price(c.get('vah_price'))}`"
+        )
+        ob = c.get("orderbook", {})
+        e4h = c.get("entry_4h", {})
+        vp = c.get("vpin") or {}
+        ce = c.get("cross_exchange") or {}
+        print(
+            f"- **Orderbook, VPIN, Cross-Exchange & 4H Confirmation:** Spread `{ob.get('spread_bps')} bps` | "
+            f"Bid Depth ±2%: `{fmt_usd(ob.get('bid_depth_2pct_usd'))}` | Ask Depth ±2%: `{fmt_usd(ob.get('ask_depth_2pct_usd'))}` | Ratio: `{ob.get('ob_imbalance_ratio')}` | "
+            f"VPIN `{vp.get('vpin_score')}` (SellTox `{vp.get('vpin_sell_toxicity')}`, `{vp.get('vpin_status')}`) | "
+            f"Dispersion `{ce.get('dispersion_bps')} bps` (`{ce.get('dispersion_status')}`) | "
+            f"4H Entry: `{e4h.get('entry_4h_status')}` (4H RSI `{e4h.get('rsi_4h')}`, 12h `{e4h.get('ret_12h_pct')}%`)"
+        )
+        gh = c.get("github", {})
+        print(
+            f"- **GitHub Dev Velocity (`{c.get('github_repo')}`):** Status `{gh.get('dev_status')}` | "
+            f"Latest Commit `{gh.get('latest_commit_date')}` | Commits (14d): `{gh.get('commits_14d_sampled')}` | Authors: `{gh.get('unique_authors_sampled')}`"
+        )
+        tvl_t = c.get("tvl_trend", {})
+        print(
+            f"- **DeFiLlama TVL & Organic Flow:** Chain TVL `{fmt_usd(c['defillama_tvl'])}` | "
+            f"30D TVL `{tvl_t.get('tvl_change_30d_pct')}%` | Organic Delta: `{tvl_t.get('organic_tvl_delta_30d_pct')}%` (`{tvl_t.get('tvl_flow_verdict')}`) | "
+            f"Fees 30d `{fmt_usd(c['fees_30d'])}`"
+        )
+        print(f"- **Shariah Pre-Screen:** `{c['shariah_tier']}` — {c['shariah_note']}")
+
+    print("\n## FULL SCREENER LEADERBOARD (ALL CANDIDATES)")
+    for idx, c in enumerate(ranked_pool, start=1):
+        cd_mark = " *(COOLDOWN)*" if c["symbol"] in cooldown_symbols else ""
+        t_tag = "T1" if c["shariah_tier"] == "TIER_1_PURE_HALAL_UTILITY" else "T2"
+        if eligible_note := ("PASS" if c.get("trade_eligible") else "REJECT"):
+            print(
+                f"{idx}. **{c['symbol']}** [{t_tag}]{cd_mark}: Score {c['scores']['total']}/100 | "
+                f"PostWin {c.get('posterior_win_prob_pct')}% | p={c.get('bt_pvalue')} q={c.get('bt_fdr_pvalue')} | CVaR95 {c.get('mc_cvar_95_pct')}% | `{c['confidence_tier']}` | Gate:{eligible_note}"
+            )
+
+
+def parse_range(spec: str) -> list[float]:
+    """Parse 'low-high' numeric range argument."""
+    parts = [p.strip() for p in spec.replace(",", "").split("-") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"Range must be formatted as 'low-high', got: {spec}")
+    return [float(parts[0]), float(parts[1])]
+
+
+def register_pick(args: argparse.Namespace) -> None:
+    """Append or update a spot pick in watchlist_state.json, initialize virtual simulation, and refresh DASHBOARD.md."""
+    watchlist = load_json(WATCHLIST_PATH, {"cooldown_days": 14, "paper_cooldown_days": 5, "positions": []})
+    paper_wallet = load_json(PAPER_WALLET_PATH, default_paper_wallet())
+    today_dt = datetime.now(timezone.utc).astimezone().date()
+    today_str = today_dt.isoformat()
+    sym = args.symbol.upper()
+    meta = next((u for u in UNIVERSE if u["symbol"] == sym), None)
+
+    latest = load_json(LATEST_SCAN_PATH, {})
+    assets_by_sym = {a["symbol"]: a for a in latest.get("assets", [])} if latest else {}
+    alg_asset = assets_by_sym.get(sym, {})
+
+    ref_price = args.price if args.price is not None else alg_asset.get("price")
+    blended_dca = args.blended_dca if args.blended_dca is not None else alg_asset.get("alg_blended_dca")
+    dca1 = parse_range(args.dca1) if args.dca1 else alg_asset.get("alg_dca1")
+    dca2 = parse_range(args.dca2) if args.dca2 else alg_asset.get("alg_dca2")
+    dca3 = parse_range(args.dca3) if args.dca3 else alg_asset.get("alg_dca3")
+    cut_loss = args.cut_loss if args.cut_loss is not None else alg_asset.get("alg_cut_loss")
+    tp1 = args.tp1 if args.tp1 is not None else alg_asset.get("alg_tp1_price")
+    tp2 = args.tp2 if args.tp2 is not None else alg_asset.get("alg_tp2_price")
+    tp1_exit_pct = args.tp1_exit_pct if args.tp1_exit_pct is not None else (alg_asset.get("alg_tp1_exit_pct") or 50.0)
+    alloc_pct = args.alloc_pct if args.alloc_pct is not None else (alg_asset.get("max_position_size_pct") or 5.0)
+    pred_prob = (
+        args.pred_prob
+        if args.pred_prob is not None
+        else ((float(alg_asset["posterior_win_prob_pct"]) / 100.0) if alg_asset.get("posterior_win_prob_pct") is not None else 0.60)
+    )
+
+    missing_fields = [
+        name
+        for name, val in (
+            ("price", ref_price),
+            ("blended_dca", blended_dca),
+            ("dca1", dca1),
+            ("dca2", dca2),
+            ("dca3", dca3),
+            ("cut_loss", cut_loss),
+            ("tp1", tp1),
+            ("tp2", tp2),
+        )
+        if val is None
+    ]
+    if missing_fields:
+        raise ValueError(
+            f"--register-pick missing fields not found in CLI args or latest_scan.json: {', '.join(missing_fields)}"
+        )
+
+    pos_id = f"{today_str}-{sym}"
+    new_pos = {
+        "id": pos_id,
+        "date_added": today_str,
+        "coingecko_id": meta["coingecko_id"] if meta else sym.lower(),
+        "symbol": sym,
+        "binance_symbol": meta["binance_symbol"] if meta else f"{sym}USDT",
+        "name": meta["name"] if meta else sym,
+        "status": args.status,
+        "reference_spot_price": float(ref_price),
+        "blended_dca_target": float(blended_dca),
+        "dca_tranche_1": dca1,
+        "dca_tranche_2": dca2,
+        "dca_tranche_3": dca3,
+        "cut_loss": float(cut_loss),
+        "tp1": float(tp1),
+        "tp2": float(tp2),
+        "tp1_exit_pct": float(tp1_exit_pct),
+        "sim_alloc_pct": float(alloc_pct),
+        "predicted_win_prob": float(pred_prob),
+        "max_hold_days": int(args.max_hold_days if args.max_hold_days is not None else (alg_asset.get("alg_max_hold_days") or 25)),
+        "next_unlock_date": args.unlock_date,
+        "next_unlock_note": args.unlock_note,
+        "thesis_summary": args.thesis,
+        "report_path": args.report,
+    }
+
+    positions = [p for p in watchlist.get("positions", []) if p.get("id") != pos_id]
+    positions.insert(0, new_pos)
+    watchlist["positions"] = positions
+    watchlist["last_updated"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+    audited, radar_alerts, _, _ = evaluate_portfolio(
+        today_dt, watchlist, assets_by_sym, paper_wallet=paper_wallet
+    )
+    paper_summary = summarize_paper_wallet(today_dt, paper_wallet, audited)
+    save_json(WATCHLIST_PATH, watchlist)
+    save_json(PAPER_WALLET_PATH, paper_wallet)
+    print(f"Registered position {pos_id} in {WATCHLIST_PATH} & updated {PAPER_WALLET_PATH}")
+
+    if latest:
+        telemetry = compute_portfolio_telemetry(audited)
+        heat = latest.get("portfolio_heat", {"current_heat_pct": 0.0, "max_heat_pct": 6.0, "remaining_heat_pct": 6.0})
+        write_dashboard(
+            watchlist["last_updated"],
+            latest.get("fng", {}),
+            latest.get("macro_status", {"regime": "UNKNOWN", "verdict_rule": "", "upcoming_events": []}),
+            assets_by_sym.get("BTC"),
+            assets_by_sym.get("ETH"),
+            audited,
+            telemetry,
+            heat,
+            radar_alerts,
+            latest.get("top3", []),
+            latest.get("warnings", []),
+            paper_summary=paper_summary,
+            stand_aside_info=latest.get("stand_aside"),
+            calibration_info=latest.get("calibration_info"),
+            ic_audit=latest.get("ic_audit"),
+            decision_audit=latest.get("decision_audit"),
+            ranked_pool=latest.get("assets"),
+            discovery_status=latest.get("discovery_status"),
+        )
+        print(f"Updated {DASHBOARD_PATH}")
+
+
+def auto_populate_unlock_metadata(asset: dict[str, Any], today: date) -> tuple[str, str]:
+    """Generate deterministic unlock-monitoring metadata from circulating supply ratio."""
+    circ = asset.get("circ_ratio_pct")
+    if circ is not None and float(circ) < 85.0:
+        next_month = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+        return (
+            next_month.isoformat(),
+            f"Supply beredar {float(circ):.1f}% (<85%) — pantau jadwal emisi/vesting bulanan",
+        )
+    if circ is not None:
+        return ("", f"Circulating supply {float(circ):.1f}% (>=85%, risiko dilusi unlock rendah)")
+    return ("", "Supply beredar tidak terbatas/belum terukur — pantau rilis token berkala")
+
+
+def auto_register_daily_paper_picks(
+    today: date,
+    top3: list[dict[str, Any]],
+    watchlist: dict[str, Any],
+    paper_wallet: dict[str, Any],
+    assets_by_sym: dict[str, dict[str, Any]],
+    config: dict[str, Any],
+    radar_alerts: list[str],
+    cooldown_symbols: set[str] | None = None,
+) -> int:
+    """Automatically register top-N qualified finalists into Virtual $10,000 Simulation respecting slot/sector caps."""
+    if not top3 or not config.get("auto_paper_enabled", True):
+        return 0
+
+    top_n = max(1, int(config.get("auto_paper_top_n", 1)))
+    max_active_pos = max(1, int(config.get("max_active_paper_positions", 5)))
+    max_per_sec = max(1, int(config.get("max_positions_per_sector", config.get("max_paper_per_sector", 2))))
+    cooldown_set = {s.upper() for s in (cooldown_symbols or set())}
+
+    open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    positions = watchlist.get("positions", [])
+    open_positions = [
+        p
+        for p in positions
+        if p.get("status") in open_statuses and not p.get("closed_at")
+    ]
+    open_syms = {
+        (p.get("symbol") or "").upper()
+        for p in open_positions
+    }
+    sec_counts: dict[str, int] = {}
+    for p in open_positions:
+        sec = _sector_for_symbol(p.get("symbol") or "")
+        sec_counts[sec] = sec_counts.get(sec, 0) + 1
+
+    active_count = len(open_positions)
+    added_count = 0
+    today_str = today.isoformat()
+
+    for cand in top3:
+        if added_count >= top_n or active_count >= max_active_pos:
+            break
+        sym = (cand.get("symbol") or "").upper()
+        if not sym or sym in open_syms or sym in cooldown_set:
+            continue
+        sec = cand.get("sector_group") or _sector_for_symbol(sym)
+        if sec != "UNCLASSIFIED" and sec_counts.get(sec, 0) >= max_per_sec:
+            continue
+        price = cand.get("price")
+        if not price or float(price) <= 0.0:
+            continue
+        if not cand.get("alg_tp1_price") or not cand.get("alg_cut_loss"):
+            continue
+
+        pos_id = f"{today_str}-{sym}"
+        unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
+        rel_report = f"reports/{today_str}_{sym}_AUTO.md"
+        thesis = (
+            f"Auto-Sim Quant Science v8.0 pick: {cand.get('confidence_tier')} | "
+            f"Score {cand.get('scores', {}).get('total')}/100 | PostWin {cand.get('posterior_win_prob_pct')}% | "
+            f"FF3 {cand.get('ff3_alpha_annual_pct')}% | DSR {cand.get('bt_dsr_prob')} | "
+            f"{cand.get('shariah_tier')}"
+        )
+        alg_hold = int(cand.get("alg_max_hold_days") or 25)
+        new_pos: dict[str, Any] = {
+            "id": pos_id,
+            "date_added": today_str,
+            "coingecko_id": cand.get("coingecko_id", sym.lower()),
+            "symbol": sym,
+            "binance_symbol": cand.get("binance_symbol", f"{sym}USDT"),
+            "name": cand.get("name", sym),
+            "status": "PAPER_TRACKED",
+            "auto_registered": True,
+            "reference_spot_price": round(float(price), 4),
+            "blended_dca_target": cand.get("alg_blended_dca"),
+            "dca_tranche_1": cand.get("alg_dca1"),
+            "dca_tranche_2": cand.get("alg_dca2"),
+            "dca_tranche_3": cand.get("alg_dca3"),
+            "cut_loss": float(cand["alg_cut_loss"]),
+            "tp1": float(cand["alg_tp1_price"]),
+            "tp2": float(cand["alg_tp2_price"]),
+            "tp1_exit_pct": float(cand.get("alg_tp1_exit_pct") or 50.0),
+            "sim_alloc_pct": float(cand.get("max_position_size_pct") or 5.0),
+            "predicted_win_prob": round(float(cand.get("posterior_win_prob_pct") or 60.0) / 100.0, 4),
+            "max_hold_days": alg_hold,
+            "next_unlock_date": unlock_date,
+            "next_unlock_note": unlock_note,
+            "thesis_summary": thesis,
+            "report_path": rel_report,
+        }
+
+        report_md = "\n".join([
+            f"# Auto-Paper Spot Note — {cand.get('name', sym)} ({sym})",
+            "",
+            f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v8.0)",
+            f"- **Skor & Consensus:** `{cand.get('scores', {}).get('total')}/100` | `{cand.get('confidence_tier')}` | PostWin `{cand.get('posterior_win_prob_pct')}%` | DSR `{cand.get('bt_dsr_prob')}` | FF3 `{cand.get('ff3_alpha_annual_pct')}%/yr`",
+            f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
+            f"- **Execution Plan:** Entry `{fmt_price(price)}` | DCA1 `{cand.get('alg_dca1')}` | DCA2 `{cand.get('alg_dca2')}` | DCA3 `{cand.get('alg_dca3')}` | SL `{fmt_price(cand.get('alg_cut_loss'))}` | Hold Max `{alg_hold}d` | TP1 `{fmt_price(cand.get('alg_tp1_price'))}` ({new_pos['tp1_exit_pct']:.0f}%) | TP2 `{fmt_price(cand.get('alg_tp2_price'))}`",
+            f"- **4H & Microstructure:** 4H `{cand.get('entry_4h', {}).get('entry_4h_status')}` | Spread `{cand.get('orderbook', {}).get('spread_bps')} bps` | Bid Depth `{fmt_usd(cand.get('orderbook', {}).get('bid_depth_2pct_usd'))}`",
+            f"- **Unlock Watch:** `{unlock_date or 'Low Dilution Risk'}` — {unlock_note}",
+        ]) + "\n"
+        atomic_write_text(BASE_DIR / rel_report, report_md)
+
+        positions = [p for p in positions if p.get("id") != pos_id]
+        positions.insert(0, new_pos)
+        watchlist["positions"] = positions
+        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        radar_alerts.append(
+            f"[AUTO-PAPER REGISTER - {sym}] Finalis lolos Gate otomatis dicatat ke Virtual $10,000 Paper Wallet ({new_pos['sim_alloc_pct']:.1f}% budget)."
+        )
+
+        open_syms.add(sym)
+        if sec != "UNCLASSIFIED":
+            sec_counts[sec] = sec_counts.get(sec, 0) + 1
+        active_count += 1
+        added_count += 1
+
+    return added_count
+
+
+def _format_telegram_html(
+    now_str: str,
+    macro_status: dict[str, Any],
+    stand_aside_info: dict[str, Any],
+    top3: list[dict[str, Any]],
+    radar_alerts: list[str],
+    paper_summary: dict[str, Any],
+    audited_positions: list[dict[str, Any]] | None = None,
+    portfolio_heat: dict[str, Any] | None = None,
+    fng: dict[str, Any] | None = None,
+    btc: dict[str, Any] | None = None,
+    ic_audit: dict[str, Any] | None = None,
+    ranked_pool: list[dict[str, Any]] | None = None,
+    discovery_status: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Build cleanly formatted HTML Telegram report and plain-text fallback / Discord message."""
+    e = html.escape
+    regime = str(macro_status.get("regime", "UNKNOWN"))
+    is_stand_aside = bool(stand_aside_info and stand_aside_info.get("active")) or not top3
+    short_ts = now_str[:16].replace("T", " ")
+
+    def _s_usd(val: float) -> str:
+        return f"+${val:,.2f}" if val >= 0.0 else f"-${abs(val):,.2f}"
+
+    fng_val = (fng or {}).get("value", "N/A")
+    fng_cls = str((fng or {}).get("classification") or "")
+    fng_cls_txt = f" ({e(fng_cls)})" if fng_cls else ""
+    btc_px = fmt_price(btc.get("price")) if btc else "N/A"
+    btc_rsi = btc.get("rsi_1d_closed") if btc else "N/A"
+    btc_z = btc.get("zscore_50d") if btc else "N/A"
+
+    ph = portfolio_heat or {}
+    turb_idx = ph.get("turbulence_index")
+    turb_pct = ph.get("turbulence_percentile")
+    turb_shock = bool(ph.get("turbulence_shock"))
+    turb_txt = f"D²={turb_idx} (P{turb_pct}%{' 🚨SHOCK' if turb_shock else ''})" if turb_idx is not None else "Standby"
+    hmm_r = macro_status.get("hmm_regime") or ph.get("hmm_regime") or {}
+    hmm_p = hmm_r.get("hmm_stress_prob_pct")
+    hmm_st = hmm_r.get("hmm_regime_label", "N/A")
+    hmm_txt = f"{hmm_st} ({hmm_p}%)" if hmm_p is not None else "Standby"
+    ic_eval = (ic_audit or {}).get("snapshots_evaluated", 0)
+    ic_req = (ic_audit or {}).get("min_required_snapshots", 10)
+
+    init_bal = float(paper_summary.get("initial_balance_usd", 10000.0))
+    cash_bal = float(paper_summary.get("cash_balance_usd", init_bal))
+    cash_pct = (cash_bal / init_bal * 100.0) if init_bal > 0 else 100.0
+    cost_basis = float(paper_summary.get("invested_cost_basis_usd", 0.0))
+    alloc_pct = (cost_basis / init_bal * 100.0) if init_bal > 0 else 0.0
+    unr_val = float(paper_summary.get("unrealized_value_usd", 0.0))
+    unr_pnl = float(paper_summary.get("unrealized_pnl_usd", 0.0))
+    float_pct_tot = (unr_pnl / cost_basis * 100.0) if cost_basis > 0 else 0.0
+    float_icon = "🟢" if unr_pnl >= 0.0 else "🔴"
+    eq_gross = float(paper_summary.get("total_equity_usd", init_bal))
+    roi_gross = float(paper_summary.get("total_roi_pct", 0.0))
+    eq_net = float(paper_summary.get("net_after_fees_equity_usd", eq_gross))
+    roi_net = float(paper_summary.get("net_after_fees_roi_pct", roi_gross))
+    fees_paid = float(paper_summary.get("total_fees_paid_usd", 0.0))
+    realized_net = float(paper_summary.get("net_realized_pnl_usd", 0.0))
+
+    verdict_badge = "⛔ STAND ASIDE (100% KAS)" if is_stand_aside else f"✅ BELI / PANTAU TOP-{len(top3)}"
+    reason_short = str(stand_aside_info.get("reason") or "")[:220]
+
+    tg_lines: list[str] = [
+        f"📊 <b>QUANT SCIENCE v8.0 — LAPORAN HARIAN</b>",
+        f"🕒 <code>{e(short_ts)}</code>",
+        "━━━━━━━━━━━━━━━",
+        f"🧭 <b>KONDISI PASAR &amp; KEPUTUSAN</b>",
+        f"• Regime: <code>{e(regime)}</code> | HMM: <code>{e(hmm_txt)}</code> | F&amp;G: <b>{e(str(fng_val))}</b>{fng_cls_txt}",
+        f"• BTC: <b>{e(btc_px)}</b> (RSI 1D: <code>{e(str(btc_rsi))}</code> | Z50: <code>{e(str(btc_z))}</code>)",
+        f"• Turb: <code>{e(turb_txt)}</code> | Rank IC: <code>{ic_eval}/{ic_req} snap</code>",
+        f"• Keputusan: <b>{e(verdict_badge)}</b>",
+    ]
+    if reason_short:
+        tg_lines.append(f"• Alasan: <i>{e(reason_short)}</i>")
+
+    tg_lines.extend([
+        "",
+        "💰 <b>DOMPET VIRTUAL ($10,000) &amp; ALOKASI</b>",
+        f"• Ekuitas Gross: <b>${eq_gross:,.2f}</b> (<code>{roi_gross:+.2f}%</code>)",
+        f"• Ekuitas Net-Fee: <b>${eq_net:,.2f}</b> (<code>{roi_net:+.2f}%</code> | Fee: <code>${fees_paid:,.2f}</code>)",
+        f"• Kas Bebas: <b>${cash_bal:,.2f}</b> (<code>{cash_pct:.1f}%</code>) | Di Koin: <b>${cost_basis:,.2f}</b> (<code>{alloc_pct:.1f}%</code>)",
+        f"• Floating P/L Aktif: {float_icon} <b>{_s_usd(unr_pnl)}</b> (<code>{float_pct_tot:+.2f}%</code> thd modal aktif)",
+        f"• Nilai Aset Saat Ini: <b>${unr_val:,.2f}</b> | Realized P/L: <code>{_s_usd(realized_net)}</code>",
+    ])
+
+    open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    active_pos = [
+        p
+        for p in (audited_positions or [])
+        if p.get("status") in open_statuses and not p.get("closed_at")
+    ]
+    tg_lines.extend(["", f"📦 <b>RINCIAN POSISI VIRTUAL AKTIF ({len(active_pos)} Aset)</b>"])
+    if not active_pos:
+        tg_lines.append("• Belum ada aset terbuka — 100% modal masih di kas virtual.")
+    else:
+        for idx_p, pos in enumerate(active_pos[:6], start=1):
+            sym = str(pos.get("symbol", "?"))
+            name = str(pos.get("name", sym))
+            st_lbl = str(pos.get("status", "PAPER_TRACKED"))
+            tr_list = pos.get("tranches_filled") or []
+            tr_tag = "+".join(f"T{t}" for t in tr_list) if tr_list else "Pending"
+            pos_cost = float(pos.get("cost_basis_remaining_usd") or pos.get("invested_usd") or 0.0)
+            pos_val = float(pos.get("unrealized_value_usd") or 0.0)
+            pos_alloc_of_wallet = (pos_cost / init_bal * 100.0) if init_bal > 0 else 0.0
+            pos_budget_pct = float(pos.get("sim_alloc_pct") or 0.0)
+            fl_usd = float(pos.get("unrealized_pnl_usd") or 0.0)
+            fl_pct = float(pos.get("floating_pnl_pct") or 0.0)
+            fl_ico = "🟢" if fl_usd >= 0.0 else "🔴"
+            avg_px = fmt_price(pos.get("avg_entry_price") or pos.get("reference_spot_price"))
+            live_px = fmt_price(pos.get("live_price"))
+            tg_lines.extend([
+                f"{idx_p}. <b>{e(sym)}</b> ({e(name)}) | <code>{e(st_lbl)}</code> [{e(tr_tag)}] H+{pos.get('days_since_added', 0)}/{pos.get('max_hold_days', 25)}d",
+                f"   • Alokasi: <b>${pos_cost:,.2f}</b> (<code>{pos_alloc_of_wallet:.1f}%</code> portofolio | target <code>{pos_budget_pct:.1f}%</code>) → Nilai <b>${pos_val:,.2f}</b>",
+                f"   • Harga: Avg <code>{e(avg_px)}</code> → Live <code>{e(live_px)}</code>",
+                f"   • Floating P/L: {fl_ico} <b>{_s_usd(fl_usd)}</b> (<code>{fl_pct:+.2f}%</code>)",
+                f"   • Plan: SL <code>{e(fmt_price(pos.get('cut_loss')))}</code> | TP1 <code>{e(fmt_price(pos.get('tp1')))}</code> | TP2 <code>{e(fmt_price(pos.get('tp2')))}</code>",
+            ])
+
+    tg_lines.extend(["", "🎯 <b>KANDIDAT &amp; SINYAL KUANTITATIF</b>"])
+    if top3:
+        for idx_c, c in enumerate(top3[:3], start=1):
+            dca1 = c.get("alg_dca1") or []
+            dca_txt = f"{dca1[0]}–{dca1[1]}" if len(dca1) == 2 else "-"
+            sfp_t = "SFP✅" if c.get("wyckoff_sfp_bullish") else "SFP-"
+            vp_st = (c.get("vpin") or {}).get("vpin_status", "N/A")
+            hrp_v = c.get("hrp_weight_pct")
+            hrp_tg = f" | HRP <code>{hrp_v}%</code>" if hrp_v is not None else ""
+            tg_lines.append(
+                f"{idx_c}. <b>{e(c['symbol'])}</b> Skor <b>{c['scores']['total']}/100</b> | Win <code>{c.get('posterior_win_prob_pct')}%</code> | DSR <code>{c.get('bt_dsr_prob')}</code> | {e(sfp_t)}\n"
+                f"   • Alloc Virtual <code>{c.get('max_position_size_pct')}%</code>{hrp_tg} | VPIN <code>{e(str(vp_st))}</code> | DCA1 <code>{e(dca_txt)}</code> | SL <code>{e(fmt_price(c.get('alg_cut_loss')))}</code> | TP1 <code>{e(fmt_price(c.get('alg_tp1_price')))}</code> | Hold ≤ <code>{c.get('alg_max_hold_days') or 25}d</code>"
+            )
+    else:
+        cd_syms = {str(p.get("symbol") or "").upper() for p in (audited_positions or []) if p.get("cooldown_active")}
+        preview = [
+            a
+            for a in (ranked_pool or [])
+            if not a.get("benchmark") and a.get("price") is not None and str(a.get("symbol") or "").upper() not in cd_syms
+        ][:3] or [a for a in (ranked_pool or []) if not a.get("benchmark") and a.get("price") is not None][:3]
+        if preview:
+            for idx_r, c in enumerate(preview, start=1):
+                rejs = "; ".join(c.get("eligibility_reject_reasons") or ["Gate Stand-Aside"])[:90]
+                tg_lines.append(
+                    f"{idx_r}. <b>{e(c['symbol'])}</b> Skor <code>{c['scores']['total']}/100</code> | Win <code>{c.get('posterior_win_prob_pct')}%</code> | FF3 <code>{c.get('ff3_alpha_annual_pct')}%</code> | <i>Ditolak: {e(rejs)}</i>"
+                )
+        else:
+            tg_lines.append("• Belum ada kandidat di UNIVERSE (menunggu screening CoinGecko Top-100).")
+
+    if discovery_status and discovery_status.get("triggered"):
+        top_disc = ", ".join(str(x.get("symbol")) for x in (discovery_status.get("top_candidates") or [])[:5])
+        tg_lines.extend([
+            "",
+            f"🔍 <b>DISCOVERY BULANAN OTOMATIS AKTIF:</b> {e(str(discovery_status.get('reason')))} | Top: <code>{e(top_disc or 'N/A')}</code>",
+        ])
+
+    key_alerts = [
+        al
+        for al in radar_alerts
+        if any(
+            t in al
+            for t in (
+                "[STATE TRANSITION",
+                "[TRAILING STOP LOCK",
+                "[AUTO-PAPER REGISTER",
+                "[TURBULENCE SHOCK",
+                "[HMM STRESS REGIME",
+                "[SFP SPRING ALERT",
+                "[BOOTSTRAP DISCOVERY",
+                "[UNIVERSE KOSONG",
+                "[CIRCUIT BREAKER",
+                "[MACRO RECOVERY SIGNAL",
+                "[UNIVERSE DRIFT AUDIT",
+            )
+        )
+    ]
+    if key_alerts:
+        tg_lines.extend(["", "🔔 <b>ALERT PENTING</b>"])
+        for al in key_alerts[:8]:
+            tg_lines.append(f"• {e(al[:200])}")
+
+    tg_html = "\n".join(tg_lines)
+
+    top_str = ", ".join(f"{c['symbol']} ({c['scores']['total']})" for c in top3) if top3 else "STAND ASIDE (Cash 100%)"
+    plain_lines = [
+        f"Quant Science v8.0 Daily Scan ({now_str})",
+        f"Regime: {regime} | Top3: {top_str}",
+        f"Paper Equity: ${eq_gross:,.2f} ({roi_gross:+.2f}% gross / {roi_net:+.2f}% net) | Cash: ${cash_bal:,.2f} ({cash_pct:.1f}%) | Allocated: ${cost_basis:,.2f} ({alloc_pct:.1f}%)",
+        f"Floating P/L: {_s_usd(unr_pnl)} ({float_pct_tot:+.2f}%)",
+    ]
+    for pos in active_pos[:4]:
+        plain_lines.append(
+            f"- {pos.get('symbol')}: ${float(pos.get('cost_basis_remaining_usd') or 0.0):,.2f} -> ${float(pos.get('unrealized_value_usd') or 0.0):,.2f} ({float(pos.get('floating_pnl_pct') or 0.0):+.2f}%)"
+        )
+    for al in key_alerts[:5]:
+        plain_lines.append(f"- {al}")
+    plain_text = "\n".join(plain_lines)
+    return tg_html, plain_text
+
+
+def _split_telegram_chunks(text: str, max_len: int = 3800) -> list[str]:
+    """Split long Telegram HTML/plain messages cleanly along newline boundaries with Part labels."""
+    if not text or len(text) <= max_len:
+        return [text] if text else []
+
+    body_budget = max(400, max_len - 40)
+    raw_chunks: list[str] = []
+    cur_lines: list[str] = []
+    cur_len = 0
+
+    for line in text.split("\n"):
+        if len(line) > body_budget:
+            if cur_lines:
+                raw_chunks.append("\n".join(cur_lines))
+                cur_lines = []
+                cur_len = 0
+            words = line.split(" ")
+            part = ""
+            for w in words:
+                sep = " " if part else ""
+                if len(part) + len(sep) + len(w) <= body_budget:
+                    part += sep + w
+                else:
+                    if part:
+                        raw_chunks.append(part)
+                    if len(w) > body_budget:
+                        for idx_c in range(0, len(w), body_budget):
+                            raw_chunks.append(w[idx_c : idx_c + body_budget])
+                        part = ""
+                    else:
+                        part = w
+            if part:
+                cur_lines = [part]
+                cur_len = len(part)
+            continue
+
+        add_len = len(line) + (1 if cur_lines else 0)
+        if cur_len + add_len <= body_budget:
+            cur_lines.append(line)
+            cur_len += add_len
+        else:
+            if cur_lines:
+                raw_chunks.append("\n".join(cur_lines))
+            cur_lines = [line]
+            cur_len = len(line)
+
+    if cur_lines:
+        raw_chunks.append("\n".join(cur_lines))
+
+    total = len(raw_chunks)
+    if total <= 1:
+        return raw_chunks
+    return [f"<b>[Part {idx}/{total}]</b>\n{chunk}" for idx, chunk in enumerate(raw_chunks, start=1)]
+
+
+def dispatch_notifications(
+    config: dict[str, Any],
+    now_str: str,
+    macro_status: dict[str, Any],
+    stand_aside_info: dict[str, Any],
+    top3: list[dict[str, Any]],
+    radar_alerts: list[str],
+    paper_summary: dict[str, Any],
+    warnings: list[str],
+    audited_positions: list[dict[str, Any]] | None = None,
+    portfolio_heat: dict[str, Any] | None = None,
+    fng: dict[str, Any] | None = None,
+    btc: dict[str, Any] | None = None,
+    ic_audit: dict[str, Any] | None = None,
+    ranked_pool: list[dict[str, Any]] | None = None,
+    discovery_status: dict[str, Any] | None = None,
+) -> None:
+    """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
+    notif = config.get("notifications") or {}
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN") or notif.get("telegram_bot_token") or ""
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID") or notif.get("telegram_chat_id") or ""
+    dc_url = os.environ.get("DISCORD_WEBHOOK_URL") or notif.get("discord_webhook_url") or ""
+    enabled = bool(notif.get("enabled") or (tg_token and tg_chat) or dc_url)
+    if not enabled or not ((tg_token and tg_chat) or dc_url):
+        return
+
+    transitions = [
+        a
+        for a in radar_alerts
+        if "[STATE TRANSITION" in a
+        or "[TRAILING STOP LOCK" in a
+        or "[AUTO-PAPER REGISTER" in a
+        or "[TURBULENCE SHOCK" in a
+        or "[BOOTSTRAP DISCOVERY" in a
+        or "[MACRO RECOVERY SIGNAL" in a
+        or "[UNIVERSE DRIFT AUDIT" in a
+    ]
+    if notif.get("notify_on_state_transition_only") and not transitions:
+        return
+
+    tg_html, plain_text = _format_telegram_html(
+        now_str,
+        macro_status,
+        stand_aside_info,
+        top3,
+        radar_alerts,
+        paper_summary,
+        audited_positions=audited_positions,
+        portfolio_heat=portfolio_heat,
+        fng=fng,
+        btc=btc,
+        ic_audit=ic_audit,
+        ranked_pool=ranked_pool,
+        discovery_status=discovery_status,
+    )
+
+    if tg_token and tg_chat:
+        html_chunks = _split_telegram_chunks(tg_html, max_len=3800)
+        try:
+            for chunk in html_chunks:
+                payload = json.dumps(
+                    {
+                        "chat_id": tg_chat,
+                        "text": chunk,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    }
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                    data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=8):
+                    pass
+        except Exception as exc:
+            try:
+                for pchunk in _split_telegram_chunks(plain_text, max_len=3800):
+                    clean_p = pchunk.replace("<b>", "").replace("</b>", "")
+                    fallback_payload = json.dumps({"chat_id": tg_chat, "text": clean_p}).encode("utf-8")
+                    req_fb = urllib.request.Request(
+                        f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                        data=fallback_payload,
+                        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_fb, timeout=8):
+                        pass
+            except Exception:
+                warnings.append(f"[WEBHOOK WARNING] Gagal kirim notifikasi Telegram: {exc}")
+
+    if dc_url:
+        try:
+            payload = json.dumps({"content": plain_text[:1900]}).encode("utf-8")
+            req = urllib.request.Request(
+                dc_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8):
+                pass
+        except Exception as exc:
+            warnings.append(f"[WEBHOOK WARNING] Gagal kirim notifikasi Discord: {exc}")
+
+
+def run_scan(
+    dry_run: bool = False,
+    auto_paper_override: bool | None = None,
+    trigger_discovery: bool = False,
+    auto_discovery_override: bool | None = None,
+) -> None:
+    """Execute Quant Science v7.0 scan, auto-bootstrap discovery, calibration, guards, auto-paper logging, and archiver."""
+    if not dry_run:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).astimezone()
+    today = now.date()
+
+    config = load_scanner_config()
+    watchlist = load_json(WATCHLIST_PATH, {"cooldown_days": 14, "paper_cooldown_days": 5, "positions": []})
+    paper_wallet = load_json(PAPER_WALLET_PATH, default_paper_wallet())
+    paper_wallet["paper_fee_bps"] = float(config.get("paper_fee_bps", 12.5))
+    paper_wallet["deduct_fees_from_cash"] = bool(config.get("deduct_fees_from_cash", False))
+    macro_cal = load_json(MACRO_CALENDAR_PATH, {"blackout_days_before": 2, "warning_days_before": 7, "events": []})
+    cache_store = load_json(CACHE_PATH, {})
+    cache_store.pop("llama_fees", None)  # Purge legacy uncompressed 13MB DeFiLlama blob
+    cache_store.pop("llama_chains", None)  # Purge legacy unfiltered chains list
+    warnings: list[str] = []
+
+    discovery_status = maybe_run_bootstrap_discovery(
+        today,
+        watchlist,
+        config,
+        dry_run=dry_run,
+        auto_discovery_override=auto_discovery_override,
+        force=trigger_discovery,
+    )
+
+    all_ids = [u["coingecko_id"] for u in UNIVERSE]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f_fng = pool.submit(fetch_fng, cache_store, warnings)
+        f_cg = pool.submit(fetch_coingecko_markets, all_ids, cache_store, warnings)
+        f_llama = pool.submit(fetch_defillama_data, cache_store, warnings)
+        f_btc_k = pool.submit(fetch_binance_klines, "BTCUSDT", "1d", 1500, cache_store, warnings)
+        fng = f_fng.result()
+        cg_map = f_cg.result()
+        llama_chains, llama_fees = f_llama.result()
+        btc_k1d, btc_src = f_btc_k.result()
+
+    ext_macro = fetch_global_macro_and_funding(cache_store, warnings, cg_markets=cg_map)
+
+    btc_closed_k1d = btc_k1d[:-1] if len(btc_k1d) > 35 else btc_k1d
+    btc_closed_closes_1d = [c["close"] for c in btc_closed_k1d]
+    hmm_info = calc_btc_hmm_regime(btc_closed_closes_1d)
+
+    assets: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futures = []
+        for meta in UNIVERSE:
+            prefetched = (btc_k1d, btc_src) if meta["symbol"] == "BTC" else None
+            futures.append(
+                pool.submit(
+                    analyze_asset,
+                    meta,
+                    cg_map,
+                    llama_chains,
+                    llama_fees,
+                    btc_closed_closes_1d,
+                    cache_store,
+                    warnings,
+                    prefetched,
+                )
+            )
+        for fut in concurrent.futures.as_completed(futures):
+            assets.append(fut.result())
+
+    # Cross-asset Benjamini-Hochberg FDR, Sector Cointegration, Crypto 3-Factor Alpha, Spearman Rank IC, Self-Calibrated Bayes, Vol-Scaled MC & Kelly
+    apply_benjamini_hochberg_fdr(assets)
+    apply_sector_peer_cointegration(assets)
+    apply_crypto_3factor_alpha(assets)
+    assets_by_sym_pre = {a["symbol"]: a for a in assets}
+    btc_pre = assets_by_sym_pre.get("BTC")
+    fng_val = fng.get("value")
+    btc_adx = btc_pre.get("adx_14") if btc_pre else None
+    calibration_info = calc_bayesian_calibration_adjustment(watchlist)
+    ic_audit = calc_spearman_rank_ic_and_weights(today, assets_by_sym_pre, config=config)
+
+    for a in assets:
+        if a.get("price") is not None and isinstance(a.get("scores"), dict):
+            a["scores"] = compute_scores(a, pillar_weights=ic_audit["pillar_weights"])
+        bayes = calc_bayesian_win_probability(
+            a,
+            fng_val,
+            btc_adx,
+            calibration_shift_pct=calibration_info["calibration_shift_pct"],
+        )
+        a.update(bayes)
+        interim_plan = calc_algorithmic_execution_plan(a)
+        a.update(interim_plan)
+        mc_kelly = calc_monte_carlo_cvar_and_kelly(a)
+        a.update(mc_kelly)
+
+    portfolio_heat = apply_portfolio_correlation_and_heat(
+        assets, watchlist, paper_wallet=paper_wallet, config=config, hmm_info=hmm_info
+    )
+    for a in assets:
+        consensus = evaluate_consensus_gate(a)
+        a.update(consensus)
+        exec_plan = calc_algorithmic_execution_plan(a)
+        a.update(exec_plan)
+        a.pop("_log_returns_60d", None)
+        a.pop("_log_returns_180d", None)
+        a.pop("_log_closes_90d", None)
+
+    assets_by_sym = {a["symbol"]: a for a in assets}
+    btc = assets_by_sym.get("BTC")
+    eth = assets_by_sym.get("ETH")
+
+    prev_scan = load_json(LATEST_SCAN_PATH, {})
+    prev_regime = (prev_scan.get("macro_status") or {}).get("regime") if isinstance(prev_scan, dict) else None
+    macro_status = evaluate_macro_regime(
+        today, macro_cal, btc, fng, external_macro=ext_macro, prev_regime=prev_regime
+    )
+    macro_status["hmm_regime"] = hmm_info
+    for a in assets:
+        a.update(evaluate_trade_eligibility(a, macro_status))
+
+    audited_positions, radar_alerts, cooldown_symbols, state_changed = evaluate_portfolio(
+        today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+    )
+    telemetry = compute_portfolio_telemetry(audited_positions)
+    paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
+
+    if macro_status.get("macro_recovery_signal"):
+        radar_alerts.insert(0, f"[MACRO RECOVERY SIGNAL] {macro_status.get('macro_recovery_note')}")
+
+    drift_info = discovery_status.get("universe_drift") if isinstance(discovery_status, dict) else {}
+    dropped_drift = list((drift_info or {}).get("dropped_from_top100") or [])
+    if not dropped_drift and isinstance(cg_map, dict) and len(cg_map) >= 10:
+        for u in UNIVERSE:
+            if u.get("benchmark"):
+                continue
+            row = cg_map.get(u["coingecko_id"])
+            rk = row.get("market_cap_rank") if isinstance(row, dict) else None
+            if rk is not None and int(rk) > 100:
+                dropped_drift.append({"symbol": u["symbol"], "market_cap_rank": int(rk)})
+    if dropped_drift:
+        dr_str = ", ".join(f"{d.get('symbol')}(#{d.get('market_cap_rank') or 'Out'})" for d in dropped_drift)
+        radar_alerts.insert(
+            0,
+            f"[UNIVERSE DRIFT AUDIT] {len(dropped_drift)} aset UNIVERSE keluar dari Top-100 CoinGecko: {dr_str} — tinjau DISCOVERY_RADAR.md untuk rotasi pengganti.",
+        )
+
+    if portfolio_heat.get("circuit_breaker_active"):
+        radar_alerts.insert(
+            0,
+            f"[CIRCUIT BREAKER ACTIVE] Drawdown ekuitas ({portfolio_heat.get('circuit_breaker_drawdown_pct')}%) menyentuh batas <= {config.get('drawdown_circuit_breaker_pct', -5.0)}% — Alokasi posisi baru dipangkas 50% otomatis!",
+        )
+
+    if macro_status.get("calendar_stale"):
+        radar_alerts.insert(
+            0,
+            "[MACRO CALENDAR STALE] Jadwal di macro_calendar.json tersisa <21 hari — Perbarui via web search untuk FOMC & CPI terbaru!",
+        )
+
+    if macro_status.get("market_overheated"):
+        radar_alerts.insert(
+            0,
+            f"[OVERHEATED MARKET — STAND ASIDE] {', '.join(macro_status.get('btc_notes', []))}",
+        )
+
+    if portfolio_heat.get("high_systemic_coupling"):
+        radar_alerts.insert(
+            0,
+            f"[SYSTEMIC COUPLING WARNING] Rata-rata 30D R² terhadap BTC = {portfolio_heat['systemic_absorption_r2']} (>=0.75) — Risiko korelasi makro tinggi!",
+        )
+
+    if discovery_status.get("triggered"):
+        top_disc_syms = ", ".join(str(x.get("symbol")) for x in (discovery_status.get("top_candidates") or [])[:5])
+        radar_alerts.insert(
+            0,
+            f"[BOOTSTRAP DISCOVERY TRIGGERED] {discovery_status.get('reason')} | Status: `{discovery_status.get('status')}` | Top Candidates: `{top_disc_syms or 'None'}` (Lihat DISCOVERY_RADAR.md).",
+        )
+
+    tradable_univ_count = sum(1 for u in UNIVERSE if not u.get("benchmark"))
+    if len(UNIVERSE) == 0 or tradable_univ_count == 0:
+        radar_alerts.insert(
+            0,
+            "[UNIVERSE KOSONG] Tidak ada aset non-benchmark di UNIVERSE — lakukan verifikasi Syariah Stage-2 dari DISCOVERY_RADAR.md untuk mengisi UNIVERSE.",
+        )
+
+    if portfolio_heat.get("turbulence_shock"):
+        turb_cut_pct = (1.0 - float(config.get("turbulence_alloc_multiplier", 0.70))) * 100.0
+        radar_alerts.insert(
+            0,
+            f"[TURBULENCE SHOCK ALERT] Mahalanobis Turbulence Index = {portfolio_heat.get('turbulence_index')} ({portfolio_heat.get('turbulence_percentile')}th pct) — Alokasi posisi baru dipangkas {turb_cut_pct:.0f}% otomatis!",
+        )
+
+    hmm_thresh = float(config.get("hmm_stress_haircut_threshold_pct", 55.0))
+    hmm_p = hmm_info.get("hmm_stress_prob_pct")
+    if hmm_p is not None and float(hmm_p) >= hmm_thresh:
+        hmm_mult = float(hmm_info.get("hmm_alloc_multiplier") or 1.0)
+        hmm_cut = (1.0 - hmm_mult) * 100.0
+        radar_alerts.insert(
+            0,
+            f"[HMM STRESS REGIME] BTC Hidden Markov P(Stress) = {hmm_p}% (>= {hmm_thresh:.0f}%, state `{hmm_info.get('hmm_regime_label')}`) — Alokasi posisi baru dipangkas {hmm_cut:.0f}% otomatis!",
+        )
+
+    for a in assets:
+        if a.get("wyckoff_sfp_bullish"):
+            radar_alerts.append(
+                f"[SFP SPRING ALERT - {a['symbol']}] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick {a.get('sfp_wick_ratio')}x, Sweep {fmt_price(a.get('sfp_sweep_level'))})."
+            )
+        if a["bullish_divergence"]:
+            radar_alerts.append(
+                f"[DIVERGENCE ALERT - {a['symbol']}] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI {a['rsi_1d_closed']})."
+            )
+
+    for ev in macro_status["upcoming_events"]:
+        if ev["days_until"] <= 7:
+            radar_alerts.insert(0, f"[MACRO ALERT] H-{ev['days_until']} ({ev['date']}): {ev['name']}")
+
+    pool_candidates = [a for a in assets if a.get("price") is not None]
+    pool_candidates.sort(
+        key=lambda a: (a["scores"]["total"], a.get("posterior_win_prob_pct", 0.0), a.get("consensus_count", 0)),
+        reverse=True,
+    )
+
+    non_cooldown = [a for a in pool_candidates if a["symbol"] not in cooldown_symbols]
+    qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
+
+    macro_blocked = bool(
+        macro_status.get("macro_blackout")
+        or macro_status.get("market_overheated")
+        or macro_status.get("btc_risk_off")
+    )
+    top3: list[dict[str, Any]] = []
+    if not macro_blocked and qualified_candidates:
+        shortlist = qualified_candidates[:5]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(shortlist)) as pool:
+            enriched_shortlist = list(pool.map(lambda item: enrich_top_finalist(item, config), shortlist))
+        top3 = [c for c in enriched_shortlist if c.get("trade_eligible")][:3]
+        qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
+
+    if not top3:
+        preview_shortlist = [a for a in non_cooldown if not a.get("benchmark")][:3]
+        to_enrich = [a for a in preview_shortlist if "orderbook" not in a]
+        if to_enrich:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(to_enrich)) as pool:
+                list(pool.map(lambda item: enrich_top_finalist(item, config), to_enrich))
+
+    stand_aside_active = bool(len(top3) == 0 or macro_blocked)
+
+    if len(UNIVERSE) == 0 or sum(1 for u in UNIVERSE if not u.get("benchmark")) == 0:
+        stand_reason = "UNIVERSE kosong/hanya benchmark — Monthly Discovery Radar dipicu otomatis; lakukan kurasi Syariah Stage-2 sebelum entry."
+    elif macro_status.get("market_overheated"):
+        stand_reason = "Pasar berada di puncak bull / euforia jenuh beli (OVERHEATED_BULL_PEAK) — tahan 100% kas."
+    elif macro_status.get("macro_blackout"):
+        stand_reason = "Macro Event Blackout aktif (FOMC/CPI H-2) — defensif, tidak ada entry baru."
+    elif macro_status.get("btc_risk_off"):
+        stand_reason = f"Extreme Risk-Off BTC ({'; '.join(macro_status.get('btc_notes', []))}) — tunggu konfirmasi."
+    elif len(top3) == 0:
+        stand_reason = f"0 dari {len(non_cooldown)} kandidat non-cooldown lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
+    else:
+        stand_reason = f"{len(qualified_candidates)} kandidat lolos Trade Eligibility & Microstructure Gate."
+
+    rejected_preview = [
+        {
+            "symbol": a["symbol"],
+            "score": a["scores"]["total"],
+            "posterior_win_prob_pct": a.get("posterior_win_prob_pct"),
+            "reasons": a.get("eligibility_reject_reasons", []),
+        }
+        for a in non_cooldown
+        if not a.get("trade_eligible")
+    ][:3]
+
+    stand_aside_info = {
+        "active": stand_aside_active,
+        "reason": stand_reason,
+        "qualified_count": len(qualified_candidates),
+        "non_cooldown_count": len(non_cooldown),
+        "rejected_preview": rejected_preview,
+    }
+    if stand_aside_active:
+        radar_alerts.insert(0, f"[STAND ASIDE — NO TRADE] {stand_reason}")
+
+    use_auto_paper = bool(config.get("auto_paper_enabled", True)) if auto_paper_override is None else auto_paper_override
+    if not dry_run and use_auto_paper and not stand_aside_active and top3:
+        added_auto = auto_register_daily_paper_picks(
+            today,
+            top3,
+            watchlist,
+            paper_wallet,
+            assets_by_sym,
+            config,
+            radar_alerts,
+            cooldown_symbols=cooldown_symbols,
+        )
+        if added_auto > 0:
+            state_changed = True
+            post_heat = _compute_active_heat_and_sectors(
+                watchlist,
+                init_cap=float(paper_wallet.get("initial_balance_usd", 10000.0)),
+                max_heat=float(portfolio_heat.get("max_heat_pct", 6.0)),
+            )
+            portfolio_heat["sector_counts"] = post_heat["sector_counts"]
+            portfolio_heat["current_heat_pct"] = post_heat["current_heat_pct"]
+            portfolio_heat["remaining_heat_pct"] = post_heat["remaining_heat_pct"]
+            portfolio_heat["active_symbols"] = post_heat["active_symbols"]
+            portfolio_heat["heat_capped"] = post_heat["heat_capped"]
+            audited_positions, post_alerts, cooldown_symbols, _ = evaluate_portfolio(
+                today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+            )
+            for al in post_alerts:
+                if al not in radar_alerts:
+                    radar_alerts.append(al)
+            telemetry = compute_portfolio_telemetry(audited_positions)
+            paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
+
+    decision_audit = build_decision_audit(
+        assets,
+        non_cooldown,
+        qualified_candidates,
+        top3,
+        cooldown_symbols,
+        macro_status,
+        portfolio_heat,
+        ic_audit,
+        stand_aside_info,
+        discovery_status=discovery_status,
+    )
+
+    now_str = now.isoformat(timespec="seconds")
+    if not dry_run:
+        watchlist["last_updated"] = now_str
+        save_json(WATCHLIST_PATH, watchlist)
+        save_json(PAPER_WALLET_PATH, paper_wallet)
+        save_cache_json(CACHE_PATH, cache_store)
+
+        scan_payload = {
+            "version": "8.0.0",
+            "generated_at": now_str,
+            "fng": fng,
+            "macro_status": macro_status,
+            "calibration_info": calibration_info,
+            "ic_audit": ic_audit,
+            "discovery_status": discovery_status,
+            "decision_audit": decision_audit,
+            "stand_aside": stand_aside_info,
+            "telemetry": telemetry,
+            "paper_summary": paper_summary,
+            "portfolio_heat": portfolio_heat,
+            "state_changed": state_changed,
+            "audited_positions": audited_positions,
+            "radar_alerts": radar_alerts,
+            "warnings": warnings,
+            "cooldown_symbols": sorted(cooldown_symbols),
+            "top3": top3,
+            "assets": assets,
+        }
+        save_json(LATEST_SCAN_PATH, scan_payload)
+
+        history_record = {
+            "date": today.isoformat(),
+            "generated_at": now_str,
+            "regime": macro_status.get("regime"),
+            "fng_value": fng.get("value"),
+            "btc_price": btc.get("price") if btc else None,
+            "btc_rsi_1d": btc.get("rsi_1d_closed") if btc else None,
+            "btc_dominance_pct": macro_status.get("btc_dominance_pct"),
+            "btc_funding_rate_pct": macro_status.get("btc_funding_rate_pct"),
+            "derivatives_crowding": macro_status.get("derivatives_crowding"),
+            "stand_aside_active": stand_aside_active,
+            "portfolio_heat_pct": portfolio_heat.get("current_heat_pct"),
+            "portfolio_cvar_95_pct": portfolio_heat.get("portfolio_cvar_95_pct"),
+            "turbulence_index": portfolio_heat.get("turbulence_index"),
+            "turbulence_shock": portfolio_heat.get("turbulence_shock"),
+            "mean_total_rank_ic": ic_audit.get("mean_total_rank_ic"),
+            "circuit_breaker_active": portfolio_heat.get("circuit_breaker_active"),
+            "paper_equity_usd": paper_summary.get("total_equity_usd"),
+            "paper_net_after_fees_equity_usd": paper_summary.get("net_after_fees_equity_usd"),
+            "paper_roi_pct": paper_summary.get("total_roi_pct"),
+            "brier_score": telemetry.get("brier_score"),
+            "top3_symbols": [c["symbol"] for c in top3],
+            "asset_scores": {
+                a["symbol"]: {
+                    "price": a["price"],
+                    "total": a["scores"]["total"],
+                    "technical": a["scores"]["technical"],
+                    "tokenomics": a["scores"]["tokenomics"],
+                    "onchain": a["scores"]["onchain"],
+                    "liquidity": a["scores"]["liquidity"],
+                }
+                for a in assets
+                if a.get("price") is not None and isinstance(a.get("scores"), dict)
+            },
+        }
+        append_jsonl(SCANS_HISTORY_PATH, history_record, dedupe_key="date")
+
+        for pos in watchlist.get("positions", []):
+            if isinstance(pos.get("post_mortem"), dict):
+                append_jsonl(TRADE_JOURNAL_PATH, pos["post_mortem"], dedupe_key="id")
+
+        dispatch_notifications(
+            config,
+            now_str,
+            macro_status,
+            stand_aside_info,
+            top3,
+            radar_alerts,
+            paper_summary,
+            warnings,
+            audited_positions=audited_positions,
+            portfolio_heat=portfolio_heat,
+            fng=fng,
+            btc=btc,
+            ic_audit=ic_audit,
+            ranked_pool=pool_candidates,
+            discovery_status=discovery_status,
+        )
+
+        write_dashboard(
+            now_str,
+            fng,
+            macro_status,
+            btc,
+            eth,
+            audited_positions,
+            telemetry,
+            portfolio_heat,
+            radar_alerts,
+            top3,
+            warnings,
+            paper_summary=paper_summary,
+            stand_aside_info=stand_aside_info,
+            calibration_info=calibration_info,
+            ic_audit=ic_audit,
+            decision_audit=decision_audit,
+            ranked_pool=pool_candidates,
+            discovery_status=discovery_status,
+        )
+
+    print_digest(
+        now_str,
+        fng,
+        macro_status,
+        btc,
+        eth,
+        audited_positions,
+        telemetry,
+        portfolio_heat,
+        radar_alerts,
+        warnings,
+        pool_candidates,
+        top3,
+        cooldown_symbols,
+        paper_summary=paper_summary,
+        stand_aside_info=stand_aside_info,
+        calibration_info=calibration_info,
+        ic_audit=ic_audit,
+        decision_audit=decision_audit,
+        discovery_status=discovery_status,
+    )
+
+
+def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Precompute O(N) closes, highs, lows, RSI(14), ATR(14), and 20D prior low arrays."""
+    highs = [float(c["high"]) for c in candles]
+    lows = [float(c["low"]) for c in candles]
+    closes = [float(c["close"]) for c in candles]
+    n = len(closes)
+    rsi = calc_rsi_series(closes, 14)
+
+    trs: list[float] = []
+    for k in range(n):
+        if k == 0:
+            trs.append(max(0.0, highs[0] - lows[0]))
+        else:
+            trs.append(
+                max(
+                    highs[k] - lows[k],
+                    abs(highs[k] - closes[k - 1]),
+                    abs(lows[k] - closes[k - 1]),
+                )
+            )
+    atr: list[float | None] = [None] * n
+    if n >= 15:
+        cur_atr = sum(trs[1:15]) / 14.0
+        atr[14] = cur_atr
+        for k in range(15, n):
+            cur_atr = (cur_atr * 13.0 + trs[k]) / 14.0
+            atr[k] = cur_atr
+
+    low20: list[float | None] = [None] * n
+    for k in range(19, n):
+        low20[k] = min(lows[k - 19 : k + 1])
+
+    return {
+        "highs": highs,
+        "lows": lows,
+        "closes": closes,
+        "rsi": rsi,
+        "atr": atr,
+        "low20": low20,
+        "len": n,
+    }
+
+
+def _align_klines_chronologically(
+    klines_by_symbol: dict[str, list[dict[str, Any]]]
+) -> tuple[list[str], dict[str, list[dict[str, Any] | None]], dict[str, dict[str, Any]]]:
+    """Align multi-asset klines chronologically by UTC date (if open_time present) or right-aligned index."""
+    non_empty = {sym.upper(): rows for sym, rows in klines_by_symbol.items() if rows}
+    if not non_empty:
+        return [], {}, {}
+
+    has_ts = all("open_time" in rows[-1] for rows in non_empty.values())
+    precomp: dict[str, dict[str, Any]] = {}
+    if has_ts:
+        all_days: set[str] = set()
+        sym_day_idx: dict[str, dict[str, int]] = {}
+        for sym, rows in non_empty.items():
+            closed = rows[:-1] if len(rows) > 35 else rows
+            precomp[sym] = _precompute_backtest_series(closed)
+            dmap: dict[str, int] = {}
+            for idx, bar in enumerate(closed):
+                day_iso = datetime.fromtimestamp(float(bar["open_time"]) / 1000.0, tz=timezone.utc).date().isoformat()
+                dmap[day_iso] = idx
+                all_days.add(day_iso)
+            sym_day_idx[sym] = dmap
+
+        timeline = sorted(all_days)[-1500:]
+        aligned: dict[str, list[dict[str, Any] | None]] = {}
+        for sym in non_empty:
+            dmap = sym_day_idx[sym]
+            pre = precomp[sym]
+            arr: list[dict[str, Any] | None] = []
+            for day_iso in timeline:
+                idx = dmap.get(day_iso)
+                if idx is None or idx < 50:
+                    arr.append(None)
+                else:
+                    arr.append(
+                        {
+                            "open_idx": idx,
+                            "high": pre["highs"][idx],
+                            "low": pre["lows"][idx],
+                            "close": pre["closes"][idx],
+                            "prev_close": pre["closes"][idx - 1],
+                            "rsi": pre["rsi"][idx],
+                            "atr": pre["atr"][idx],
+                            "low20": pre["low20"][idx],
+                            "prev_low20": pre["low20"][idx - 1],
+                        }
+                    )
+            aligned[sym] = arr
+        return timeline, aligned, precomp
+
+    max_len = max(len(rows) for rows in non_empty.values())
+    timeline = [f"BAR_{i:04d}" for i in range(max_len)]
+    aligned = {}
+    for sym, rows in non_empty.items():
+        pre = _precompute_backtest_series(rows)
+        precomp[sym] = pre
+        offset = max_len - len(rows)
+        arr = [None] * max_len
+        for idx in range(50, len(rows)):
+            arr[offset + idx] = {
+                "open_idx": idx,
+                "high": pre["highs"][idx],
+                "low": pre["lows"][idx],
+                "close": pre["closes"][idx],
+                "prev_close": pre["closes"][idx - 1],
+                "rsi": pre["rsi"][idx],
+                "atr": pre["atr"][idx],
+                "low20": pre["low20"][idx],
+                "prev_low20": pre["low20"][idx - 1],
+            }
+        aligned[sym] = arr
+    return timeline, aligned, precomp
+
+
+def run_portfolio_walk_forward_backtest(
+    klines_by_symbol: dict[str, list[dict[str, Any]]],
+    config: dict[str, Any] | None = None,
+    initial_capital: float = 10000.0,
+) -> dict[str, Any]:
+    """Simulate full Quant Science v7.0 portfolio rotation over historical 1D bars with Heat, Sector Cap & Fees."""
+    cfg = config or DEFAULT_CONFIG
+    max_pos = max(1, int(cfg.get("max_active_paper_positions", 5)))
+    max_per_sec = max(1, int(cfg.get("max_positions_per_sector", 2)))
+    max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 6.0))
+    fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
+    trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
+    trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
+    cd_bars = 5
+    max_hold = 20
+
+    timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
+    n_bars = len(timeline)
+    if n_bars < 70:
+        return {
+            "bars_simulated": n_bars,
+            "initial_capital_usd": round(initial_capital, 2),
+            "final_equity_usd": round(initial_capital, 2),
+            "net_roi_pct": 0.0,
+            "total_trades": 0,
+            "error": "Insufficient historical bars (<70) for portfolio simulation.",
+        }
+
+    benchmarks = {u["symbol"].upper() for u in UNIVERSE if u.get("benchmark")} | {"BTC", "ETH"}
+    tradable_syms = sorted(s for s in aligned if s not in benchmarks)
+    if not tradable_syms:
+        tradable_syms = sorted(aligned.keys())
+
+    cash = float(initial_capital)
+    fees_paid = 0.0
+    open_pos: dict[str, dict[str, Any]] = {}
+    cooldown_until: dict[str, int] = {}
+    last_close: dict[str, float] = {}
+
+    closed_pnls: list[float] = []
+    sector_trade_counts: dict[str, int] = {}
+    symbol_pnl: dict[str, float] = {}
+    tp1_hits = 0
+    tp2_hits = 0
+    trailing_exits = 0
+    breakeven_exits = 0
+    stop_exits = 0
+    time_exits = 0
+
+    peak_eq = float(initial_capital)
+    max_dd_pct = 0.0
+    equity_curve: list[dict[str, Any]] = []
+    daily_rets: list[float] = []
+    prev_eq = float(initial_capital)
+    start_bar = 50
+
+    for t in range(start_bar, n_bars):
+        # 1. Manage existing open positions first
+        for sym in list(open_pos.keys()):
+            bar = aligned[sym][t]
+            if bar is None:
+                continue
+            p = open_pos[sym]
+            close_t = float(bar["close"])
+            high_t = float(bar["high"])
+            low_t = float(bar["low"])
+            last_close[sym] = close_t
+
+            # A. Stop / breakeven / trailing check on confirmed daily close
+            if close_t <= p["active_sl"]:
+                gross = p["shares"] * close_t
+                fee = gross * fee_side
+                cash += gross - fee
+                fees_paid += fee
+                pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
+                closed_pnls.append(pnl)
+                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                if p["tp1_hit"]:
+                    if p["trailing_active"] and p["active_sl"] > p["avg_entry"]:
+                        trailing_exits += 1
+                    else:
+                        breakeven_exits += 1
+                else:
+                    stop_exits += 1
+                del open_pos[sym]
+                cooldown_until[sym] = t + cd_bars
+                continue
+
+            # B. Intraday DCA T2 / T3 limit fills before TP1
+            if not p["tp1_hit"]:
+                for idx_t, lvl, frac in ((2, p["dca2"], 0.35), (3, p["dca3"], 0.25)):
+                    if idx_t not in p["filled"] and lvl > p["active_sl"] and low_t <= lvl:
+                        t_usd = p["budget_usd"] * frac
+                        t_fee = t_usd * fee_side
+                        if cash >= (t_usd + t_fee):
+                            cash -= t_usd + t_fee
+                            fees_paid += t_fee
+                            add_sh = t_usd / lvl
+                            p["shares"] += add_sh
+                            p["cost_rem"] += t_usd + t_fee
+                            p["avg_entry"] = p["cost_rem"] / p["shares"]
+                            p["filled"].append(idx_t)
+
+            # C. Partial TP1 exit & breakeven move
+            if not p["tp1_hit"] and high_t >= p["tp1"]:
+                sell_sh = p["shares"] * 0.50
+                gross = sell_sh * p["tp1"]
+                fee = gross * fee_side
+                cash += gross - fee
+                fees_paid += fee
+                cost_sold = p["cost_rem"] * 0.50
+                p["realized_partial"] += (gross - fee) - cost_sold
+                p["shares"] -= sell_sh
+                p["cost_rem"] -= cost_sold
+                p["tp1_hit"] = True
+                p["active_sl"] = max(p["active_sl"], p["avg_entry"] * (1.0 + 2.0 * fee_side))
+                tp1_hits += 1
+
+            # D. Final TP2 runner exit
+            if p["tp1_hit"] and high_t >= p["tp2"] and p["shares"] > 0.0:
+                gross = p["shares"] * p["tp2"]
+                fee = gross * fee_side
+                cash += gross - fee
+                fees_paid += fee
+                pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
+                closed_pnls.append(pnl)
+                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                tp2_hits += 1
+                del open_pos[sym]
+                cooldown_until[sym] = t + cd_bars
+                continue
+
+            # E. ATR Profit-Lock Trailing Stop
+            if p["tp1_hit"] and p["shares"] > 0.0:
+                p["high_since_tp1"] = max(p.get("high_since_tp1", p["tp1"]), high_t)
+                trig = p["tp1"] + trail_act_prog * (p["tp2"] - p["tp1"])
+                if p["high_since_tp1"] >= trig:
+                    atr_v = float(bar.get("atr") or p["atr_entry"])
+                    lock = max(
+                        p["tp1"] + 0.15 * (p["high_since_tp1"] - p["tp1"]),
+                        p["high_since_tp1"] - trail_atr_mult * atr_v,
+                    )
+                    if lock > p["active_sl"]:
+                        p["active_sl"] = lock
+                        p["trailing_active"] = True
+
+            # F. Vertical time-stop (only if TP1 never hit)
+            if not p["tp1_hit"] and (t - p["entry_bar"]) >= max_hold:
+                gross = p["shares"] * close_t
+                fee = gross * fee_side
+                cash += gross - fee
+                fees_paid += fee
+                pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
+                closed_pnls.append(pnl)
+                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                time_exits += 1
+                del open_pos[sym]
+                cooldown_until[sym] = t + cd_bars
+
+        # 2. Mark-to-market daily portfolio equity
+        open_val = 0.0
+        for sym, p in open_pos.items():
+            bar = aligned[sym][t]
+            px = float(bar["close"]) if bar is not None else last_close.get(sym, p["avg_entry"])
+            if bar is not None:
+                last_close[sym] = px
+            open_val += p["shares"] * px
+        eq_t = cash + open_val
+        if eq_t > peak_eq:
+            peak_eq = eq_t
+        if peak_eq > 0.0:
+            dd = ((eq_t - peak_eq) / peak_eq) * 100.0
+            if dd < max_dd_pct:
+                max_dd_pct = dd
+        if prev_eq > 0.0:
+            daily_rets.append((eq_t - prev_eq) / prev_eq)
+        prev_eq = eq_t
+        if t == start_bar or t == n_bars - 1 or t % 30 == 0:
+            equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
+
+        # 3. BTC Macro Filter before opening new entries
+        btc_bar = aligned.get("BTC", [None] * n_bars)[t]
+        macro_blocked = False
+        if btc_bar is not None:
+            btc_prev_c = float(btc_bar["prev_close"])
+            btc_ret = ((float(btc_bar["close"]) - btc_prev_c) / btc_prev_c) if btc_prev_c > 0 else 0.0
+            btc_s1 = btc_bar.get("prev_low20")
+            btc_rsi = btc_bar.get("rsi")
+            if btc_ret <= -0.05 or (btc_s1 and float(btc_bar["close"]) < float(btc_s1)) or (btc_rsi and float(btc_rsi) >= 72.0):
+                macro_blocked = True
+
+        # 4. Scan new entries respecting Sector Cap & Heat Budget
+        if macro_blocked or len(open_pos) >= max_pos or t >= n_bars - 2:
+            continue
+
+        cur_heat = 0.0
+        sec_counts: dict[str, int] = {}
+        for sym_o, po in open_pos.items():
+            sec_o = _sector_for_symbol(sym_o)
+            sec_counts[sec_o] = sec_counts.get(sec_o, 0) + 1
+            if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
+                cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
+
+        rem_heat = max(0.0, max_heat_pct - cur_heat)
+        if rem_heat < 0.5:
+            continue
+
+        cands: list[tuple[float, str, dict[str, Any]]] = []
+        for sym in tradable_syms:
+            if sym in open_pos or t < cooldown_until.get(sym, 0):
+                continue
+            bar = aligned[sym][t]
+            if bar is None:
+                continue
+            rsi_t = bar.get("rsi")
+            low20_t = bar.get("low20")
+            atr_t = bar.get("atr")
+            close_t = float(bar["close"])
+            prev_c = float(bar["prev_close"])
+            if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
+                continue
+            primary = rsi_t <= 38.0 and close_t <= float(low20_t) * 1.06
+            secondary = 38.0 < rsi_t <= 42.0 and close_t <= float(low20_t) * 1.035 and close_t > prev_c
+            if primary or secondary:
+                cands.append((38.0 - float(rsi_t), sym, bar))
+
+        cands.sort(reverse=True)
+        for _, sym, bar in cands:
+            if len(open_pos) >= max_pos or rem_heat < 0.5:
+                break
+            sec = _sector_for_symbol(sym)
+            if sec != "UNCLASSIFIED" and sec_counts.get(sec, 0) >= max_per_sec:
+                continue
+            close_t = float(bar["close"])
+            atr_t = float(bar["atr"])
+            sl_px = max(0.0001, close_t - 1.8 * atr_t)
+            stop_dist_pct = max(2.0, (close_t - sl_px) / close_t * 100.0)
+            allowed_pct = min(20.0, (rem_heat / stop_dist_pct) * 100.0)
+            budget = round(initial_capital * (allowed_pct / 100.0), 2)
+            t1_usd = round(budget * 0.40, 2)
+            t1_fee = t1_usd * fee_side
+            if budget < 150.0 or cash < (t1_usd + t1_fee):
+                continue
+
+            cash -= t1_usd + t1_fee
+            fees_paid += t1_fee
+            shares = t1_usd / close_t
+            last_close[sym] = close_t
+            open_pos[sym] = {
+                "entry_bar": t,
+                "budget_usd": budget,
+                "shares": shares,
+                "cost_rem": t1_usd + t1_fee,
+                "avg_entry": (t1_usd + t1_fee) / shares,
+                "dca2": round(close_t - 0.65 * atr_t, 6),
+                "dca3": round(close_t - 1.15 * atr_t, 6),
+                "tp1": round(close_t + 2.0 * atr_t, 6),
+                "tp2": round(close_t + 3.8 * atr_t, 6),
+                "active_sl": sl_px,
+                "atr_entry": atr_t,
+                "filled": [1],
+                "tp1_hit": False,
+                "trailing_active": False,
+                "realized_partial": 0.0,
+            }
+            rem_heat = max(0.0, rem_heat - (stop_dist_pct * (t1_usd / initial_capital)))
+            if sec != "UNCLASSIFIED":
+                sec_counts[sec] = sec_counts.get(sec, 0) + 1
+            sector_trade_counts[sec] = sector_trade_counts.get(sec, 0) + 1
+
+    # Liquidate any open positions cleanly at final bar for end-of-sample accounting
+    for sym in list(open_pos.keys()):
+        p = open_pos[sym]
+        final_px = last_close.get(sym, p["avg_entry"])
+        gross = p["shares"] * final_px
+        fee = gross * fee_side
+        cash += gross - fee
+        fees_paid += fee
+        pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
+        closed_pnls.append(pnl)
+        symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+    open_pos.clear()
+
+    final_eq = round(cash, 2)
+    net_roi = round(((final_eq - initial_capital) / initial_capital) * 100.0, 2)
+    years = max(0.25, (n_bars - start_bar) / 365.0)
+    cagr = round((((max(1.0, final_eq) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0, 2)
+    wins = [x for x in closed_pnls if x > 0.0]
+    losses = [abs(x) for x in closed_pnls if x <= 0.0]
+    win_rate = round((len(wins) / len(closed_pnls)) * 100.0, 1) if closed_pnls else None
+    profit_factor = round(sum(wins) / sum(losses), 2) if sum(losses) > 0.0 else (99.0 if wins else None)
+    calmar = round(cagr / abs(max_dd_pct), 2) if max_dd_pct < 0.0 else None
+
+    sharpe = None
+    sortino = None
+    if len(daily_rets) >= 20:
+        mean_r = statistics.mean(daily_rets)
+        std_r = statistics.stdev(daily_rets)
+        if std_r > 0.0:
+            sharpe = round((mean_r / std_r) * math.sqrt(365.0), 2)
+        down_r = [r for r in daily_rets if r < 0.0]
+        if len(down_r) >= 2:
+            down_std = math.sqrt(sum(r * r for r in down_r) / len(down_r))
+            if down_std > 0.0:
+                sortino = round((mean_r / down_std) * math.sqrt(365.0), 2)
+
+    top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
+    return {
+        "bars_simulated": n_bars - start_bar,
+        "period_start": timeline[start_bar],
+        "period_end": timeline[-1],
+        "assets_tested": len(tradable_syms),
+        "initial_capital_usd": round(initial_capital, 2),
+        "final_equity_usd": final_eq,
+        "net_roi_pct": net_roi,
+        "cagr_pct": cagr,
+        "max_drawdown_pct": round(max_dd_pct, 2),
+        "calmar_ratio": calmar,
+        "sharpe_ratio": sharpe,
+        "sortino_ratio": sortino,
+        "profit_factor": profit_factor,
+        "total_trades": len(closed_pnls),
+        "win_rate_pct": win_rate,
+        "tp1_partial_hits": tp1_hits,
+        "tp2_full_hits": tp2_hits,
+        "trailing_profit_exits": trailing_exits,
+        "breakeven_exits": breakeven_exits,
+        "stopped_out_count": stop_exits,
+        "time_stop_exits": time_exits,
+        "total_fees_paid_usd": round(fees_paid, 2),
+        "sector_trade_counts": sector_trade_counts,
+        "top_contributors": [{"symbol": s, "net_pnl_usd": v} for s, v in top_contrib],
+        "equity_curve_sample": equity_curve[-24:],
+    }
+
+
+def run_cpcv_pbo_audit(
+    klines_by_symbol: dict[str, list[dict[str, Any]]],
+    config: dict[str, Any] | None = None,
+    n_groups: int = 6,
+    k_test: int = 2,
+    embargo_bars: int = 5,
+) -> dict[str, Any]:
+    """Combinatorial Purged Cross-Validation (CPCV) & Probability of Backtest Overfitting (PBO) audit.
+
+    Evaluates C(n_groups, k_test) purged/embargoed out-of-sample splits across N parameterizations
+    of the Spot pullback strategy (Bailey, Borwein, Lopez de Prado & Zhu 2015) to quantify
+    whether in-sample parameter selection degrades out-of-sample.
+    """
+    cfg = config or DEFAULT_CONFIG
+    fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
+    max_pos = max(1, int(cfg.get("max_active_paper_positions", 5)))
+    timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
+    n_bars = len(timeline)
+    start_bar = 50
+    usable_bars = n_bars - start_bar
+
+    if n_groups < 4 or k_test < 1 or k_test >= n_groups or usable_bars < n_groups * 20:
+        return {
+            "status": "INSUFFICIENT_DATA",
+            "n_groups": n_groups,
+            "k_test": k_test,
+            "embargo_bars": embargo_bars,
+            "n_combinations": 0,
+            "pbo_pct": None,
+            "mean_is_sharpe": None,
+            "mean_oos_sharpe": None,
+            "oos_positive_splits_pct": None,
+            "overfit_verdict": "INSUFFICIENT_DATA",
+        }
+
+    benchmarks = {u["symbol"].upper() for u in UNIVERSE if u.get("benchmark")} | {"BTC", "ETH"}
+    tradable_syms = sorted(s for s in aligned if s not in benchmarks)
+    if not tradable_syms:
+        tradable_syms = sorted(aligned.keys())
+
+    # Candidate parameterizations surrounding our Spot dip-reversion setup
+    strategy_grid = [
+        ("Core_RSI38_TP2.0", 38.0, 1.06, 2.0, 1.8, 18),
+        ("Deep_RSI32_TP2.4", 32.0, 1.03, 2.4, 1.8, 18),
+        ("Balanced_RSI40_TP1.8", 40.0, 1.05, 1.8, 1.6, 15),
+        ("Tight_RSI35_TP1.6", 35.0, 1.04, 1.6, 1.4, 12),
+        ("Runner_RSI42_TP2.8", 42.0, 1.08, 2.8, 2.2, 22),
+        ("Value_RSI30_TP2.0", 30.0, 1.02, 2.0, 1.5, 20),
+        ("Shallow_RSI44_TP1.5", 44.0, 1.07, 1.5, 1.4, 10),
+        ("Swing_RSI36_TP2.5", 36.0, 1.05, 2.5, 1.9, 20),
+    ]
+
+    # Precompute daily equal-slot portfolio net returns across [start_bar .. n_bars - 1]
+    daily_strat_rets: list[list[float]] = []
+    btc_arr = aligned.get("BTC", [None] * n_bars)
+    for _, rsi_max, low20_mult, tp_mult, sl_mult, hold_lim in strategy_grid:
+        cash = 10000.0
+        open_p: dict[str, dict[str, Any]] = {}
+        cd_until: dict[str, int] = {}
+        prev_eq = 10000.0
+        rets = [0.0] * n_bars
+        slot_budget = 10000.0 / float(max_pos)
+
+        for t in range(start_bar, n_bars):
+            for sym in list(open_p.keys()):
+                bar = aligned[sym][t]
+                if bar is None:
+                    continue
+                close_t = float(bar["close"])
+                high_t = float(bar["high"])
+                po = open_p[sym]
+                if close_t <= po["sl"]:
+                    cash += po["shares"] * close_t * (1.0 - fee_side)
+                    del open_p[sym]
+                    cd_until[sym] = t + 4
+                elif high_t >= po["tp"]:
+                    cash += po["shares"] * po["tp"] * (1.0 - fee_side)
+                    del open_p[sym]
+                    cd_until[sym] = t + 4
+                elif (t - po["entry_bar"]) >= hold_lim:
+                    cash += po["shares"] * close_t * (1.0 - fee_side)
+                    del open_p[sym]
+                    cd_until[sym] = t + 4
+
+            open_val = sum(
+                po["shares"] * float((aligned[s][t] or {}).get("close") or po["last_px"])
+                for s, po in open_p.items()
+            )
+            for s, po in open_p.items():
+                if aligned[s][t] is not None:
+                    po["last_px"] = float(aligned[s][t]["close"])
+            eq_t = cash + open_val
+            rets[t] = (eq_t - prev_eq) / prev_eq if prev_eq > 0 else 0.0
+            prev_eq = eq_t
+
+            btc_b = btc_arr[t]
+            macro_blk = False
+            if btc_b is not None:
+                pc = float(btc_b["prev_close"])
+                b_ret = ((float(btc_b["close"]) - pc) / pc) if pc > 0 else 0.0
+                if b_ret <= -0.055 or (btc_b.get("rsi") and float(btc_b["rsi"]) >= 74.0):
+                    macro_blk = True
+            if macro_blk or len(open_p) >= max_pos or t >= n_bars - 2:
+                continue
+
+            cands: list[tuple[float, str, dict[str, Any]]] = []
+            for sym in tradable_syms:
+                if sym in open_p or t < cd_until.get(sym, 0):
+                    continue
+                bar = aligned[sym][t]
+                if bar is None:
+                    continue
+                rsi_t = bar.get("rsi")
+                low20_t = bar.get("low20")
+                atr_t = bar.get("atr")
+                close_t = float(bar["close"])
+                if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0 or close_t <= 0:
+                    continue
+                if float(rsi_t) <= rsi_max and close_t <= float(low20_t) * low20_mult:
+                    cands.append((rsi_max - float(rsi_t), sym, bar))
+            cands.sort(reverse=True)
+            for _, sym, bar in cands:
+                if len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
+                    break
+                close_t = float(bar["close"])
+                atr_t = float(bar["atr"])
+                cash -= slot_budget * (1.0 + fee_side)
+                open_p[sym] = {
+                    "entry_bar": t,
+                    "shares": slot_budget / close_t,
+                    "sl": max(0.0001, close_t - sl_mult * atr_t),
+                    "tp": close_t + tp_mult * atr_t,
+                    "last_px": close_t,
+                }
+        daily_strat_rets.append(rets)
+
+    # Partition [start_bar .. n_bars) into n_groups contiguous blocks
+    group_bounds: list[tuple[int, int]] = []
+    step = usable_bars / float(n_groups)
+    for g in range(n_groups):
+        g_s = start_bar + int(round(g * step))
+        g_e = start_bar + int(round((g + 1) * step)) - 1
+        if g == n_groups - 1:
+            g_e = n_bars - 1
+        group_bounds.append((g_s, g_e))
+
+    def _sharpe(vals: list[float]) -> float:
+        if len(vals) < 10:
+            return 0.0
+        mu = statistics.mean(vals)
+        sd = statistics.stdev(vals)
+        if sd <= 1e-9:
+            return 0.0
+        return (mu / sd) * math.sqrt(365.0)
+
+    n_strats = len(strategy_grid)
+    splits = list(itertools.combinations(range(n_groups), k_test))
+    oos_ranks: list[float] = []
+    selected_is_sharpes: list[float] = []
+    selected_oos_sharpes: list[float] = []
+    selected_names: list[str] = []
+
+    for test_groups in splits:
+        test_set = set(test_groups)
+        oos_indices: list[int] = []
+        is_indices: list[int] = []
+        for g in range(n_groups):
+            g_s, g_e = group_bounds[g]
+            if g in test_set:
+                oos_indices.extend(range(g_s, g_e + 1))
+            else:
+                lo = g_s + (embargo_bars if (g - 1) in test_set else 0)
+                hi = g_e - (embargo_bars if (g + 1) in test_set else 0)
+                if lo <= hi:
+                    is_indices.extend(range(lo, hi + 1))
+
+        if len(oos_indices) < 15 or len(is_indices) < 20:
+            continue
+
+        is_sharpes = [_sharpe([daily_strat_rets[s][idx] for idx in is_indices]) for s in range(n_strats)]
+        oos_sharpes = [_sharpe([daily_strat_rets[s][idx] for idx in oos_indices]) for s in range(n_strats)]
+
+        best_s = max(range(n_strats), key=lambda i: is_sharpes[i])
+        best_oos = oos_sharpes[best_s]
+        selected_is_sharpes.append(is_sharpes[best_s])
+        selected_oos_sharpes.append(best_oos)
+        selected_names.append(strategy_grid[best_s][0])
+
+        below = sum(1 for v in oos_sharpes if v < best_oos)
+        ties = sum(1 for v in oos_sharpes if abs(v - best_oos) <= 1e-12)
+        rank_pct = (below + 0.5 * ties) / float(n_strats)
+        oos_ranks.append(rank_pct)
+
+    if not oos_ranks:
+        return {
+            "status": "INSUFFICIENT_SPLITS",
+            "n_groups": n_groups,
+            "k_test": k_test,
+            "embargo_bars": embargo_bars,
+            "n_combinations": 0,
+            "pbo_pct": None,
+            "mean_is_sharpe": None,
+            "mean_oos_sharpe": None,
+            "oos_positive_splits_pct": None,
+            "overfit_verdict": "INSUFFICIENT_SPLITS",
+        }
+
+    overfit_count = sum(1 for r in oos_ranks if r <= 0.5)
+    pbo_pct = round((overfit_count / float(len(oos_ranks))) * 100.0, 1)
+    mean_is = round(statistics.mean(selected_is_sharpes), 2)
+    mean_oos = round(statistics.mean(selected_oos_sharpes), 2)
+    pos_oos_pct = round((sum(1 for s in selected_oos_sharpes if s > 0.0) / float(len(selected_oos_sharpes))) * 100.0, 1)
+    degradation_pct = round(((mean_is - mean_oos) / abs(mean_is)) * 100.0, 1) if abs(mean_is) > 1e-6 else 0.0
+
+    if pbo_pct <= 25.0 and mean_oos > 0.0:
+        verdict = "LOW_OVERFIT_RISK"
+    elif pbo_pct <= 45.0:
+        verdict = "MODERATE_OVERFIT_RISK"
+    else:
+        verdict = "HIGH_OVERFIT_WARNING"
+
+    return {
+        "status": "OK",
+        "n_groups": n_groups,
+        "k_test": k_test,
+        "embargo_bars": embargo_bars,
+        "n_combinations": len(oos_ranks),
+        "n_strategies_tested": n_strats,
+        "pbo_pct": pbo_pct,
+        "mean_is_sharpe": mean_is,
+        "mean_oos_sharpe": mean_oos,
+        "oos_positive_splits_pct": pos_oos_pct,
+        "sharpe_degradation_pct": degradation_pct,
+        "overfit_verdict": verdict,
+        "dominant_selected_strategy": max(set(selected_names), key=selected_names.count),
+    }
+
+
+def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
+    """Fetch 1500D klines across UNIVERSE and run full portfolio walk-forward + CPCV PBO audit."""
+    config = load_scanner_config()
+    cache_store = load_json(CACHE_PATH, {})
+    warnings: list[str] = []
+    klines_map: dict[str, list[dict[str, Any]]] = {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {
+            meta["symbol"]: pool.submit(fetch_binance_klines, meta["binance_symbol"], "1d", 1500, cache_store, warnings)
+            for meta in UNIVERSE
+        }
+        for sym, fut in futs.items():
+            candles, _ = fut.result()
+            if candles:
+                klines_map[sym] = candles
+
+    res = run_portfolio_walk_forward_backtest(klines_map, config=config, initial_capital=10000.0)
+    cpcv = run_cpcv_pbo_audit(klines_map, config=config, n_groups=6, k_test=2, embargo_bars=5)
+    res["cpcv_pbo_audit"] = cpcv
+
+    contrib_str = ", ".join(
+        f"`{x['symbol']}` (${x['net_pnl_usd']:+,.2f})" for x in res.get("top_contributors", [])
+    ) or "N/A"
+    md_lines = [
+        "# 📈 Quant Science v8.0 — Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
+        "",
+        f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset)",
+        f"- **Modal Awal → Akhir (Net After-Fee `12.5 bps`):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{res.get('net_roi_pct'):+.2f}%`, CAGR `{res.get('cagr_pct')}%`)",
+        f"- **Risk-Adjusted:** `MaxDD {res.get('max_drawdown_pct')}%` | `Calmar {res.get('calmar_ratio')}` | `Sharpe {res.get('sharpe_ratio')}` | `Sortino {res.get('sortino_ratio')}` | `Profit Factor {res.get('profit_factor')}`",
+        f"- **Statistik Trade:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | Total Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}`",
+        f"- **Breakdown Exit:** `TP1 Parsial {res.get('tp1_partial_hits')}` • `TP2 Penuh {res.get('tp2_full_hits')}` • `Trailing Profit {res.get('trailing_profit_exits')}` • `Breakeven {res.get('breakeven_exits')}` • `Stop-Loss {res.get('stopped_out_count')}` • `Time-Stop {res.get('time_stop_exits')}`",
+        f"- **Kontributor PnL Terbesar:** {contrib_str}",
+        "",
+        "## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit",
+        "",
+        f"- **Desain CPCV:** `C({cpcv.get('n_groups')}, {cpcv.get('k_test')}) = {cpcv.get('n_combinations')}` kombinasi purged splits | Embargo `{cpcv.get('embargo_bars')}` bars | Strategi kandidat diuji: `{cpcv.get('n_strategies_tested', 0)}`",
+        f"- **Probability of Backtest Overfitting (PBO):** **`{cpcv.get('pbo_pct')}%`** (Verdict: **`{cpcv.get('overfit_verdict')}`**)",
+        f"- **IS vs OOS Sharpe Ratio:** Mean IS `{cpcv.get('mean_is_sharpe')}` → Mean OOS `{cpcv.get('mean_oos_sharpe')}` (Degradasi `{cpcv.get('sharpe_degradation_pct')}%`, Split OOS Positif `{cpcv.get('oos_positive_splits_pct')}%`)",
+        f"- **Strategi Terpilih Dominan IS:** `{cpcv.get('dominant_selected_strategy', 'N/A')}`",
+    ]
+    md_text = "\n".join(md_lines) + "\n"
+    if not dry_run:
+        save_json(PORTFOLIO_BACKTEST_JSON_PATH, res)
+        atomic_write_text(PORTFOLIO_BACKTEST_MD_PATH, md_text)
+        save_cache_json(CACHE_PATH, cache_store)
+    print(md_text)
+    return res
+
+
+def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
+    """Lightweight intraday watcher: monitor ONLY open virtual positions for TP1/DCA/SL/Trailing transitions."""
+    now = datetime.now(timezone.utc).astimezone()
+    today = now.date()
+    now_str = now.isoformat(timespec="seconds")
+    config = load_scanner_config()
+    watchlist = load_json(WATCHLIST_PATH, {"cooldown_days": 5, "positions": []})
+    paper_wallet = load_json(PAPER_WALLET_PATH, default_paper_wallet())
+    paper_wallet["paper_fee_bps"] = float(config.get("paper_fee_bps", 12.5))
+    paper_wallet["deduct_fees_from_cash"] = bool(config.get("deduct_fees_from_cash", False))
+
+    open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    open_positions = [
+        p
+        for p in watchlist.get("positions", [])
+        if p.get("status") in open_statuses and not p.get("closed_at")
+    ]
+    cash_bal = float(paper_wallet.get("cash_balance_usd", 10000.0))
+    if not open_positions:
+        print(f"[MONITOR POSITIONS] 0 posisi virtual aktif — kas ${cash_bal:,.2f} (100% aman).")
+        return {"active_positions": 0, "state_changed": False, "alerts": []}
+
+    cache_store = load_json(CACHE_PATH, {})
+    warnings: list[str] = []
+    univ_by_sym = {u["symbol"].upper(): u for u in UNIVERSE}
+    assets_by_sym: dict[str, dict[str, Any]] = {}
+    targets = {str(p.get("symbol") or "").upper() for p in open_positions if p.get("symbol")}
+    targets.add("BTC")
+
+    def _fetch_mini(sym: str) -> tuple[str, dict[str, Any]]:
+        bsym = (univ_by_sym.get(sym) or {}).get("binance_symbol") or f"{sym}USDT"
+        k1d, _ = fetch_binance_klines(bsym, "1d", 40, cache_store, warnings)
+        ob = fetch_orderbook_metrics(bsym) if sym != "BTC" else {}
+        if not k1d:
+            return sym, {"symbol": sym, "price": None, "closed_1d_close": None, "low_24h": None, "atr_14": None, "orderbook": ob}
+        closed = k1d[:-1] if len(k1d) > 20 else k1d
+        highs = [float(c["high"]) for c in closed]
+        lows = [float(c["low"]) for c in closed]
+        closes = [float(c["close"]) for c in closed]
+        atr_v = calc_atr(highs[-20:], lows[-20:], closes[-20:], 14)
+        return sym, {
+            "symbol": sym,
+            "price": float(k1d[-1]["close"]),
+            "closed_1d_close": float(closed[-1]["close"]),
+            "low_24h": float(k1d[-1]["low"]),
+            "high_24h": float(k1d[-1]["high"]),
+            "atr_14": round(atr_v, 4) if atr_v is not None else None,
+            "orderbook": ob,
+            "bullish_divergence": False,
+        }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+        for sym, rec in pool.map(_fetch_mini, sorted(targets)):
+            assets_by_sym[sym] = rec
+
+    audited_positions, radar_alerts, _, state_changed = evaluate_portfolio(
+        today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+    )
+    paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
+
+    important = [
+        a
+        for a in radar_alerts
+        if any(
+            tag in a
+            for tag in ("[STATE TRANSITION", "[TRAILING STOP LOCK", "[PAPER SIM DCA", "[WICK WARNING", "[TIME-STOP")
+        )
+    ]
+
+    if state_changed and not dry_run:
+        watchlist["last_updated"] = now_str
+        save_json(WATCHLIST_PATH, watchlist)
+        save_json(PAPER_WALLET_PATH, paper_wallet)
+        save_cache_json(CACHE_PATH, cache_store)
+
+    if (state_changed or important) and not dry_run:
+        macro_stub = {"regime": "INTRADAY_POSITION_MONITOR", "verdict_rule": "Pantau posisi aktif 4-jam."}
+        stand_stub = {"active": False, "reason": "Intraday monitor aktif."}
+        dispatch_notifications(
+            config,
+            now_str,
+            macro_stub,
+            stand_stub,
+            [],
+            radar_alerts,
+            paper_summary,
+            warnings,
+            audited_positions=audited_positions,
+            btc=assets_by_sym.get("BTC"),
+        )
+
+    print(
+        f"[MONITOR POSITIONS] Active: {len(open_positions)} | Equity: ${paper_summary['total_equity_usd']:,.2f} "
+        f"| StateChanged: {state_changed} | Alerts: {len(important)}"
+    )
+    for al in important:
+        print(f"- {al}")
+    return {
+        "active_positions": len(open_positions),
+        "state_changed": state_changed,
+        "alerts": radar_alerts,
+        "paper_summary": paper_summary,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create CLI argument parser."""
+    parser = argparse.ArgumentParser(description="Daily Crypto Spot Analyst Quant Science v7.0 (100% Virtual Real-Life Simulation)")
+    parser.add_argument("--dry-run", action="store_true", help="Run live scan without writing state, cache, or dashboard files")
+    parser.add_argument("--no-auto-paper", action="store_true", help="Disable automatic daily virtual pick logging for this run")
+    parser.add_argument("--trigger-discovery", action="store_true", help="Force-run Monthly Discovery Radar (discover_candidates.py) during this scan")
+    parser.add_argument("--no-auto-discovery", action="store_true", help="Disable automatic bootstrap/monthly discovery execution for this run")
+    parser.add_argument("--monitor-positions", action="store_true", help="Lightweight check of open virtual positions only (DCA/TP1/SL/Trailing)")
+    parser.add_argument("--backtest-portfolio", action="store_true", help="Run 1500-day multi-asset portfolio walk-forward backtest across UNIVERSE")
+    parser.add_argument("--register-pick", action="store_true", help="Register a new virtual simulation spot pick in watchlist_state.json")
+    parser.add_argument("--symbol", help="Ticker symbol (e.g., NEAR)")
+    parser.add_argument("--status", default="PAPER_TRACKED", help="Position status (PAPER_TRACKED, ACTIVE_DCA, WAITING_DCA, WATCHLIST_ONLY, TP1_HIT, TP2_HIT, STOPPED_OUT)")
+    parser.add_argument("--price", type=float, help="Reference spot price")
+    parser.add_argument("--blended-dca", type=float, help="Blended DCA target price")
+    parser.add_argument("--dca1", help="DCA tranche 1 range 'low-high'")
+    parser.add_argument("--dca2", help="DCA tranche 2 range 'low-high'")
+    parser.add_argument("--dca3", help="DCA tranche 3 range 'low-high'")
+    parser.add_argument("--cut-loss", type=float, help="Hard cut-loss 1D close level")
+    parser.add_argument("--tp1", type=float, help="Take-profit 1 price (defaults to algorithmic TP1)")
+    parser.add_argument("--tp2", type=float, help="Take-profit 2 price (defaults to algorithmic TP2)")
+    parser.add_argument("--tp1-exit-pct", type=float, default=None, help="Algorithmic partial exit %% at TP1 (defaults to scanner alg_tp1_exit_pct)")
+    parser.add_argument("--alloc-pct", type=float, default=None, help="Virtual wallet %% allocation of $10,000 initial capital")
+    parser.add_argument("--pred-prob", type=float, default=None, help="Predicted win probability (0..1 or 0..100) for Brier calibration")
+    parser.add_argument("--max-hold-days", type=int, default=None, help="Triple-barrier vertical time-stop days (defaults to OU half-life alg_max_hold_days or 25)")
+    parser.add_argument("--unlock-date", default="", help="Next notable unlock date YYYY-MM-DD")
+    parser.add_argument("--unlock-note", default="", help="Short note on upcoming unlock risk")
+    parser.add_argument("--thesis", default="", help="One-sentence spot thesis summary")
+    parser.add_argument("--report", default="", help="Relative path to archived report markdown")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.register_pick:
+        if not args.symbol:
+            parser.error("--register-pick requires --symbol")
+        register_pick(args)
+        return 0
+    if args.monitor_positions:
+        run_position_monitor(dry_run=args.dry_run)
+        return 0
+    if args.backtest_portfolio:
+        run_portfolio_backtest_cli(dry_run=args.dry_run)
+        return 0
+    run_scan(
+        dry_run=args.dry_run,
+        auto_paper_override=(False if args.no_auto_paper else None),
+        trigger_discovery=args.trigger_discovery,
+        auto_discovery_override=(False if args.no_auto_discovery else None),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

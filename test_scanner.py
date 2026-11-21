@@ -1,0 +1,2123 @@
+#!/usr/bin/env python3
+"""Deterministic unit tests for Quant Science v5.0 (unittest, stdlib only)."""
+
+from __future__ import annotations
+
+import math
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import discover_candidates as dc
+import market_scanner as ms
+
+
+class TestTechnicalIndicators(unittest.TestCase):
+    def test_rsi_monotonic_bounds(self) -> None:
+        up = [float(10 + i) for i in range(40)]
+        down = [float(100 - i) for i in range(40)]
+        rsi_up = ms.calc_rsi_series(up, 14)
+        rsi_down = ms.calc_rsi_series(down, 14)
+
+        self.assertIsNone(rsi_up[13])
+        self.assertAlmostEqual(rsi_up[-1], 100.0, places=4)
+        self.assertAlmostEqual(rsi_down[-1], 0.0, places=4)
+        for val in rsi_up[14:] + rsi_down[14:]:
+            self.assertGreaterEqual(val, 0.0)
+            self.assertLessEqual(val, 100.0)
+
+    def test_sma_ema_macd(self) -> None:
+        closes = [100.0] * 50 + [102.0 + (i * 2.0) for i in range(15)]
+        sma50 = ms.calc_sma(closes, 50)
+        ema50 = ms.calc_ema(closes, 50)
+        macd = ms.calc_macd(closes)
+
+        self.assertIsNotNone(sma50)
+        self.assertIsNotNone(ema50)
+        self.assertGreater(ema50, sma50)
+        self.assertGreater(macd["line"], 0.0)
+        self.assertGreater(macd["signal"], 0.0)
+
+    def test_atr_and_volatility_sizing(self) -> None:
+        highs = [105.0] * 30
+        lows = [95.0] * 30
+        closes = [100.0] * 30
+        atr = ms.calc_atr(highs, lows, closes, 14)
+        self.assertIsNotNone(atr)
+        self.assertAlmostEqual(atr, 10.0, places=4)
+
+        live_price = 100.0
+        s2 = 90.0
+        atr_macro_sl = max(0.0001, s2 - 0.5 * atr)
+        stop_dist_pct = max(2.0, (live_price - atr_macro_sl) / live_price * 100.0)
+        max_pos_pct = round(min(25.0, max(3.0, (1.5 / stop_dist_pct) * 100.0)), 1)
+        self.assertEqual(atr_macro_sl, 85.0)
+        self.assertEqual(max_pos_pct, 10.0)
+
+    def test_relative_strength_outperform_vs_underperform(self) -> None:
+        btc = [100.0 * (1.0 + 0.001 * i) for i in range(60)]
+        alt_strong = [10.0 * (1.0 + 0.005 * i) for i in range(60)]
+        alt_weak = [10.0 * (1.0 - 0.004 * i) for i in range(60)]
+
+        rs_strong = ms.calc_relative_strength(alt_strong, btc)
+        rs_weak = ms.calc_relative_strength(alt_weak, btc)
+
+        self.assertGreater(rs_strong["rs_7d_pct"], 0.0)
+        self.assertGreater(rs_strong["rs_30d_pct"], 0.0)
+        self.assertTrue(rs_strong["rs_above_ema50"])
+        self.assertLess(rs_weak["rs_7d_pct"], 0.0)
+        self.assertLess(rs_weak["rs_30d_pct"], 0.0)
+        self.assertFalse(rs_weak["rs_above_ema50"])
+
+    def test_bullish_divergence_detection(self) -> None:
+        closes = [
+            100.0, 99.0, 98.0, 97.0, 96.0, 95.0, 94.0, 92.0, 90.0, 88.0,
+            86.0, 84.0, 82.0, 80.0, 79.0, 77.0, 75.0, 73.0, 70.0, 74.0,
+            78.0, 81.0, 83.0, 85.0, 86.0, 84.0, 81.0, 78.0, 75.0, 72.0,
+            70.5, 69.5, 71.0, 73.0, 74.0,
+        ]
+        lows = [c - 0.5 for c in closes]
+        rsi_series = ms.calc_rsi_series(closes, 14)
+        self.assertIsNotNone(rsi_series[18])
+        self.assertIsNotNone(rsi_series[31])
+        self.assertTrue(ms.detect_bullish_divergence(closes, lows, rsi_series))
+
+
+class TestQuantAlphaV4Engines(unittest.TestCase):
+    def test_spot_cvd_and_taker_buy_ratio(self) -> None:
+        candles = []
+        for i in range(30):
+            price = 100.0 - (i * 0.5) if i < 15 else (92.5 + (i - 15) * 0.3 if i < 22 else 94.5 - (i - 22) * 0.5)
+            qv = 1_000_000.0
+            tbq = 420_000.0 if i < 18 else 600_000.0
+            candles.append(
+                {"high": price + 1.0, "low": price - 1.0, "close": price, "quote_volume": qv, "taker_buy_quote": tbq}
+            )
+        cvd = ms.calc_spot_cvd_metrics(candles)
+        self.assertAlmostEqual(cvd["taker_buy_pct_7d"], 60.0, places=1)
+        self.assertGreater(cvd["cvd_net_7d_usd"], 0.0)
+        self.assertTrue(cvd["cvd_absorption"])
+
+    def test_anchored_vwap_calculation(self) -> None:
+        highs = [100.0, 120.0, 110.0, 105.0, 102.0]
+        lows = [90.0, 100.0, 95.0, 92.0, 94.0]
+        closes = [95.0, 115.0, 100.0, 98.0, 100.0]
+        qvols = [100.0, 200.0, 100.0, 100.0, 100.0]
+        avwap = ms.calc_anchored_vwap(highs, lows, closes, qvols)
+        self.assertIsNotNone(avwap["avwap_90d_high"])
+        self.assertIsNotNone(avwap["avwap_52w_low"])
+        self.assertGreater(avwap["avwap_90d_high"], avwap["avwap_52w_low"])
+
+    def test_adx_and_bbw_squeeze(self) -> None:
+        closes = (
+            [200.0 - i * 3.0 for i in range(40)]
+            + [90.0 + (3.0 if i % 2 == 0 else -3.0) for i in range(65)]
+            + [90.0 + (0.15 if i % 2 == 0 else -0.15) for i in range(25)]
+        )
+        highs = [c + (4.0 if idx < 105 else 0.3) for idx, c in enumerate(closes)]
+        lows = [c - (4.0 if idx < 105 else 0.3) for idx, c in enumerate(closes)]
+        res = ms.calc_adx_and_bbw(highs, lows, closes)
+        self.assertIsNotNone(res["adx_14"])
+        self.assertIsNotNone(res["bbw_current"])
+        self.assertTrue(res["bbw_squeeze"])
+        self.assertFalse(res["falling_knife_risk"])
+
+    def test_zscore_and_hurst_exponent(self) -> None:
+        mr_series = []
+        x = 0.0
+        for i in range(99):
+            eps = 2.0 * math.sin(i * 1.7 + 0.3) + 1.5 * math.cos(i * 2.9)
+            x = -0.55 * x + eps
+            mr_series.append(100.0 + x)
+        mr_series.append(88.0)
+
+        trend_series = [100.0 * math.exp(0.015 * i + 0.002 * math.sin(i)) for i in range(100)]
+
+        zh_mr = ms.calc_zscore_and_hurst(mr_series)
+        zh_tr = ms.calc_zscore_and_hurst(trend_series)
+
+        self.assertLess(zh_mr["zscore_50d"], -2.0)
+        self.assertLess(zh_mr["hurst_100d"], 0.46)
+        self.assertEqual(zh_mr["hurst_regime"], "MEAN_REVERTING")
+        self.assertGreater(zh_tr["hurst_100d"], zh_mr["hurst_100d"])
+
+    def test_idiosyncratic_alpha_and_asymmetric_beta(self) -> None:
+        btc = [100.0]
+        alt = [10.0]
+        for i in range(1, 65):
+            jitter = 0.002 * (i % 5)
+            if i % 2 == 1:
+                r_b = -(0.015 + jitter)
+                r_a = -(0.004 + 0.3 * jitter)
+            else:
+                r_b = 0.006 + jitter
+                r_a = 0.016 + 1.5 * jitter
+            btc.append(btc[-1] * (1.0 + r_b))
+            alt.append(alt[-1] * (1.0 + r_a))
+        rs = ms.calc_relative_strength(alt, btc)
+        self.assertGreater(rs["idiosyncratic_alpha_30d_pct"], 0.0)
+        self.assertIsNotNone(rs["downside_beta_60d"])
+        self.assertIsNotNone(rs["upside_beta_60d"])
+        self.assertGreater(rs["asymmetric_beta_ratio"], 1.0)
+
+    def test_walk_forward_backtest_engine(self) -> None:
+        closes = [100.0] * 52
+        closes.extend([97.0, 93.0, 89.0, 86.0, 84.0])
+        for step in range(1, 16):
+            closes.append(84.0 + step * 1.4)
+        closes.extend([101.0, 96.0, 92.0, 88.5, 86.0])
+        for step in range(1, 22):
+            closes.append(86.0 + step * 1.2)
+        highs = [c + 1.5 for c in closes]
+        lows = [c - 1.5 for c in closes]
+
+        bt = ms.run_walk_forward_backtest(highs, lows, closes)
+        self.assertGreaterEqual(bt["bt_signals"], 2)
+        self.assertGreaterEqual(bt["bt_win_rate_pct"], 50.0)
+        self.assertGreater(bt["bt_expectancy_pct"], 0.0)
+        self.assertTrue(bt["bt_positive_edge"])
+
+    def test_pearson_correlation_and_consensus_gate(self) -> None:
+        x = [0.01 * ((i % 5) - 2) for i in range(60)]
+        y_identical = [v * 1.1 for v in x]
+        corr = ms.calc_pearson_corr(x, y_identical)
+        self.assertIsNotNone(corr)
+        self.assertGreater(corr, 0.99)
+
+        high_conv_asset = {
+            "rsi_1d_closed": 31.0,
+            "zscore_50d": -1.8,
+            "cvd_absorption": True,
+            "bullish_divergence": False,
+            "bear_trend_exhausting": True,
+            "falling_knife_risk": False,
+            "taker_buy_pct_7d": 51.5,
+            "idiosyncratic_alpha_30d_pct": 4.2,
+            "rs_higher_low": True,
+            "asymmetric_beta_ratio": 1.3,
+            "hurst_100d": 0.41,
+            "bt_positive_edge": True,
+            "bt_stat_significant": True,
+            "high_corr_penalty": False,
+            "posterior_win_prob_pct": 64.0,
+        }
+        gate = ms.evaluate_consensus_gate(high_conv_asset)
+        self.assertEqual(gate["consensus_count"], 4)
+        self.assertEqual(gate["confidence_tier"], "HIGH_CONVICTION (4/4)")
+
+
+class TestQuantScienceV5Engines(unittest.TestCase):
+    def test_purged_backtest_bootstrap_pvalue_and_epochs(self) -> None:
+        # 4 isolated 1-bar flushes followed by smooth 19-bar rebounds
+        closes = [100.0] * 55
+        for _cycle in range(4):
+            base = closes[-1]
+            closes.append(base - 12.0)
+            for step in range(1, 20):
+                closes.append((base - 12.0) + step * 0.9)
+            closes.extend([closes[-1]] * 10)
+        highs = [c + 1.2 for c in closes]
+        lows = [c - 1.2 for c in closes]
+
+        bt = ms.run_walk_forward_backtest(highs, lows, closes)
+        self.assertGreaterEqual(bt["bt_signals"], 4)
+        self.assertIsNotNone(bt["bt_pvalue"])
+        self.assertIsNotNone(bt["bt_ci95_low_pct"])
+        self.assertIsNotNone(bt["bt_ci95_high_pct"])
+        self.assertLessEqual(bt["bt_ci95_low_pct"], bt["bt_ci95_high_pct"])
+        self.assertGreater(bt["bt_epoch1_ev_pct"], 0.0)
+        self.assertGreater(bt["bt_epoch2_ev_pct"], 0.0)
+        self.assertTrue(bt["bt_regime_stable"])
+
+    def test_bayesian_posterior_win_probability(self) -> None:
+        strong_bull = {
+            "bt_signals": 10,
+            "bt_win_rate_pct": 70.0,
+            "zscore_50d": -2.1,
+            "rsi_1d_closed": 30.0,
+            "cvd_absorption": True,
+            "bullish_divergence": True,
+            "taker_buy_pct_7d": 52.0,
+            "falling_knife_risk": False,
+            "bear_trend_exhausting": True,
+            "bbw_squeeze": True,
+            "idiosyncratic_alpha_30d_pct": 5.0,
+            "hurst_100d": 0.42,
+            "peer_spread_zscore": -1.8,
+            "ou_half_life_days": 12.0,
+            "bt_stat_significant": True,
+            "bt_expectancy_pct": 4.5,
+        }
+        weak_knife = {
+            "bt_signals": 10,
+            "bt_win_rate_pct": 30.0,
+            "zscore_50d": 0.2,
+            "rsi_1d_closed": 45.0,
+            "cvd_absorption": False,
+            "bullish_divergence": False,
+            "taker_buy_pct_7d": 46.0,
+            "falling_knife_risk": True,
+            "bear_trend_exhausting": False,
+            "bbw_squeeze": False,
+            "idiosyncratic_alpha_30d_pct": -6.0,
+            "hurst_100d": 0.62,
+            "peer_spread_zscore": 0.5,
+            "ou_half_life_days": None,
+            "bt_stat_significant": False,
+            "bt_expectancy_pct": -5.0,
+        }
+        res_strong = ms.calc_bayesian_win_probability(strong_bull, fng_val=10, btc_adx=39.0)
+        res_weak = ms.calc_bayesian_win_probability(weak_knife, fng_val=10, btc_adx=39.0)
+        self.assertGreater(res_strong["posterior_win_prob_pct"], 70.0)
+        self.assertLess(res_weak["posterior_win_prob_pct"], 30.0)
+
+    def test_monte_carlo_cvar_and_quarter_kelly(self) -> None:
+        rets = [0.02 if i % 2 == 0 else -0.028 for i in range(80)]
+        asset = {
+            "_log_returns_180d": rets,
+            "posterior_win_prob_pct": 66.0,
+            "max_position_size_pct": 18.0,
+            "falling_knife_risk": False,
+        }
+        mc = ms.calc_monte_carlo_cvar_and_kelly(asset)
+        self.assertIsNotNone(mc["mc_var_95_pct"])
+        self.assertIsNotNone(mc["mc_cvar_95_pct"])
+        self.assertLessEqual(mc["mc_cvar_95_pct"], mc["mc_var_95_pct"])
+        self.assertGreater(mc["kelly_quarter_pct"], 0.0)
+        self.assertGreaterEqual(mc["max_position_size_pct"], 2.5)
+        self.assertLessEqual(mc["max_position_size_pct"], 18.0)
+
+    def test_sector_peer_spread_zscore_and_ou_half_life(self) -> None:
+        # Low-frequency mean-reverting spread (~18d cycle) with sharp final undervaluation
+        base = [0.005 * i for i in range(90)]
+        spread = [0.04 * math.sin(i * 0.35) for i in range(89)] + [-0.08]
+        arb_series = [base[i] + spread[i] for i in range(90)]
+        assets = [
+            {"symbol": "ARB", "benchmark": False, "_log_closes_90d": arb_series},
+            {"symbol": "OP", "benchmark": False, "_log_closes_90d": base},
+            {"symbol": "TIA", "benchmark": False, "_log_closes_90d": base},
+        ]
+        ms.apply_sector_peer_cointegration(assets)
+        arb = assets[0]
+        self.assertEqual(arb["sector_group"], "L2_MODULAR")
+        self.assertLess(arb["peer_spread_zscore"], -1.5)
+        self.assertIsNotNone(arb["ou_half_life_days"])
+        self.assertGreater(arb["ou_half_life_days"], 1.0)
+        self.assertLess(arb["ou_half_life_days"], 20.0)
+
+    def test_ewma_vol_clustering_and_systemic_r2(self) -> None:
+        # Low vol for 53 days, sharp volatility spike in last 7 days
+        closes = [100.0 + (0.2 if i % 2 == 0 else -0.2) for i in range(54)]
+        for i in range(7):
+            closes.append(closes[-1] * (1.05 if i % 2 == 0 else 0.94))
+        ewma = ms.calc_ewma_vol_clustering(closes)
+        self.assertGreater(ewma["vol_clustering_ratio"], 1.3)
+        self.assertGreater(ewma["dca_spacing_multiplier"], 1.3)
+
+        assets = [
+            {"symbol": "AVAX", "benchmark": False, "btc_r2_30d": 0.82, "scores": {"total": 75.0}, "max_position_size_pct": 10.0, "_log_returns_60d": []},
+            {"symbol": "SOL", "benchmark": False, "btc_r2_30d": 0.78, "scores": {"total": 72.0}, "max_position_size_pct": 10.0, "_log_returns_60d": []},
+        ]
+        heat = ms.apply_portfolio_correlation_and_heat(assets, {"positions": []})
+        self.assertAlmostEqual(heat["systemic_absorption_r2"], 0.80, places=3)
+        self.assertTrue(heat["high_systemic_coupling"])
+
+    def test_triple_barrier_time_stop_and_brier_score(self) -> None:
+        wl = {
+            "cooldown_days": 14,
+            "positions": [
+                {
+                    "id": "2026-10-20-ALGO",
+                    "date_added": "2026-10-20",
+                    "symbol": "ALGO",
+                    "name": "Algorand",
+                    "status": "ACTIVE_DCA",
+                    "reference_spot_price": 0.08,
+                    "blended_dca_target": 0.075,
+                    "cut_loss": 0.06,
+                    "tp1": 0.11,
+                    "tp2": 0.14,
+                    "max_hold_days": 25,
+                    "predicted_win_prob": 0.70,
+                },
+                {
+                    "id": "2026-10-01-LINK",
+                    "date_added": "2026-10-01",
+                    "symbol": "LINK",
+                    "name": "Chainlink",
+                    "status": "TP1_HIT",
+                    "reference_spot_price": 9.0,
+                    "blended_dca_target": 8.5,
+                    "cut_loss": 7.0,
+                    "tp1": 11.0,
+                    "tp2": 13.0,
+                    "predicted_win_prob": 0.80,
+                },
+                {
+                    "id": "2026-10-05-NEAR",
+                    "date_added": "2026-10-05",
+                    "symbol": "NEAR",
+                    "name": "NEAR",
+                    "status": "STOPPED_OUT",
+                    "reference_spot_price": 3.5,
+                    "blended_dca_target": 3.2,
+                    "cut_loss": 2.7,
+                    "tp1": 4.2,
+                    "tp2": 5.0,
+                    "predicted_win_prob": 0.30,
+                },
+            ],
+        }
+        assets = {
+            "ALGO": {"price": 0.081, "closed_1d_close": 0.081, "bullish_divergence": False},
+            "LINK": {"price": 11.2, "closed_1d_close": 11.1, "bullish_divergence": False},
+            "NEAR": {"price": 2.6, "closed_1d_close": 2.6, "bullish_divergence": False},
+        }
+        audited, alerts, _, _ = ms.evaluate_portfolio(date(2026, 11, 19), wl, assets)
+        self.assertTrue(any("[TIME-STOP ALERT - ALGO]" in a for a in alerts))
+
+        tel = ms.compute_portfolio_telemetry(audited)
+        # Brier = ((0.8 - 1.0)^2 + (0.3 - 0.0)^2) / 2 = (0.04 + 0.09) / 2 = 0.065
+        self.assertAlmostEqual(tel["brier_score"], 0.065, places=4)
+
+    def test_virtual_real_life_heat_and_cooldown(self) -> None:
+        wl = {
+            "cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-11-12-RENDER",
+                    "date_added": "2026-11-12",
+                    "symbol": "RENDER",
+                    "name": "Render",
+                    "status": "PAPER_TRACKED",
+                    "reference_spot_price": 1.40,
+                    "cut_loss": 1.15,
+                    "tp1": 1.70,
+                    "tp2": 2.20,
+                },
+                {
+                    "id": "2026-11-16-LINK",
+                    "date_added": "2026-11-16",
+                    "symbol": "LINK",
+                    "name": "Chainlink",
+                    "status": "ACTIVE_DCA",
+                    "reference_spot_price": 9.20,
+                    "cut_loss": 6.85,
+                    "tp1": 10.85,
+                    "tp2": 12.40,
+                },
+            ],
+        }
+        assets_list = [
+            {"symbol": "RENDER", "benchmark": False, "btc_r2_30d": 0.5, "scores": {"total": 75.0}, "max_position_size_pct": 10.0, "_log_returns_60d": [0.01 * ((i % 3) - 1) for i in range(30)]},
+            {"symbol": "LINK", "benchmark": False, "btc_r2_30d": 0.5, "scores": {"total": 72.0}, "max_position_size_pct": 10.0, "_log_returns_60d": [0.01 * ((i % 3) - 1) for i in range(30)]},
+        ]
+        heat = ms.apply_portfolio_correlation_and_heat(assets_list, wl)
+        # Every open virtual position enforces real-life 1.5% Portfolio Heat (total = 3.0%) & correlation guard
+        self.assertEqual(heat["current_heat_pct"], 3.0)
+        self.assertEqual(set(heat["active_symbols"]), {"RENDER", "LINK"})
+
+        # After 7 days for RENDER (expired >5d) vs 3 days for LINK (still inside 5d cooldown)
+        assets_map = {
+            "RENDER": {"price": 1.42, "closed_1d_close": 1.42, "bullish_divergence": False},
+            "LINK": {"price": 9.10, "closed_1d_close": 9.10, "bullish_divergence": False},
+        }
+        audited, _, cooldowns, _ = ms.evaluate_portfolio(date(2026, 11, 19), wl, assets_map)
+        self.assertNotIn("RENDER", cooldowns)
+        self.assertIn("LINK", cooldowns)
+        tel = ms.compute_portfolio_telemetry(audited)
+        self.assertEqual(tel["active_count"], 2)
+
+    def test_bayesian_anti_overconfidence_negative_ev_penalty(self) -> None:
+        avax_like = {
+            "bt_signals": 8,
+            "bt_win_rate_pct": 37.5,
+            "bt_expectancy_pct": -4.67,
+            "bt_pvalue": 0.545,
+            "bt_stat_significant": False,
+            "zscore_50d": -2.01,
+            "rsi_1d_closed": 33.05,
+            "cvd_absorption": True,
+            "bullish_divergence": False,
+            "taker_buy_pct_7d": 49.8,
+            "falling_knife_risk": False,
+            "bear_trend_exhausting": True,
+            "bbw_squeeze": False,
+            "idiosyncratic_alpha_30d_pct": 5.76,
+            "hurst_100d": 0.528,
+            "peer_spread_zscore": 0.91,
+            "ou_half_life_days": 3.0,
+        }
+        res = ms.calc_bayesian_win_probability(avax_like, fng_val=10, btc_adx=39.2)
+        self.assertLess(res["posterior_win_prob_pct"], 55.0)
+
+    def test_macro_calendar_stale_detection(self) -> None:
+        near_cal = {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2026-12-01", "name": "FOMC"}]}
+        far_cal = {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2027-01-27", "name": "FOMC"}]}
+        st_near = ms.evaluate_macro_regime(date(2026, 11, 19), near_cal, None, {"value": 30})
+        st_far = ms.evaluate_macro_regime(date(2026, 11, 19), far_cal, None, {"value": 30})
+        self.assertTrue(st_near["calendar_stale"])
+        self.assertFalse(st_far["calendar_stale"])
+
+    def test_algorithmic_dynamic_tp_and_partial_exit_pct(self) -> None:
+        mean_rev_risky = {
+            "price": 10.0,
+            "atr_14": 0.65,
+            "atr_macro_sl": 8.4,
+            "r1_resistance": 11.4,
+            "hvn_price": 11.8,
+            "r2_major_resistance": 13.8,
+            "avwap_90d_high": 14.2,
+            "hurst_100d": 0.43,
+            "vol_clustering_ratio": 1.1,
+            "dca_spacing_multiplier": 1.1,
+            "posterior_win_prob_pct": 45.0,
+            "mc_cvar_95_pct": -36.5,
+            "bt_positive_edge": False,
+            "falling_knife_risk": True,
+        }
+        trending_strong = {
+            "price": 10.0,
+            "atr_14": 0.65,
+            "atr_macro_sl": 8.6,
+            "r1_resistance": 11.6,
+            "hvn_price": 12.0,
+            "r2_major_resistance": 14.5,
+            "avwap_90d_high": 15.0,
+            "hurst_100d": 0.59,
+            "vol_clustering_ratio": 1.0,
+            "dca_spacing_multiplier": 1.0,
+            "posterior_win_prob_pct": 62.0,
+            "mc_cvar_95_pct": -22.0,
+            "bt_positive_edge": True,
+            "falling_knife_risk": False,
+        }
+        plan_mr = ms.calc_algorithmic_execution_plan(mean_rev_risky)
+        plan_tr = ms.calc_algorithmic_execution_plan(trending_strong)
+
+        self.assertGreater(plan_mr["alg_tp1_price"], 10.0)
+        self.assertGreater(plan_mr["alg_tp2_price"], plan_mr["alg_tp1_price"])
+        self.assertGreater(plan_tr["alg_tp2_price"], plan_tr["alg_tp1_price"])
+        self.assertEqual(round(plan_mr["alg_tp1_exit_pct"] + plan_mr["alg_tp2_exit_pct"], 1), 100.0)
+        self.assertEqual(round(plan_tr["alg_tp1_exit_pct"] + plan_tr["alg_tp2_exit_pct"], 1), 100.0)
+        # Mean-reverting high tail risk secures larger TP1 harvest (70%) than trending high conviction (35%)
+        self.assertGreater(plan_mr["alg_tp1_exit_pct"], plan_tr["alg_tp1_exit_pct"])
+        self.assertEqual(plan_mr["alg_tp1_exit_pct"], 70.0)
+        self.assertEqual(plan_tr["alg_tp1_exit_pct"], 35.0)
+
+    def test_benjamini_hochberg_fdr_and_beta_adjusted_cointegration(self) -> None:
+        pool = [
+            {"symbol": "A", "benchmark": False, "bt_pvalue": 0.02, "bt_signals": 12, "bt_expectancy_pct": 3.0, "bt_regime_stable": True},
+            {"symbol": "B", "benchmark": False, "bt_pvalue": 0.15, "bt_signals": 10, "bt_expectancy_pct": 2.0, "bt_regime_stable": True},
+            {"symbol": "C", "benchmark": False, "bt_pvalue": 0.60, "bt_signals": 8, "bt_expectancy_pct": 1.0, "bt_regime_stable": True},
+            {"symbol": "D", "benchmark": False, "bt_pvalue": 0.80, "bt_signals": 8, "bt_expectancy_pct": -1.0, "bt_regime_stable": False},
+        ]
+        ms.apply_benjamini_hochberg_fdr(pool)
+        # Rank 1: 0.02 * 4 / 1 = 0.08 -> significant
+        # Rank 2: 0.15 * 4 / 2 = 0.30 -> suppressed above 0.20 FDR threshold
+        self.assertAlmostEqual(pool[0]["bt_fdr_pvalue"], 0.08, places=3)
+        self.assertTrue(pool[0]["bt_stat_significant"])
+        self.assertAlmostEqual(pool[1]["bt_fdr_pvalue"], 0.30, places=3)
+        self.assertFalse(pool[1]["bt_stat_significant"])
+
+        # Beta-adjusted spread with beta_sec = 1.5 and true stationary AR(1) OU process
+        base = [0.004 * i for i in range(90)]
+        spread: list[float] = []
+        x = 0.0
+        for i in range(89):
+            eps = 0.02 * math.sin(i * 0.65) + 0.01 * math.cos(i * 1.1)
+            x = 0.72 * x + eps
+            spread.append(x)
+        spread.append(-0.09)
+        arb_series = [1.5 * base[i] + spread[i] for i in range(90)]
+        coint_assets = [
+            {"symbol": "ARB", "benchmark": False, "_log_closes_90d": arb_series},
+            {"symbol": "OP", "benchmark": False, "_log_closes_90d": base},
+            {"symbol": "TIA", "benchmark": False, "_log_closes_90d": base},
+        ]
+        ms.apply_sector_peer_cointegration(coint_assets)
+        self.assertLess(coint_assets[0]["peer_spread_zscore"], -1.5)
+        self.assertIsNotNone(coint_assets[0]["coint_tstat"])
+        self.assertLess(coint_assets[0]["coint_tstat"], -2.2)
+        self.assertTrue(coint_assets[0]["coint_stationary"])
+
+    def test_vol_scaled_monte_carlo_and_dynamic_payoff_kelly(self) -> None:
+        rets = [0.02 if i % 2 == 0 else -0.026 for i in range(80)]
+        calm = {
+            "_log_returns_180d": rets,
+            "vol_clustering_ratio": 1.0,
+            "posterior_win_prob_pct": 62.0,
+            "price": 10.0,
+            "alg_cut_loss": 9.0,
+            "alg_tp1_price": 12.0,
+            "alg_tp2_price": 14.0,
+            "alg_tp1_exit_pct": 50.0,
+            "max_position_size_pct": 18.0,
+            "falling_knife_risk": False,
+        }
+        stressed = {**calm, "vol_clustering_ratio": 1.8}
+        mc_calm = ms.calc_monte_carlo_cvar_and_kelly(calm)
+        mc_stress = ms.calc_monte_carlo_cvar_and_kelly(stressed)
+        self.assertEqual(mc_calm["kelly_payoff_b"], 3.0)  # (13 - 10) / (10 - 9) = 3.0
+        self.assertGreater(mc_stress["mc_vol_scale"], mc_calm["mc_vol_scale"])
+        self.assertLess(mc_stress["mc_cvar_95_pct"], mc_calm["mc_cvar_95_pct"])
+
+        no_edge = {**calm, "posterior_win_prob_pct": 20.0}
+        mc_zero = ms.calc_monte_carlo_cvar_and_kelly(no_edge)
+        self.assertEqual(mc_zero["kelly_quarter_pct"], 0.0)
+        self.assertEqual(mc_zero["max_position_size_pct"], 0.0)
+
+    def test_overheated_bull_peak_and_bayesian_overbought_penalty(self) -> None:
+        euphoria_macro = ms.evaluate_macro_regime(
+            date(2026, 11, 20),
+            {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2026-12-09", "name": "FOMC"}]},
+            {"price": 120000.0, "s1_support": 110000.0, "change_24h_pct": 4.2, "rsi_1d_closed": 74.0, "zscore_50d": 2.3},
+            {"value": 82, "delta_1d": 5},
+        )
+        self.assertTrue(euphoria_macro["market_overheated"])
+        self.assertEqual(euphoria_macro["regime"], "OVERHEATED_BULL_PEAK")
+
+        overbought_coin = {
+            "bt_signals": 12,
+            "bt_win_rate_pct": 55.0,
+            "zscore_50d": 1.8,
+            "rsi_1d_closed": 71.0,
+            "cvd_absorption": False,
+            "bullish_divergence": False,
+            "taker_buy_pct_7d": 53.0,
+            "falling_knife_risk": False,
+            "bear_trend_exhausting": False,
+            "bbw_squeeze": False,
+            "idiosyncratic_alpha_30d_pct": 8.0,
+            "hurst_100d": 0.60,
+            "consensus_count": 2,
+            "max_position_size_pct": 3.5,
+            "structure": "Distribution / Overextended",
+        }
+        bayes_ob = ms.calc_bayesian_win_probability(overbought_coin, fng_val=82, btc_adx=30.0)
+        self.assertLess(bayes_ob["posterior_win_prob_pct"], 45.0)
+        overbought_coin.update(bayes_ob)
+        elig_ob = ms.evaluate_trade_eligibility(overbought_coin, euphoria_macro)
+        self.assertFalse(elig_ob["trade_eligible"])
+
+        # Contrast: Healthy Bull-Market Pullback (F&G 58, RSI 44, Z -0.5) remains eligible
+        normal_macro = ms.evaluate_macro_regime(
+            date(2026, 11, 20),
+            {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2026-12-09", "name": "FOMC"}]},
+            {"price": 95000.0, "s1_support": 91000.0, "change_24h_pct": 0.5, "rsi_1d_closed": 52.0, "zscore_50d": 0.2},
+            {"value": 58, "delta_1d": -3},
+        )
+        self.assertFalse(normal_macro["market_overheated"])
+        bull_pullback = {
+            "rsi_1d_closed": 44.0,
+            "zscore_50d": -0.5,
+            "structure": "Consolidation / Range-Bound",
+            "falling_knife_risk": False,
+            "consensus_count": 3,
+            "posterior_win_prob_pct": 61.0,
+            "max_position_size_pct": 5.0,
+        }
+        elig_pb = ms.evaluate_trade_eligibility(bull_pullback, normal_macro)
+        self.assertTrue(elig_pb["trade_eligible"])
+
+
+class TestPortfolioStateMachineAndIO(unittest.TestCase):
+    def _base_watchlist(self) -> dict:
+        return {
+            "cooldown_days": 14,
+            "positions": [
+                {
+                    "id": "2026-11-19-LINK",
+                    "date_added": "2026-11-19",
+                    "symbol": "LINK",
+                    "name": "Chainlink",
+                    "status": "ACTIVE_DCA",
+                    "reference_spot_price": 9.21,
+                    "blended_dca_target": 8.15,
+                    "dca_tranche_1": [8.80, 9.25],
+                    "dca_tranche_2": [7.85, 8.55],
+                    "dca_tranche_3": [7.15, 7.60],
+                    "cut_loss": 6.85,
+                    "tp1": 10.85,
+                    "tp2": 12.40,
+                }
+            ],
+        }
+
+    def test_wick_warning_protects_from_intraday_stopout(self) -> None:
+        wl = self._base_watchlist()
+        assets = {"LINK": {"price": 6.75, "closed_1d_close": 7.10, "bullish_divergence": False}}
+        audited, alerts, _, changed = ms.evaluate_portfolio(date(2026, 11, 20), wl, assets)
+
+        self.assertFalse(changed)
+        self.assertEqual(audited[0]["status"], "ACTIVE_DCA")
+        self.assertTrue(any("[WICK WARNING - LINK]" in a for a in alerts))
+
+    def test_confirmed_1d_close_triggers_stopped_out(self) -> None:
+        wl = self._base_watchlist()
+        assets = {"LINK": {"price": 6.70, "closed_1d_close": 6.80, "bullish_divergence": False}}
+        audited, alerts, _, changed = ms.evaluate_portfolio(date(2026, 11, 20), wl, assets)
+
+        self.assertTrue(changed)
+        self.assertEqual(audited[0]["status"], "STOPPED_OUT")
+        self.assertEqual(wl["positions"][0]["status"], "STOPPED_OUT")
+        self.assertTrue(any("STOPPED_OUT" in a for a in alerts))
+
+    def test_tp1_hit_state_transition_and_telemetry(self) -> None:
+        wl = self._base_watchlist()
+        assets = {"LINK": {"price": 10.95, "closed_1d_close": 10.60, "bullish_divergence": False}}
+        audited, alerts, cooldowns, changed = ms.evaluate_portfolio(date(2026, 11, 20), wl, assets)
+
+        self.assertTrue(changed)
+        self.assertEqual(audited[0]["status"], "TP1_HIT")
+        self.assertIn("LINK", cooldowns)
+        self.assertTrue(any("TARGET TP1" in a for a in alerts))
+
+        tel = ms.compute_portfolio_telemetry(audited)
+        self.assertEqual(tel["total_count"], 1)
+        self.assertEqual(tel["tp_hit_count"], 1)
+        self.assertEqual(tel["win_rate_pct"], 100.0)
+
+    def test_atomic_write_and_json_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sub" / "state.json"
+            payload = {"status": "ok", "items": [1, 2, 3]}
+            ms.save_json(p, payload)
+            self.assertTrue(p.exists())
+            self.assertFalse(p.with_suffix(".json.tmp").exists())
+            self.assertEqual(ms.load_json(p, {}), payload)
+
+    def test_virtual_10k_paper_wallet_partial_tp1_breakeven_and_dca(self) -> None:
+        wallet = ms.default_paper_wallet()
+        wl = {
+            "cooldown_days": 14,
+            "paper_cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-11-19-AVAX",
+                    "date_added": "2026-11-19",
+                    "symbol": "AVAX",
+                    "name": "Avalanche",
+                    "ownership": "PAPER_TRACKED",
+                    "status": "PAPER_TRACKED",
+                    "reference_spot_price": 10.0,
+                    "blended_dca_target": 9.3,
+                    "dca_tranche_1": [9.7, 10.1],
+                    "dca_tranche_2": [8.6, 8.9],
+                    "dca_tranche_3": [7.8, 8.2],
+                    "cut_loss": 7.4,
+                    "tp1": 12.0,
+                    "tp2": 15.0,
+                    "tp1_exit_pct": 50.0,
+                    "sim_alloc_pct": 5.0,
+                    "predicted_win_prob": 0.65,
+                }
+            ],
+        }
+
+        # Day 1: Initializes T1 ($500 * 40% = $200 @ $10 = 20 AVAX), cash = $9,800
+        audited, alerts, _, changed = ms.evaluate_portfolio(
+            date(2026, 11, 19), wl, {"AVAX": {"price": 10.0, "closed_1d_close": 10.0, "bullish_divergence": False}}, paper_wallet=wallet
+        )
+        self.assertTrue(changed)
+        self.assertAlmostEqual(wallet["cash_balance_usd"], 9800.0, places=2)
+        self.assertEqual(wl["positions"][0]["tranches_filled"], [1])
+
+        # Day 2: Dips into DCA T2 ($8.75 <= $8.9) -> buys $175 @ $8.75 = 20 AVAX -> total 40 AVAX, invested $375, avg $9.375
+        audited, alerts, _, changed = ms.evaluate_portfolio(
+            date(2026, 11, 20), wl, {"AVAX": {"price": 8.75, "closed_1d_close": 8.80, "bullish_divergence": False}}, paper_wallet=wallet
+        )
+        self.assertTrue(changed)
+        self.assertAlmostEqual(wallet["cash_balance_usd"], 9625.0, places=2)
+        self.assertEqual(wl["positions"][0]["tranches_filled"], [1, 2])
+        self.assertAlmostEqual(wl["positions"][0]["avg_entry_price"], 9.375, places=4)
+
+        # Day 3: Hits TP1 ($12.00) -> liquidates 50% (20 AVAX @ $12 = $240 proceeds vs $187.50 cost = +$52.50), shifts SL to breakeven $9.375
+        audited, alerts, _, changed = ms.evaluate_portfolio(
+            date(2026, 11, 21), wl, {"AVAX": {"price": 12.00, "closed_1d_close": 11.90, "bullish_divergence": False}}, paper_wallet=wallet
+        )
+        self.assertTrue(changed)
+        self.assertEqual(wl["positions"][0]["status"], "TP1_HIT")
+        self.assertAlmostEqual(wl["positions"][0]["cut_loss"], 9.375, places=4)
+        self.assertAlmostEqual(wallet["cash_balance_usd"], 9865.0, places=2)
+        self.assertAlmostEqual(wallet["realized_profit_usd"], 52.50, places=2)
+
+        # Day 4: 1D Close drops below breakeven SL ($9.20 < $9.375) -> closes remaining 50% runner at breakeven ($9.375) with $0 loss
+        audited, alerts, _, changed = ms.evaluate_portfolio(
+            date(2026, 11, 22), wl, {"AVAX": {"price": 9.15, "closed_1d_close": 9.20, "bullish_divergence": False}}, paper_wallet=wallet
+        )
+        self.assertTrue(changed)
+        self.assertEqual(wl["positions"][0]["runner_status"], "CLOSED_BREAKEVEN")
+        self.assertEqual(wl["positions"][0]["status"], "TP1_HIT")
+        self.assertAlmostEqual(wallet["cash_balance_usd"], 10052.50, places=2)
+        summary = ms.summarize_paper_wallet(date(2026, 11, 22), wallet, audited)
+        self.assertAlmostEqual(summary["total_equity_usd"], 10052.50, places=2)
+        self.assertAlmostEqual(summary["net_realized_pnl_usd"], 52.50, places=2)
+        tel = ms.compute_portfolio_telemetry(audited)
+        self.assertEqual(tel["win_rate_pct"], 100.0)
+        self.assertEqual(tel["active_count"], 0)
+
+    def test_stand_aside_blocks_watchlist_only_from_paper_wallet(self) -> None:
+        wallet = ms.default_paper_wallet()
+        wl = {
+            "cooldown_days": 14,
+            "paper_cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-11-20-AVAX",
+                    "date_added": "2026-11-20",
+                    "symbol": "AVAX",
+                    "name": "Avalanche",
+                    "ownership": "PAPER_TRACKED",
+                    "status": "WATCHLIST_ONLY",
+                    "reference_spot_price": 7.0,
+                    "cut_loss": 5.4,
+                    "tp1": 9.1,
+                    "tp2": 10.8,
+                }
+            ],
+        }
+        audited, _, _, _ = ms.evaluate_portfolio(
+            date(2026, 11, 20),
+            wl,
+            {"AVAX": {"price": 7.0, "closed_1d_close": 7.0, "bullish_divergence": False}},
+            paper_wallet=wallet,
+        )
+        self.assertAlmostEqual(wallet["cash_balance_usd"], 10000.0, places=2)
+        self.assertEqual(len(wallet["trade_history"]), 0)
+        tel = ms.compute_portfolio_telemetry(audited)
+        self.assertEqual(tel["active_count"], 0)
+
+    def test_monthly_discovery_pre_screen_filters(self) -> None:
+        rejects = [
+            {"symbol": "usdt", "id": "tether", "name": "Tether", "current_price": 1.0, "price_change_percentage_24h": 0.01},
+            {"symbol": "steth", "id": "staked-ether", "name": "Lido Staked ETH", "current_price": 1800.0},
+            {"symbol": "pepe", "id": "pepe", "name": "Pepe", "current_price": 0.00001},
+            {"symbol": "aave", "id": "aave", "name": "Aave", "current_price": 180.0},
+            {"symbol": "ondo", "id": "ondo-finance", "name": "Ondo", "current_price": 0.9},
+            {"symbol": "hype", "id": "hyperliquid", "name": "Hyperliquid", "current_price": 25.0},
+        ]
+        for c in rejects:
+            ok, _ = dc.classify_external_pre_screen(c)
+            self.assertFalse(ok, f"Expected reject for {c['symbol']}")
+
+        allows = [
+            {"symbol": "ada", "id": "cardano", "name": "Cardano", "current_price": 0.55},
+            {"symbol": "kas", "id": "kaspa", "name": "Kaspa", "current_price": 0.11},
+            {"symbol": "qnt", "id": "quant-network", "name": "Quant", "current_price": 145.0},
+        ]
+        for c in allows:
+            ok, _ = dc.classify_external_pre_screen(c)
+            self.assertTrue(ok, f"Expected allow for {c['symbol']}")
+
+
+class TestQuantScienceV6Robustness(unittest.TestCase):
+    def test_trailing_stop_profit_lock_and_exit_after_tp1(self) -> None:
+        wallet = ms.default_paper_wallet()
+        wl = {
+            "cooldown_days": 14,
+            "paper_cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-11-18-AVAX",
+                    "date_added": "2026-11-18",
+                    "symbol": "AVAX",
+                    "name": "Avalanche",
+                    "ownership": "PAPER_TRACKED",
+                    "status": "PAPER_TRACKED",
+                    "reference_spot_price": 10.0,
+                    "blended_dca_target": 9.3,
+                    "dca_tranche_1": [9.7, 10.1],
+                    "dca_tranche_2": [8.6, 8.9],
+                    "dca_tranche_3": [7.8, 8.2],
+                    "cut_loss": 7.4,
+                    "tp1": 12.0,
+                    "tp2": 15.0,
+                    "tp1_exit_pct": 50.0,
+                    "sim_alloc_pct": 5.0,
+                    "predicted_win_prob": 0.65,
+                }
+            ],
+        }
+        # Day 1: Init T1 ($200 @ $10 = 20 AVAX)
+        ms.evaluate_portfolio(
+            date(2026, 11, 18),
+            wl,
+            {"AVAX": {"price": 10.0, "closed_1d_close": 10.0, "atr_14": 0.8, "bullish_divergence": False}},
+            paper_wallet=wallet,
+        )
+        # Day 2: Hit TP1 at $12.0 -> 50% sold for +$20 profit, SL -> $10.0 breakeven
+        ms.evaluate_portfolio(
+            date(2026, 11, 19),
+            wl,
+            {"AVAX": {"price": 12.0, "closed_1d_close": 11.9, "atr_14": 0.8, "bullish_divergence": False}},
+            paper_wallet=wallet,
+        )
+        self.assertEqual(wl["positions"][0]["status"], "TP1_HIT")
+        self.assertAlmostEqual(wl["positions"][0]["cut_loss"], 10.0, places=4)
+
+        # Day 3: Rally to $14.0 (>=50% between TP1=12 and TP2=15, trigger=13.5) -> ratchets cut_loss > TP1 ($12.0)
+        _, alerts3, _, changed3 = ms.evaluate_portfolio(
+            date(2026, 11, 20),
+            wl,
+            {"AVAX": {"price": 14.0, "closed_1d_close": 13.8, "atr_14": 0.8, "bullish_divergence": False}},
+            paper_wallet=wallet,
+        )
+        self.assertTrue(changed3)
+        self.assertTrue(wl["positions"][0]["trailing_stop_active"])
+        self.assertGreater(wl["positions"][0]["cut_loss"], 12.0)
+        self.assertEqual(wl["positions"][0]["runner_status"], "RUNNER_TRAILING_PROFIT_LOCKED")
+        self.assertTrue(any("[TRAILING STOP LOCK - AVAX]" in a for a in alerts3))
+
+        # Day 4: Closed 1D pulls back below trailing stop ($12.80) -> closes runner at profit (> TP1)
+        trail_px = wl["positions"][0]["cut_loss"]
+        _, alerts4, _, changed4 = ms.evaluate_portfolio(
+            date(2026, 11, 21),
+            wl,
+            {"AVAX": {"price": 12.4, "closed_1d_close": 12.5, "atr_14": 0.8, "bullish_divergence": False}},
+            paper_wallet=wallet,
+        )
+        self.assertTrue(changed4)
+        self.assertEqual(wl["positions"][0]["runner_status"], "CLOSED_TRAILING_PROFIT")
+        self.assertEqual(wallet["trailing_profit_exits_count"], 1)
+        self.assertGreater(wallet["net_realized_pnl_usd"], 40.0)
+        self.assertEqual(wl["positions"][0]["post_mortem"]["exit_action"], "SELL_TRAILING_PROFIT_RUNNER")
+        self.assertGreaterEqual(wl["positions"][0]["post_mortem"]["exit_price"], trail_px)
+        self.assertTrue(any("RUNNER TRAILING PROFIT EXIT" in a for a in alerts4))
+
+    def test_sector_exposure_cap_and_drawdown_circuit_breaker(self) -> None:
+        wl = {
+            "cooldown_days": 5,
+            "positions": [
+                {"id": "1-SOL", "symbol": "SOL", "status": "ACTIVE_DCA"},
+                {"id": "2-NEAR", "symbol": "NEAR", "status": "ACTIVE_DCA"},
+            ],
+        }
+        wallet_dd = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-11-19", "equity_usd": 10000.0, "roi_pct": 0.0},
+                {"date": "2026-11-20", "equity_usd": 9450.0, "roi_pct": -5.5},
+            ],
+        }
+        assets = [
+            {
+                "symbol": "AVAX",
+                "benchmark": False,
+                "btc_r2_30d": 0.5,
+                "mc_cvar_95_pct": -30.0,
+                "scores": {"total": 78.0},
+                "max_position_size_pct": 10.0,
+                "rsi_1d_closed": 35.0,
+                "zscore_50d": -1.6,
+                "consensus_count": 3,
+                "posterior_win_prob_pct": 62.0,
+                "falling_knife_risk": False,
+                "structure": "Accumulation",
+                "_log_returns_60d": [0.01 * ((i % 3) - 1) for i in range(40)],
+            },
+            {
+                "symbol": "QNT",
+                "benchmark": False,
+                "btc_r2_30d": 0.4,
+                "mc_cvar_95_pct": -24.0,
+                "scores": {"total": 76.0},
+                "max_position_size_pct": 8.0,
+                "rsi_1d_closed": 36.0,
+                "zscore_50d": -1.4,
+                "consensus_count": 3,
+                "posterior_win_prob_pct": 65.0,
+                "falling_knife_risk": False,
+                "structure": "Accumulation",
+                "_log_returns_60d": [0.01 * ((i % 3) - 1) for i in range(40)],
+            },
+        ]
+        heat = ms.apply_portfolio_correlation_and_heat(assets, wl, paper_wallet=wallet_dd)
+        self.assertTrue(heat["circuit_breaker_active"])
+        self.assertAlmostEqual(heat["circuit_breaker_drawdown_pct"], -5.5, places=2)
+        self.assertEqual(heat["sector_counts"].get("L1_HIGH_PERF"), 2)
+
+        avax, qnt = assets[0], assets[1]
+        self.assertTrue(avax["sector_cap_exceeded"])
+        self.assertFalse(qnt["sector_cap_exceeded"])
+        # Drawdown circuit breaker halves QNT max_position_size_pct (8.0 -> 4.0)
+        self.assertAlmostEqual(qnt["max_position_size_pct"], 4.0, places=1)
+
+        macro_ok = {"macro_blackout": False, "btc_risk_off": False, "market_overheated": False}
+        elig_avax = ms.evaluate_trade_eligibility(avax, macro_ok)
+        elig_qnt = ms.evaluate_trade_eligibility(qnt, macro_ok)
+        self.assertFalse(elig_avax["trade_eligible"])
+        self.assertTrue(any("Sector Cap" in r for r in elig_avax["eligibility_reject_reasons"]))
+        self.assertTrue(elig_qnt["trade_eligible"])
+
+    def test_bayesian_self_calibration_shrinkage(self) -> None:
+        wl_overconfident = {
+            "positions": [
+                {"status": "STOPPED_OUT", "predicted_win_prob": 0.72},
+                {"status": "STOPPED_OUT", "predicted_win_prob": 0.70},
+                {"status": "STOPPED_OUT", "predicted_win_prob": 0.68},
+                {"status": "STOPPED_OUT", "predicted_win_prob": 0.74},
+                {"status": "TP1_HIT", "predicted_win_prob": 0.66},
+            ]
+        }
+        cal = ms.calc_bayesian_calibration_adjustment(wl_overconfident)
+        self.assertEqual(cal["resolved_count"], 5)
+        self.assertEqual(cal["actual_win_rate_pct"], 20.0)
+        self.assertEqual(cal["mean_pred_pct"], 70.0)
+        self.assertEqual(cal["status"], "OVERCONFIDENT_SHRUNK")
+        self.assertLess(cal["calibration_shift_pct"], -5.0)
+
+        asset = {"bt_signals": 6, "bt_win_rate_pct": 60.0, "zscore_50d": -1.6, "rsi_1d_closed": 34.0}
+        uncal = ms.calc_bayesian_win_probability(asset, fng_val=30, btc_adx=25.0)
+        shrunk = ms.calc_bayesian_win_probability(
+            asset, fng_val=30, btc_adx=25.0, calibration_shift_pct=cal["calibration_shift_pct"]
+        )
+        self.assertLess(shrunk["posterior_win_prob_pct"], uncal["posterior_win_prob_pct"])
+
+    def test_derivatives_long_crowding_and_microstructure_hard_gate(self) -> None:
+        crowded_macro = ms.evaluate_macro_regime(
+            date(2026, 11, 20),
+            {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2027-01-27", "name": "FOMC"}]},
+            {"price": 105000.0, "s1_support": 98000.0, "change_24h_pct": 2.0, "rsi_1d_closed": 67.5, "zscore_50d": 1.4},
+            {"value": 69, "delta_1d": 4},
+            external_macro={"btc_dominance_pct": 58.2, "stable_dominance_pct": 7.1, "btc_funding_rate_pct": 0.06, "derivatives_crowding": "LONG_CROWDED_EUPHORIA"},
+        )
+        self.assertTrue(crowded_macro["market_overheated"])
+        self.assertEqual(crowded_macro["regime"], "OVERHEATED_BULL_PEAK")
+
+        bad_micro = {
+            "symbol": "TEST",
+            "trade_eligible": True,
+            "eligibility_reject_reasons": [],
+            "orderbook": {"spread_bps": 48.0, "bid_depth_2pct_usd": 12000.0},
+            "entry_4h": {"intraday_4h_waterfall": True, "ret_12h_pct": -7.2, "rsi_4h": 18.0},
+            "tvl_trend": {"organic_tvl_delta_30d_pct": -20.0},
+        }
+        ms.apply_microstructure_hard_gate(bad_micro)
+        self.assertTrue(bad_micro["microstructure_gate_reject"])
+        self.assertFalse(bad_micro["trade_eligible"])
+        self.assertEqual(len(bad_micro["eligibility_reject_reasons"]), 4)
+
+    def test_auto_paper_daily_registration_and_fee_accounting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_base = ms.BASE_DIR
+            ms.BASE_DIR = Path(tmp)
+            (Path(tmp) / "reports").mkdir(parents=True, exist_ok=True)
+            try:
+                wallet = ms.default_paper_wallet()
+                wl = {"cooldown_days": 14, "paper_cooldown_days": 5, "positions": []}
+                cand = {
+                    "coingecko_id": "quant-network",
+                    "symbol": "QNT",
+                    "binance_symbol": "QNTUSDT",
+                    "name": "Quant",
+                    "sector_group": "L1_ENTERPRISE_PAY",
+                    "price": 100.0,
+                    "circ_ratio_pct": 80.5,
+                    "posterior_win_prob_pct": 70.0,
+                    "max_position_size_pct": 4.0,
+                    "confidence_tier": "HIGH_CONVICTION (4/4)",
+                    "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+                    "shariah_note": "Pure interoperability utility",
+                    "scores": {"total": 76.0},
+                    "alg_blended_dca": 93.0,
+                    "alg_dca1": [97.5, 100.5],
+                    "alg_dca2": [92.5, 96.0],
+                    "alg_dca3": [87.0, 91.0],
+                    "alg_cut_loss": 82.0,
+                    "alg_tp1_price": 115.0,
+                    "alg_tp2_price": 135.0,
+                    "alg_tp1_exit_pct": 50.0,
+                    "entry_4h": {"entry_4h_status": "STABILIZING"},
+                    "orderbook": {"spread_bps": 4.5, "bid_depth_2pct_usd": 150000.0},
+                }
+                alerts: list[str] = []
+                cfg = {**ms.DEFAULT_CONFIG, "max_active_paper_positions": 1}
+                second_cand = {**cand, "symbol": "NEAR", "coingecko_id": "near", "binance_symbol": "NEARUSDT", "name": "NEAR"}
+
+                added = ms.auto_register_daily_paper_picks(
+                    date(2026, 11, 20),
+                    [cand, second_cand],
+                    wl,
+                    wallet,
+                    {"QNT": cand, "NEAR": second_cand},
+                    cfg,
+                    alerts,
+                )
+                self.assertEqual(added, 1)
+                self.assertEqual(len(wl["positions"]), 1)
+                self.assertEqual(wl["positions"][0]["symbol"], "QNT")
+                self.assertTrue(wl["positions"][0]["auto_registered"])
+                # Budget = 4% of $10k = $400; T1 = 40% = $160; Fee at 12.5 bps = $0.20
+                self.assertAlmostEqual(wallet["cash_balance_usd"], 9840.0, places=2)
+                self.assertAlmostEqual(wallet["total_fees_paid_usd"], 0.20, places=2)
+                summary = ms.summarize_paper_wallet(
+                    date(2026, 11, 20),
+                    wallet,
+                    [{"cost_basis_remaining_usd": 160.0, "unrealized_value_usd": 160.0}],
+                )
+                self.assertAlmostEqual(summary["total_equity_usd"], 10000.0, places=2)
+                self.assertAlmostEqual(summary["net_after_fees_equity_usd"], 9999.80, places=2)
+            finally:
+                ms.BASE_DIR = orig_base
+
+
+class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
+    def test_wyckoff_sfp_and_poc_capitulation_avwap(self) -> None:
+        bars = [
+            {
+                "open": 101.0,
+                "high": 103.0,
+                "low": 100.0 + (i % 3) * 0.4,
+                "close": 101.5,
+                "quote_volume": 1000.0,
+            }
+            for i in range(35)
+        ]
+        bars_sfp = bars + [
+            {
+                "open": 100.4,
+                "high": 102.0,
+                "low": 95.0,
+                "close": 101.2,
+                "quote_volume": 2200.0,
+            }
+        ]
+        res = ms.calc_wyckoff_sfp(bars_sfp)
+        self.assertTrue(res["wyckoff_sfp_bullish"])
+        self.assertEqual(res["sfp_sweep_level"], 100.0)
+        self.assertGreaterEqual(res["sfp_wick_ratio"], 1.5)
+        self.assertGreaterEqual(res["sfp_vol_ratio"], 1.5)
+
+        bars_no_sfp = bars + [
+            {
+                "open": 100.8,
+                "high": 102.0,
+                "low": 100.2,
+                "close": 101.2,
+                "quote_volume": 2200.0,
+            }
+        ]
+        self.assertFalse(ms.calc_wyckoff_sfp(bars_no_sfp)["wyckoff_sfp_bullish"])
+
+        # POC Migration (60D prior ~90 -> recent 30D ~102) + Capitulation AVWAP reclaim
+        highs, lows, closes, qvols = [], [], [], []
+        for i in range(90):
+            if i < 60:
+                highs.append(91.0)
+                lows.append(89.0)
+                closes.append(90.0)
+                qvols.append(5000.0)
+            elif i == 70:
+                highs.append(86.0)
+                lows.append(84.0)
+                closes.append(85.0)
+                qvols.append(50000.0)
+            elif i < 89:
+                highs.append(103.0)
+                lows.append(101.0)
+                closes.append(102.0)
+                qvols.append(8000.0)
+            else:
+                highs.append(106.0)
+                lows.append(104.0)
+                closes.append(105.0)
+                qvols.append(9000.0)
+
+        poc = ms.calc_poc_migration_and_avwap_band(highs, lows, closes, qvols)
+        self.assertIsNotNone(poc["poc_migration_pct"])
+        self.assertGreater(poc["poc_migration_pct"], 2.0)
+        self.assertTrue(poc["poc_accumulation_shift"])
+        self.assertTrue(poc["avwap_cap_reclaimed"])
+
+    def test_ttm_squeeze_and_kaufman_er(self) -> None:
+        up_c = [100.0 + float(i) for i in range(20)]
+        up_res = ms.calc_ttm_squeeze_and_kaufman_er(up_c, up_c, up_c)
+        self.assertEqual(up_res["kaufman_er_14"], 1.0)
+
+        chop_c = [100.0 + (2.0 if i % 2 else 0.0) for i in range(20)]
+        chop_res = ms.calc_ttm_squeeze_and_kaufman_er(chop_c, chop_c, chop_c)
+        self.assertLessEqual(chop_res["kaufman_er_14"], 0.15)
+
+        # Squeeze-to-fire: tight BB (< KC) across recent bars, then breakout expansion on final bar
+        highs = [100.2] * 44 + [140.5]
+        lows = [99.8] * 44 + [139.5]
+        closes = [100.0] * 44 + [140.0]
+        sqz = ms.calc_ttm_squeeze_and_kaufman_er(highs, lows, closes)
+        self.assertFalse(sqz["ttm_squeeze_on"])
+        self.assertTrue(sqz["ttm_squeeze_fired_bull"])
+        self.assertEqual(sqz["ttm_squeeze_state"], "BULL_FIRE")
+        self.assertGreater(sqz["ttm_momentum_slope"], 0.0)
+
+    def test_deflated_sharpe_ratio_and_fdr_multi_trial(self) -> None:
+        rets = [0.04, -0.02, 0.03, -0.01, 0.05, -0.02, 0.04, 0.02, 0.03, -0.01]
+        dsr_1 = ms.calc_deflated_sharpe_ratio(rets, n_trials=1)
+        dsr_28 = ms.calc_deflated_sharpe_ratio(rets, n_trials=28)
+        self.assertGreater(dsr_1["bt_trade_sharpe"], 0.0)
+        self.assertGreater(dsr_1["bt_trade_sortino"], 0.0)
+        self.assertGreater(dsr_1["bt_dsr_prob"], dsr_28["bt_dsr_prob"])
+
+        strong = {
+            "symbol": "STRONG",
+            "bt_pvalue": 0.005,
+            "bt_signals": 8,
+            "bt_expectancy_pct": 3.5,
+            "bt_regime_stable": True,
+            "bt_trade_sharpe": 1.8,
+            "bt_skew": 0.1,
+            "bt_kurtosis": 3.0,
+            "bt_dsr_prob": 0.99,
+        }
+        weak_dsr = {
+            "symbol": "WEAKDSR",
+            "bt_pvalue": 0.18,
+            "bt_signals": 8,
+            "bt_expectancy_pct": 0.6,
+            "bt_regime_stable": True,
+            "bt_trade_sharpe": 0.12,
+            "bt_skew": 0.0,
+            "bt_kurtosis": 3.0,
+            "bt_dsr_prob": 0.63,
+        }
+        tail = {
+            "symbol": "TAIL",
+            "bt_pvalue": 0.70,
+            "bt_signals": 6,
+            "bt_expectancy_pct": 0.1,
+            "bt_regime_stable": True,
+            "bt_trade_sharpe": 0.05,
+            "bt_skew": 0.0,
+            "bt_kurtosis": 3.0,
+            "bt_dsr_prob": 0.55,
+        }
+        prior_weak_dsr = weak_dsr["bt_dsr_prob"]
+        ms.apply_benjamini_hochberg_fdr([strong, weak_dsr, tail])
+        self.assertTrue(strong["bt_stat_significant"])
+        self.assertLess(weak_dsr["bt_dsr_prob"], prior_weak_dsr)
+        self.assertFalse(weak_dsr["bt_stat_significant"])
+
+    def test_crypto_3factor_alpha_ols(self) -> None:
+        t_len = 50
+        btc_r = [0.025 * math.sin(t * 0.41) + 0.008 * math.cos(t * 0.23) for t in range(t_len)]
+        l1_wave = [0.018 * math.sin(t * 0.87) for t in range(t_len)]
+        defi_wave = [-0.016 * math.cos(t * 0.63) for t in range(t_len)]
+
+        def _mk(sym: str, sec: str, alpha_d: float, b_mkt: float, b_sec: float, phase: float, bench: bool = False) -> dict[str, Any]:
+            sec_sig = l1_wave if sec == "L1_SMART_CONTRACTS" else defi_wave
+            rets = (
+                btc_r
+                if bench
+                else [
+                    alpha_d
+                    + b_mkt * btc_r[t]
+                    + b_sec * sec_sig[t]
+                    + 0.002 * math.sin(t * 1.7 + phase)
+                    for t in range(t_len)
+                ]
+            )
+            return {
+                "symbol": sym,
+                "sector_group": sec,
+                "benchmark": bench,
+                "_log_returns_60d": rets,
+            }
+
+        assets = [
+            _mk("BTC", "CORE_L1_BENCHMARK", 0.0, 1.0, 0.0, 0.0, bench=True),
+            _mk("ALT_POS", "L1_SMART_CONTRACTS", 0.008, 1.05, 0.8, 0.2),
+            _mk("ALT_NEG", "L1_SMART_CONTRACTS", -0.008, 0.95, 0.6, 1.1),
+            _mk("L1_PEER1", "L1_SMART_CONTRACTS", 0.001, 1.0, 1.0, 2.3),
+            _mk("L1_PEER2", "L1_SMART_CONTRACTS", -0.001, 1.0, 1.0, 3.4),
+            _mk("DEFI_A", "DEFI_DEX_ORACLE", 0.0, 0.9, 1.0, 4.1),
+            _mk("DEFI_B", "DEFI_DEX_ORACLE", 0.0, 1.1, 1.0, 5.2),
+        ]
+        ms.apply_crypto_3factor_alpha(assets)
+        pos = next(a for a in assets if a["symbol"] == "ALT_POS")
+        neg = next(a for a in assets if a["symbol"] == "ALT_NEG")
+        self.assertGreater(pos["ff3_alpha_annual_pct"], 50.0)
+        self.assertTrue(pos["ff3_pure_alpha_positive"])
+        self.assertLess(neg["ff3_alpha_annual_pct"], -50.0)
+        self.assertGreaterEqual(pos["ff3_r2"], 0.0)
+        self.assertLessEqual(pos["ff3_r2"], 1.0)
+
+    def test_left_tail_corr_and_mahalanobis_turbulence(self) -> None:
+        btc_r, active_r, cand_r, eth_r = [], [], [], []
+        for t in range(60):
+            if t % 5 == 0:
+                crash = -0.06 - 0.002 * (t // 5)
+                btc_r.append(crash)
+                active_r.append(crash * 1.3)
+                cand_r.append(crash * 1.4)
+                eth_r.append(crash * 1.1)
+            else:
+                btc_r.append(0.006 * math.sin(t * 0.7))
+                osc = 0.025 if (t % 2 == 0) else -0.025
+                active_r.append(osc + 0.002 * math.cos(t * 0.5))
+                cand_r.append(-osc + 0.002 * math.sin(t * 0.3))
+                eth_r.append(0.005 * math.cos(t * 0.9))
+
+        pearson_full = ms.calc_pearson_corr(cand_r, active_r)
+        tail_c = ms.calc_left_tail_corr(cand_r, active_r, btc_rets=btc_r)
+        self.assertIsNotNone(pearson_full)
+        self.assertLess(pearson_full, 0.85)
+        self.assertIsNotNone(tail_c)
+        self.assertGreaterEqual(tail_c, 0.85)
+
+        def _base_asset(sym: str, rets: list[float], cap: float) -> dict[str, Any]:
+            return {
+                "symbol": sym,
+                "market_cap": cap,
+                "sector_group": "L1_SMART_CONTRACTS",
+                "scores": {"total": 70.0, "technical": 25.0, "tokenomics": 20.0, "onchain": 15.0, "liquidity": 10.0},
+                "max_position_size_pct": 10.0,
+                "_log_returns_60d": list(rets),
+                "mc_cvar_95_pct": -15.0,
+            }
+
+        wl = {
+            "positions": [
+                {
+                    "symbol": "SOL",
+                    "status": "PAPER_TRACKED",
+                    "sim_alloc_pct": 5.0,
+                }
+            ]
+        }
+        assets_tail = [
+            _base_asset("BTC", btc_r, 1e12),
+            _base_asset("SOL", active_r, 8e10),
+            _base_asset("AVAX", cand_r, 2e10),
+        ]
+        cfg_no_turb = {**ms.DEFAULT_CONFIG, "turbulence_percentile_threshold": 101.0}
+        ms.apply_portfolio_correlation_and_heat(assets_tail, wl, config=cfg_no_turb)
+        cand_obj = next(a for a in assets_tail if a["symbol"] == "AVAX")
+        self.assertFalse(cand_obj["high_corr_penalty"])
+        self.assertTrue(cand_obj["high_tail_corr_penalty"])
+        self.assertEqual(cand_obj["scores"]["total"], 68.5)
+        self.assertEqual(cand_obj["max_position_size_pct"], 8.0)
+
+        # Multivariate Mahalanobis Turbulence shock test on calm baseline + severe dispersion spike on day 49
+        r_btc = [0.004 * math.sin(t * 0.5) for t in range(49)] + [-0.18]
+        r_eth = [0.004 * math.cos(t * 0.7) for t in range(49)] + [0.16]
+        r_sol = [0.005 * math.sin(t * 1.1) for t in range(49)] + [-0.22]
+        r_avax = [0.005 * math.cos(t * 1.3) for t in range(49)] + [0.20]
+        assets_turb = [
+            _base_asset("BTC", r_btc, 1e12),
+            _base_asset("ETH", r_eth, 4e11),
+            _base_asset("SOL", r_sol, 8e10),
+            _base_asset("AVAX", r_avax, 2e10),
+        ]
+        turb = ms.calc_mahalanobis_turbulence(assets_turb, threshold_pct=92.0)
+        self.assertGreater(turb["turbulence_index"], 2.2)
+        self.assertGreaterEqual(turb["turbulence_percentile"], 92.0)
+        self.assertTrue(turb["turbulence_shock"])
+
+        heat_turb = ms.apply_portfolio_correlation_and_heat(
+            assets_turb, {"positions": []}, config={**ms.DEFAULT_CONFIG, "turbulence_alloc_multiplier": 0.70}
+        )
+        self.assertTrue(heat_turb["turbulence_shock"])
+        cand_turb = next(a for a in assets_turb if a["symbol"] == "ETH")
+        self.assertTrue(cand_turb["turbulence_haircut_applied"])
+        self.assertEqual(cand_turb["max_position_size_pct"], 7.0)
+
+    def test_dynamic_ou_hold_days_and_spearman_rank_ic_adaptive_weights(self) -> None:
+        base_asset = {
+            "price": 100.0,
+            "dca_spacing_multiplier": 1.0,
+            "atr_macro_sl": 82.0,
+            "atr_14": 4.0,
+            "hurst_100d": 0.45,
+            "vol_clustering_ratio": 1.0,
+            "posterior_win_prob_pct": 58.0,
+            "bt_positive_edge": True,
+        }
+        p_mid = ms.calc_algorithmic_execution_plan({**base_asset, "coint_stationary": True, "ou_half_life_days": 4.5})
+        p_min = ms.calc_algorithmic_execution_plan({**base_asset, "coint_stationary": True, "ou_half_life_days": 2.0})
+        p_def = ms.calc_algorithmic_execution_plan({**base_asset, "ou_half_life_days": None})
+        self.assertEqual(p_mid["alg_max_hold_days"], 14)
+        self.assertEqual(p_min["alg_max_hold_days"], 10)
+        self.assertEqual(p_def["alg_max_hold_days"], 25)
+
+        today = date(2026, 11, 20)
+        with tempfile.TemporaryDirectory() as tmp:
+            hist_path = Path(tmp) / "scans_history.jsonl"
+            syms = [f"COIN{i}" for i in range(8)]
+            lines_clean = []
+            for idx in range(19):
+                snap_dt = today - ms.timedelta(days=38 - idx)
+                snap_scores = {}
+                for rank_i, sym in enumerate(syms):
+                    base_p = 100.0 * ((1.0 + 0.005 * (rank_i + 1)) ** idx)
+                    snap_scores[sym] = {
+                        "price": round(base_p, 4),
+                        "total": float(20 + rank_i * 7),
+                        "technical": float(6 + rank_i * 3.5),
+                        "tokenomics": 15.0 + float(rank_i % 3),
+                        "onchain": 12.0 + float((rank_i + 1) % 3),
+                        "liquidity": float(14.0 - rank_i),
+                    }
+                lines_clean.append(ms.json.dumps({"date": snap_dt.isoformat(), "asset_scores": snap_scores}))
+            hist_path.write_text("\n".join(lines_clean) + "\n", encoding="utf-8")
+
+            live_assets = {
+                sym: {"price": 100.0 * ((1.0 + 0.005 * (i + 1)) ** 25)}
+                for i, sym in enumerate(syms)
+            }
+            ic_res = ms.calc_spearman_rank_ic_and_weights(today, live_assets, history_path=hist_path)
+            self.assertGreaterEqual(ic_res["snapshots_evaluated"], 10)
+            self.assertGreater(ic_res["pillar_rank_ics"]["technical"], 0.0)
+            self.assertLess(ic_res["pillar_rank_ics"]["liquidity"], 0.0)
+            self.assertGreater(ic_res["pillar_weights"]["technical"], ic_res["pillar_weights"]["liquidity"])
+
+            mock_score_asset = {
+                "price": 100.0,
+                "rsi_1d_closed": 34.0,
+                "rsi_1w": 42.0,
+                "s1_support": 98.0,
+                "high_52w": 150.0,
+                "circ_ratio_pct": 80.0,
+                "max_supply": 1_000_000,
+                "market_cap": 1_000_000_000,
+                "fdv": 1_100_000_000,
+                "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+                "defillama_tvl": 50_000_000,
+                "fees_30d": 1_000_000,
+                "fees_7d": 300_000,
+                "volume_24h": 40_000_000,
+                "hvn_price": 99.0,
+            }
+            sc_base = ms.compute_scores(mock_score_asset)
+            sc_ic = ms.compute_scores(mock_score_asset, pillar_weights=ic_res["pillar_weights"])
+            self.assertNotEqual(sc_base["total"], sc_ic["total"])
+
+    def test_bootstrap_discovery_triggers_on_empty_universe_and_zero_reset(self) -> None:
+        today_normal = date(2026, 11, 20)
+        today_first = date(2026, 12, 1)
+        cfg = {**ms.DEFAULT_CONFIG, "run_monthly_discovery_on_day": 1}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            h_path = tpath / "scans_history.jsonl"
+            j_path = tpath / "trade_journal.jsonl"
+            d_path = tpath / "discovery_latest.json"
+
+            # 1. Empty universe & benchmark-only universe always trigger
+            ok1, r1 = ms.needs_bootstrap_discovery(
+                today_normal, {"positions": [{"symbol": "TRX"}]}, cfg, universe=[], history_path=h_path, journal_path=j_path, discovery_path=d_path
+            )
+            self.assertTrue(ok1)
+            self.assertIn("UNIVERSE kosong", r1)
+
+            ok2, _ = ms.needs_bootstrap_discovery(
+                today_normal,
+                {"positions": [{"symbol": "TRX"}]},
+                cfg,
+                universe=[{"symbol": "BTC", "benchmark": True}],
+                history_path=h_path,
+                journal_path=j_path,
+                discovery_path=d_path,
+            )
+            self.assertTrue(ok2)
+
+            # 2. Full 0-reset (watchlist, scans_history, trade_journal all empty) triggers even if discovery_latest & UNIVERSE exist
+            d_path.write_text(ms.json.dumps({"generated_at": "2026-11-19T08:00:00+03:00"}), encoding="utf-8")
+            ok3, r3 = ms.needs_bootstrap_discovery(
+                today_normal, {"positions": []}, cfg, history_path=h_path, journal_path=j_path, discovery_path=d_path
+            )
+            self.assertTrue(ok3)
+            self.assertIn("Reset total dari 0", r3)
+
+            # 3. Normal day with existing history & discovery snapshot does NOT trigger
+            h_path.write_text(ms.json.dumps({"date": "2026-11-19"}) + "\n", encoding="utf-8")
+            ok4, _ = ms.needs_bootstrap_discovery(
+                today_normal, {"positions": []}, cfg, history_path=h_path, journal_path=j_path, discovery_path=d_path
+            )
+            self.assertFalse(ok4)
+
+            # 4. Day 1 monthly schedule triggers when not yet run on Day 1
+            ok5, r5 = ms.needs_bootstrap_discovery(
+                today_first, {"positions": []}, cfg, history_path=h_path, journal_path=j_path, discovery_path=d_path
+            )
+            self.assertTrue(ok5)
+            self.assertIn("bulanan", r5.lower())
+
+    def test_telegram_html_formatter_virtual_allocation_and_floating_pnl(self) -> None:
+        audited_pos = [
+            {
+                "symbol": "TRX",
+                "name": "TRON",
+                "ownership": "PAPER_TRACKED",
+                "status": "PAPER_TRACKED",
+                "tranches_filled": [1],
+                "days_since_added": 2,
+                "max_hold_days": 16,
+                "sim_alloc_pct": 25.0,
+                "invested_usd": 1000.0,
+                "cost_basis_remaining_usd": 1000.0,
+                "unrealized_value_usd": 1125.0,
+                "unrealized_pnl_usd": 125.0,
+                "floating_pnl_pct": 12.5,
+                "avg_entry_price": 0.30,
+                "live_price": 0.3375,
+                "cut_loss": 0.26,
+                "tp1": 0.36,
+                "tp2": 0.42,
+            },
+            {
+                "symbol": "NEAR",
+                "name": "NEAR Protocol",
+                "ownership": "PAPER_TRACKED",
+                "status": "PAPER_TRACKED",
+                "tranches_filled": [1],
+                "days_since_added": 1,
+                "max_hold_days": 20,
+                "sim_alloc_pct": 15.0,
+                "invested_usd": 600.0,
+                "cost_basis_remaining_usd": 600.0,
+                "unrealized_value_usd": 540.0,
+                "unrealized_pnl_usd": -60.0,
+                "floating_pnl_pct": -10.0,
+                "avg_entry_price": 4.00,
+                "live_price": 3.60,
+                "cut_loss": 3.20,
+                "tp1": 4.80,
+                "tp2": 5.50,
+            },
+        ]
+        paper_sum = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 8400.0,
+            "invested_cost_basis_usd": 1600.0,
+            "unrealized_value_usd": 1665.0,
+            "unrealized_pnl_usd": 65.0,
+            "total_equity_usd": 10065.0,
+            "total_roi_pct": 0.65,
+            "net_after_fees_equity_usd": 10063.0,
+            "net_after_fees_roi_pct": 0.63,
+            "total_fees_paid_usd": 2.0,
+            "net_realized_pnl_usd": 0.0,
+        }
+        stand_aside = {"active": True, "reason": "BTC < S1 & spread < 35 bps"}
+        tg_html, plain = ms._format_telegram_html(
+            "2026-11-20T19:30:00+03:00",
+            {"regime": "EXTREME_RISK_OFF"},
+            stand_aside,
+            [],
+            ["[BOOTSTRAP DISCOVERY TRIGGERED] Uji <html & escape>"],
+            paper_sum,
+            audited_positions=audited_pos,
+            portfolio_heat={"turbulence_index": 0.22, "turbulence_percentile": 25.0, "turbulence_shock": False},
+            fng={"value": 12, "classification": "Extreme Fear"},
+            btc={"price": 59630.0, "rsi_1d_closed": 20.4, "zscore_50d": -2.6},
+            ic_audit={"snapshots_evaluated": 3, "min_required_snapshots": 10},
+            ranked_pool=[{"symbol": "RENDER", "price": 5.0, "scores": {"total": 82.2}, "posterior_win_prob_pct": 66.9, "ff3_alpha_annual_pct": 42.1, "eligibility_reject_reasons": ["Extreme Risk-Off BTC aktif"]}],
+            discovery_status={"triggered": True, "reason": "Reset dari 0", "top_candidates": [{"symbol": "KAS"}]},
+        )
+        self.assertIn("DOMPET VIRTUAL ($10,000)", tg_html)
+        self.assertIn("$8,400.00</b> (<code>84.0%</code>)", tg_html)
+        self.assertIn("$1,600.00</b> (<code>16.0%</code>)", tg_html)
+        self.assertIn("<b>TRX</b> (TRON)", tg_html)
+        self.assertIn("<code>+12.50%</code>", tg_html)
+        self.assertIn("<b>NEAR</b> (NEAR Protocol)", tg_html)
+        self.assertIn("<code>-10.00%</code>", tg_html)
+        self.assertIn("&lt; S1", tg_html)
+        self.assertIn("DISCOVERY BULANAN OTOMATIS AKTIF", tg_html)
+        self.assertLessEqual(len(tg_html), 3950)
+        self.assertLessEqual(len(plain), 1900)
+
+        captured_payloads: list[dict[str, Any]] = []
+        orig_urlopen = ms.urllib.request.urlopen
+
+        class _DummyResp:
+            def __enter__(self) -> "_DummyResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+        def _fake_urlopen(req: Any, timeout: int = 8) -> _DummyResp:
+            captured_payloads.append(ms.json.loads(req.data.decode("utf-8")))
+            return _DummyResp()
+
+        ms.urllib.request.urlopen = _fake_urlopen
+        try:
+            ms.dispatch_notifications(
+                {"notifications": {"enabled": True, "telegram_bot_token": "tok", "telegram_chat_id": "123"}},
+                "2026-11-20T19:30:00+03:00",
+                {"regime": "EXTREME_RISK_OFF"},
+                stand_aside,
+                [],
+                ["[BOOTSTRAP DISCOVERY TRIGGERED] test"],
+                paper_sum,
+                [],
+                audited_positions=audited_pos,
+            )
+            self.assertEqual(len(captured_payloads), 1)
+            self.assertEqual(captured_payloads[0]["parse_mode"], "HTML")
+            self.assertIn("+$125.00", captured_payloads[0]["text"])
+        finally:
+            ms.urllib.request.urlopen = orig_urlopen
+
+    def test_decision_audit_and_empty_universe_resilience(self) -> None:
+        self.assertEqual(ms.fetch_coingecko_markets([], {}, []), {})
+
+        mock_cand = {
+            "symbol": "QNT",
+            "name": "Quant",
+            "price": 100.0,
+            "scores": {"total": 79.5, "technical": 26.0, "tokenomics": 22.0, "onchain": 19.0, "liquidity": 12.5},
+            "confidence_tier": "HIGH_CONVICTION (4/4)",
+            "posterior_win_prob_pct": 76.3,
+            "rsi_1d_closed": 36.1,
+            "zscore_50d": -1.8,
+            "hurst_100d": 0.44,
+            "wyckoff_sfp_bullish": True,
+            "ttm_squeeze_state": "BULL_FIRE",
+            "ttm_squeeze_fired_bull": True,
+            "kaufman_er_14": 0.45,
+            "poc_migration_pct": 3.5,
+            "poc_accumulation_shift": True,
+            "avwap_cap_reclaimed": True,
+            "bt_signals": 12,
+            "bt_expectancy_pct": 6.2,
+            "bt_bull_ev_pct": 7.1,
+            "bt_bear_ev_pct": 4.2,
+            "bt_trade_sharpe": 1.1,
+            "bt_dsr_prob": 0.88,
+            "bt_avg_hold_days": 9.5,
+            "bt_pvalue": 0.01,
+            "bt_fdr_pvalue": 0.03,
+            "bt_regime_stable": True,
+            "bt_stat_significant": True,
+            "ff3_alpha_annual_pct": 55.0,
+            "ff3_r2": 0.42,
+            "ff3_pure_alpha_positive": True,
+            "peer_spread_zscore": -1.6,
+            "ou_half_life_days": 5.0,
+            "alg_max_hold_days": 15,
+            "mc_cvar_95_pct": -22.0,
+            "kelly_quarter_pct": 4.0,
+            "max_tail_corr_with_active": 0.42,
+            "coint_stationary": True,
+            "consensus_count": 4,
+            "bullish_divergence": True,
+            "cvd_absorption": True,
+            "trade_eligible": False,
+            "eligibility_reject_reasons": ["Extreme Risk-Off BTC aktif"],
+        }
+        macro = {
+            "regime": "EXTREME_RISK_OFF",
+            "verdict_rule": "WATCHLIST ONLY",
+            "btc_risk_off": True,
+            "market_overheated": False,
+            "macro_blackout": False,
+            "btc_notes": ["BTC < S1"],
+            "upcoming_events": [],
+        }
+        heat = {
+            "current_heat_pct": 0.0,
+            "max_heat_pct": 6.0,
+            "remaining_heat_pct": 6.0,
+            "turbulence_index": 0.25,
+            "turbulence_percentile": 20.0,
+            "turbulence_shock": False,
+            "circuit_breaker_active": False,
+            "systemic_absorption_r2": 0.55,
+            "portfolio_cvar_95_pct": -12.0,
+        }
+        ic = {"status": "COLLECTING_HISTORY (<10 matured)", "snapshots_evaluated": 1, "min_required_snapshots": 10, "mean_total_rank_ic": None, "pillar_weights": {"technical": 1.0, "tokenomics": 1.0, "onchain": 1.0, "liquidity": 1.0}}
+        stand = {"active": True, "reason": "Extreme Risk-Off BTC", "non_cooldown_count": 1, "rejected_preview": [{"symbol": "QNT", "score": 79.5, "posterior_win_prob_pct": 76.3, "reasons": ["Extreme Risk-Off BTC aktif"]}]}
+        disc = {"triggered": True, "status": "OK", "reason": "Reset total dari 0 terdeteksi", "evaluated_count": 12, "top_candidates": [{"symbol": "KAS", "name": "Kaspa", "rank": 40, "score": 81.0, "bt_expectancy_pct": 4.2, "bt_signals": 10, "bt_pvalue": 0.05}]}
+
+        audit = ms.build_decision_audit([mock_cand], [mock_cand], [], [], set(), macro, heat, ic, stand, discovery_status=disc)
+        self.assertEqual(audit["verdict"], "NO_TRADE / STAY_IN_CASH")
+        self.assertEqual(audit["signal_counts"]["wyckoff_sfp"], 1)
+        self.assertEqual(audit["signal_counts"]["dsr_ge_75"], 1)
+        self.assertEqual(audit["eligibility_funnel"]["reject_reasons_breakdown"]["Extreme Risk-Off BTC aktif"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dash = ms.DASHBOARD_PATH
+            dash_file = Path(tmp) / "DASHBOARD.md"
+            ms.DASHBOARD_PATH = dash_file
+            try:
+                ms.write_dashboard(
+                    "2026-11-20T19:30:00+03:00",
+                    {"value": 12, "classification": "Extreme Fear", "delta_1d": 2},
+                    macro,
+                    None,
+                    None,
+                    [],
+                    {"total_count": 0, "win_rate_pct": None, "brier_score": None},
+                    heat,
+                    ["[BOOTSTRAP DISCOVERY TRIGGERED] test"],
+                    [],
+                    [],
+                    paper_summary=None,
+                    stand_aside_info=stand,
+                    calibration_info=None,
+                    ic_audit=ic,
+                    decision_audit=audit,
+                    ranked_pool=[mock_cand],
+                    discovery_status=disc,
+                )
+                txt = dash_file.read_text(encoding="utf-8")
+                self.assertIn("Alur Pengambilan Keputusan", txt)
+                self.assertIn("Monthly Discovery Radar Terpicu Otomatis", txt)
+                self.assertIn("KAS", txt)
+                self.assertIn("QNT", txt)
+                self.assertIn("FF3 `55.0%/yr`", txt)
+            finally:
+                ms.DASHBOARD_PATH = orig_dash
+
+    def test_intraday_low_dca_limit_fill_and_day0_guard(self) -> None:
+        today = date(2026, 11, 21)
+        wallet = ms.default_paper_wallet()
+        pos = {
+            "id": "2026-11-21-SOL",
+            "symbol": "SOL",
+            "dca_tranche_2": [128.0, 132.0],
+            "dca_tranche_3": [118.0, 122.0],
+            "cut_loss": 110.0,
+            "sim_budget_usd": 1000.0,
+            "tranches_filled": [1],
+            "invested_usd": 400.0,
+            "cost_basis_remaining_usd": 400.0,
+            "total_qty_bought": round(400.0 / 140.0, 6),
+            "remaining_qty": round(400.0 / 140.0, 6),
+            "avg_entry_price": 140.0,
+        }
+        alerts: list[str] = []
+
+        # Day-0 must ignore pre-entry intraday low
+        did_day0 = ms._maybe_fill_paper_dca(
+            today, pos, 140.0, wallet, alerts, intraday_low=129.0, age_days=0
+        )
+        self.assertFalse(did_day0)
+        self.assertEqual(pos["tranches_filled"], [1])
+
+        # Day-1+ intraday wick into DCA2 zone (> cut_loss) must fill limit order cleanly
+        did_day1 = ms._maybe_fill_paper_dca(
+            today, pos, 136.0, wallet, alerts, intraday_low=129.5, age_days=1
+        )
+        self.assertTrue(did_day1)
+        self.assertEqual(pos["tranches_filled"], [1, 2])
+        self.assertLess(pos["avg_entry_price"], 140.0)
+        self.assertTrue(any("intraday-limit" in a for a in alerts))
+
+        # Orderbook slippage estimator and trade logging fields
+        sbps = ms.calc_orderbook_slippage_bps(1000.0, {"spread_bps": 10.0, "ask_depth_2pct_usd": 25000.0}, True)
+        self.assertGreater(sbps, 5.0)
+        ms._log_paper_trade(
+            wallet, "TEST:SLIP", today.isoformat(), "SOL", "BUY_TRANCHE_1", 140.0, 2.0, 280.0, slippage_bps=sbps
+        )
+        self.assertGreater(wallet["total_slippage_usd"], 0.0)
+        self.assertIn("slippage_bps", wallet["trade_history"][-1])
+
+    def test_macro_recovery_signal_and_universe_drift_audit(self) -> None:
+        far_cal = {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2027-01-15", "name": "CPI"}]}
+        healthy_btc = {
+            "price": 72000.0,
+            "s1_support": 69000.0,
+            "change_24h_pct": 2.4,
+            "rsi_1d_closed": 52.0,
+            "zscore_50d": 0.4,
+        }
+        st_rec = ms.evaluate_macro_regime(
+            date(2026, 11, 21),
+            far_cal,
+            healthy_btc,
+            {"value": 42, "delta_1d": 5},
+            external_macro={"derivatives_crowding": "NEUTRAL_FUNDING"},
+            prev_regime="EXTREME_RISK_OFF",
+        )
+        self.assertEqual(st_rec["regime"], "NORMAL_SPOT_SCAN")
+        self.assertTrue(st_rec["macro_recovery_signal"])
+        self.assertIn("EXTREME_RISK_OFF -> NORMAL_SPOT_SCAN", st_rec["macro_recovery_note"])
+
+        st_same = ms.evaluate_macro_regime(
+            date(2026, 11, 21),
+            far_cal,
+            healthy_btc,
+            {"value": 42, "delta_1d": 5},
+            prev_regime="NORMAL_SPOT_SCAN",
+        )
+        self.assertFalse(st_same["macro_recovery_signal"])
+
+        sample_univ = [
+            {"symbol": "BTC", "name": "Bitcoin", "coingecko_id": "bitcoin", "benchmark": True},
+            {"symbol": "SOL", "name": "Solana", "coingecko_id": "solana", "benchmark": False},
+            {"symbol": "ATOM", "name": "Cosmos", "coingecko_id": "cosmos", "benchmark": False},
+            {"symbol": "FIL", "name": "Filecoin", "coingecko_id": "filecoin", "benchmark": False},
+        ]
+        top100 = [
+            {"symbol": "SOL", "id": "solana", "market_cap_rank": 7},
+            {"symbol": "ATOM", "id": "cosmos", "market_cap_rank": 88},
+        ]
+        drift = ms.audit_universe_drift(
+            top100,
+            universe=sample_univ,
+            top_candidates=[{"symbol": "KAS", "name": "Kaspa", "market_cap_rank": 45, "discovery_score": 82.0}],
+        )
+        self.assertEqual([d["symbol"] for d in drift["dropped_from_top100"]], ["FIL"])
+        self.assertEqual([w["symbol"] for w in drift["weak_rank_warning"]], ["ATOM"])
+        self.assertEqual(drift["replacement_candidates"][0]["symbol"], "KAS")
+
+    def test_smart_bootstrap_discovery_guard_and_telegram_chunking(self) -> None:
+        today = date(2026, 11, 21)
+        cfg = {**ms.DEFAULT_CONFIG, "run_monthly_discovery_on_day": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            h_path = tpath / "scans_history.jsonl"
+            j_path = tpath / "trade_journal.jsonl"
+            d_path = tpath / "discovery_latest.json"
+
+            # Fresh same-day populated discovery file must protect UNIVERSE from being overwritten to 0
+            d_path.write_text(
+                ms.json.dumps({"generated_at": "2026-11-21T08:05:00+03:00", "evaluated_count": 27}),
+                encoding="utf-8",
+            )
+            ok_guard, _ = ms.needs_bootstrap_discovery(
+                today,
+                {"positions": []},
+                cfg,
+                universe=[{"symbol": "BTC", "benchmark": True}, {"symbol": "SOL", "benchmark": False}],
+                history_path=h_path,
+                journal_path=j_path,
+                discovery_path=d_path,
+            )
+            self.assertFalse(ok_guard)
+
+        # Telegram HTML chunking splits cleanly without overflowing 3800 chars
+        long_msg = "\n".join(f"• Row {i:03d}: <b>SOL</b> alokasi virtual $2,000.00 floating +$125.50" for i in range(130))
+        chunks = ms._split_telegram_chunks(long_msg, max_len=1500)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(ch) <= 1500 for ch in chunks))
+        self.assertTrue(chunks[0].startswith("<b>[Part 1/"))
+
+    def test_portfolio_walk_forward_backtest_and_position_monitor(self) -> None:
+        # Build synthetic 140-bar dataset with a dip/bounce cycle to exercise portfolio backtest mechanics
+        def _mk_bars(base_px: float, phase: float) -> list[dict[str, float]]:
+            bars: list[dict[str, float]] = []
+            for i in range(140):
+                cyc = math.sin((i + phase) / 7.5) * 0.14
+                drift = 1.0 + (i * 0.0012)
+                c = base_px * drift * (1.0 + cyc)
+                bars.append(
+                    {
+                        "open": round(c * 1.005, 4),
+                        "high": round(c * 1.035, 4),
+                        "low": round(c * 0.965, 4),
+                        "close": round(c, 4),
+                    }
+                )
+            return bars
+
+        klines = {
+            "BTC": _mk_bars(60000.0, 0.0),
+            "SOL": _mk_bars(120.0, 1.0),
+            "AVAX": _mk_bars(25.0, 2.5),
+            "LINK": _mk_bars(15.0, 4.0),
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(klines, config=ms.DEFAULT_CONFIG, initial_capital=10000.0)
+        self.assertGreaterEqual(bt["bars_simulated"], 70)
+        self.assertGreater(bt["total_trades"], 0)
+        self.assertGreater(bt["final_equity_usd"], 0.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            orig_wl, orig_pw = ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH
+            try:
+                ms.WATCHLIST_PATH = tpath / "watchlist_state.json"
+                ms.PAPER_WALLET_PATH = tpath / "paper_wallet.json"
+                ms.save_json(ms.WATCHLIST_PATH, {"positions": []})
+                ms.save_json(ms.PAPER_WALLET_PATH, ms.default_paper_wallet())
+                mon = ms.run_position_monitor(dry_run=True)
+                self.assertEqual(mon["active_positions"], 0)
+                self.assertFalse(mon["state_changed"])
+            finally:
+                ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH = orig_wl, orig_pw
+
+    def test_tactical_swing_sl_floor_and_negative_ev_eligibility_gate(self) -> None:
+        # 52W-low atr_macro_sl ($47) must be bounded to a realistic swing SL rather than -64%
+        plan = ms.calc_algorithmic_execution_plan(
+            {
+                "price": 130.0,
+                "atr_14": 10.0,
+                "atr_macro_sl": 47.0,
+                "dca_spacing_multiplier": 1.0,
+                "hurst_100d": 0.50,
+                "vol_clustering_ratio": 1.0,
+                "posterior_win_prob_pct": 65.0,
+            }
+        )
+        sl_dist_pct = (130.0 - plan["alg_cut_loss"]) / 130.0 * 100.0
+        self.assertLessEqual(sl_dist_pct, 25.0)
+        self.assertGreaterEqual(plan["alg_cut_loss"], 98.0)
+
+        # Asset with negative historical EV (>=6 signals) must be blocked by eligibility gate
+        neg_ev_asset = {
+            "rsi_1d_closed": 35.0,
+            "zscore_50d": -1.7,
+            "structure": "Pullback into Support",
+            "falling_knife_risk": False,
+            "consensus_count": 3,
+            "posterior_win_prob_pct": 56.0,
+            "bt_signals": 12,
+            "bt_expectancy_pct": -1.2,
+            "max_position_size_pct": 8.0,
+            "sector_cap_exceeded": False,
+            "microstructure_gate_reject": False,
+        }
+        elig = ms.evaluate_trade_eligibility(
+            neg_ev_asset, {"macro_blackout": False, "btc_risk_off": False, "market_overheated": False}
+        )
+        self.assertFalse(elig["trade_eligible"])
+        self.assertTrue(any("Expectancy historis negatif" in r for r in elig["eligibility_reject_reasons"]))
+
+    def test_true_quarter_kelly_real_dollar_heat_and_fair_onchain_floor(self) -> None:
+        rets = [0.02 if i % 2 == 0 else -0.025 for i in range(80)]
+        asset = {
+            "_log_returns_180d": rets,
+            "posterior_win_prob_pct": 68.0,
+            "price": 100.0,
+            "alg_cut_loss": 85.0,
+            "alg_tp1_price": 125.0,
+            "alg_tp2_price": 145.0,
+            "alg_tp1_exit_pct": 50.0,
+            "max_position_size_pct": 20.0,
+            "falling_knife_risk": False,
+        }
+        mc = ms.calc_monte_carlo_cvar_and_kelly(asset)
+        self.assertLessEqual(mc["max_position_size_pct"], mc["kelly_quarter_pct"])
+        self.assertLessEqual(mc["max_position_size_pct"], 20.0)
+
+        # Dollar-at-risk portfolio heat computes actual risk% rather than flat 1.5%
+        wl = {
+            "positions": [
+                {
+                    "symbol": "SOL",
+                    "status": "PAPER_TRACKED",
+                    "sim_alloc_pct": 10.0,
+                    "avg_entry_price": 100.0,
+                    "cut_loss": 80.0,  # 20% stop on 10% alloc = 2.0% portfolio heat
+                },
+                {
+                    "symbol": "LINK",
+                    "status": "TP1_HIT",
+                    "sim_alloc_pct": 10.0,
+                    "avg_entry_price": 10.0,
+                    "cut_loss": 10.0,  # breakeven lock -> 0% heat
+                },
+            ]
+        }
+        heat = ms.apply_portfolio_correlation_and_heat(
+            [
+                {"symbol": "SOL", "benchmark": False, "btc_r2_30d": 0.5, "scores": {"total": 75.0}, "_log_returns_60d": []},
+                {"symbol": "LINK", "benchmark": False, "btc_r2_30d": 0.5, "scores": {"total": 72.0}, "_log_returns_60d": []},
+            ],
+            wl,
+        )
+        self.assertAlmostEqual(heat["current_heat_pct"], 2.0, places=2)
+
+        # Fair on-chain baseline floor for non-DeFi L1 chain (fees_30d=0, small DeFi TVL)
+        sc = ms.compute_scores(
+            {
+                "price": 2.0,
+                "s1_support": 1.9,
+                "high_52w": 4.0,
+                "rsi_1d_closed": 34.0,
+                "market_cap": 1e9,
+                "fdv": 1e9,
+                "volume_24h": 5e7,
+                "circ_ratio_pct": 90.0,
+                "max_supply": 5e8,
+                "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+                "llama_chain_names": ["CosmosHub"],
+                "defillama_tvl": 99000.0,
+                "fees_30d": 0.0,
+                "fees_7d": 0.0,
+            }
+        )
+        self.assertGreaterEqual(sc["onchain"], 10.0)
+
+    def test_causal_mahalanobis_turbulence_and_ff3_alpha_tstat(self) -> None:
+        # Construct 49 calm baseline days and 1 severe outlier shock day on day 50
+        calm_assets = []
+        for idx in range(4):
+            rets = [0.008 * math.sin((t + 1) * (idx + 1) * 0.5) for t in range(49)]
+            rets.append(-0.09 if idx % 2 == 0 else 0.08)  # severe covariance-breaking shock day
+            calm_assets.append(
+                {
+                    "symbol": f"COIN{idx}",
+                    "market_cap": 1e9 - idx * 1e7,
+                    "scores": {"total": 70.0},
+                    "_log_returns_60d": rets,
+                }
+            )
+        turb = ms.calc_mahalanobis_turbulence(calm_assets, threshold_pct=90.0)
+        self.assertTrue(turb["turbulence_shock"])
+        self.assertGreater(turb["turbulence_index"], 10.0)
+
+        # Verify leave-one-out FF3 OLS computes ff3_alpha_tstat and filters noisy insignificant drift
+        t_len = 50
+        btc_r = [0.02 * math.sin(t * 0.4) for t in range(t_len)]
+        noisy = {
+            "symbol": "NOISY",
+            "sector_group": "L1_HIGH_PERF",
+            "benchmark": False,
+            "_log_returns_60d": [btc_r[t] + 0.03 * math.sin(t * 1.9) for t in range(t_len)],
+        }
+        p1 = {
+            "symbol": "P1",
+            "sector_group": "L1_HIGH_PERF",
+            "benchmark": False,
+            "_log_returns_60d": [btc_r[t] for t in range(t_len)],
+        }
+        p2 = {
+            "symbol": "P2",
+            "sector_group": "L2_MODULAR",
+            "benchmark": False,
+            "_log_returns_60d": [btc_r[t] * 1.1 for t in range(t_len)],
+        }
+        ms.apply_crypto_3factor_alpha([{"symbol": "BTC", "benchmark": True, "_log_returns_60d": btc_r}, noisy, p1, p2])
+        self.assertIsNotNone(noisy["ff3_alpha_tstat"])
+        self.assertFalse(noisy["ff3_pure_alpha_positive"])
+
+
+class TestQuantScienceV8InstitutionalEngines(unittest.TestCase):
+    """Unit tests covering all 4 phases of Quant Science v8.0 engines."""
+
+    def test_vpin_toxicity_and_multi_exchange_dispersion_hard_gate(self) -> None:
+        # 1. Heavy taker-sell bars trigger TOXIC_SELL (> 0.48), while taker-buy bars stay ACCUMULATION
+        sell_bars = [[0, 100, 101, 99, 99.5, 1000, 0, 100000.0, 0, 0, 18000.0, 0] for _ in range(40)]
+        vp_sell = ms.calc_vpin_toxicity(sell_bars, n_buckets=20, max_sell_toxicity=0.48)
+        self.assertEqual(vp_sell["vpin_status"], "TOXIC_SELL")
+        self.assertGreater(vp_sell["vpin_sell_toxicity"], 0.48)
+
+        buy_bars = [[0, 100, 102, 99.5, 101.5, 1000, 0, 100000.0, 0, 0, 82000.0, 0] for _ in range(40)]
+        vp_buy = ms.calc_vpin_toxicity(buy_bars, n_buckets=20, max_sell_toxicity=0.48)
+        self.assertEqual(vp_buy["vpin_status"], "ACCUMULATION")
+        self.assertEqual(vp_buy["vpin_sell_toxicity"], 0.0)
+
+        # 2. Microstructure hard gate blocks VPIN toxic selling or wide cross-exchange dispersion
+        clean_asset = {
+            "symbol": "QNT",
+            "trade_eligible": True,
+            "eligibility_reject_reasons": [],
+            "orderbook": {"spread_bps": 4.0, "bid_depth_2pct_usd": 120000.0},
+            "entry_4h": {"intraday_4h_waterfall": False},
+            "tvl_trend": {"organic_tvl_delta_30d_pct": 5.0},
+            "vpin": {"vpin_score": 0.22, "vpin_sell_toxicity": 0.14, "vpin_status": "BALANCED"},
+            "cross_exchange": {"dispersion_bps": 9.5, "dispersion_status": "TIGHT"},
+        }
+        ms.apply_microstructure_hard_gate(clean_asset)
+        self.assertFalse(clean_asset["microstructure_gate_reject"])
+        self.assertTrue(clean_asset["trade_eligible"])
+
+        bad_vpin_asset = {
+            **clean_asset,
+            "eligibility_reject_reasons": [],
+            "vpin": vp_sell,
+        }
+        ms.apply_microstructure_hard_gate(bad_vpin_asset)
+        self.assertTrue(bad_vpin_asset["microstructure_gate_reject"])
+        self.assertFalse(bad_vpin_asset["trade_eligible"])
+
+        wide_disp_asset = {
+            **clean_asset,
+            "eligibility_reject_reasons": [],
+            "cross_exchange": {"dispersion_bps": 112.0, "dispersion_status": "WIDE_DISLOCATION"},
+        }
+        ms.apply_microstructure_hard_gate(wide_disp_asset)
+        self.assertTrue(wide_disp_asset["microstructure_gate_reject"])
+        self.assertFalse(wide_disp_asset["trade_eligible"])
+
+    def test_btc_hmm_regime_and_realized_vol_cone(self) -> None:
+        # Build 90 calm days followed by 40 high-volatility down days so HMM detects stress regime
+        btc_closes = [50000.0]
+        for i in range(90):
+            btc_closes.append(btc_closes[-1] * (1.0 + 0.002 + 0.004 * math.sin(i * 0.7)))
+        for i in range(40):
+            shock = -0.045 if i % 2 == 0 else 0.028
+            btc_closes.append(btc_closes[-1] * (1.0 + shock))
+        hmm = ms.calc_btc_hmm_regime(btc_closes)
+        self.assertIn(hmm["hmm_regime_label"], {"HIGH_STRESS", "ELEVATED_STRESS"})
+        self.assertGreater(hmm["hmm_stress_prob_pct"], 50.0)
+        self.assertLess(hmm["hmm_alloc_multiplier"], 1.0)
+        self.assertGreater(hmm["hmm_obs_used"], 100)
+
+        # Build high-volatility history transitioning into very tight consolidation -> COMPRESSED_SPRING
+        cone_closes = [100.0]
+        for i in range(180):
+            cone_closes.append(cone_closes[-1] * (1.0 + (0.04 if i % 2 == 0 else -0.036)))
+        for i in range(25):
+            cone_closes.append(cone_closes[-1] * (1.0 + (0.002 if i % 2 == 0 else -0.0018)))
+        vc = ms.calc_realized_vol_cone(cone_closes)
+        self.assertEqual(vc["vol_cone_regime"], "COMPRESSED_SPRING")
+        self.assertLessEqual(vc["vol_14d_percentile"], 20.0)
+        self.assertIsNotNone(vc["rv_5d_pct"])
+        self.assertIsNotNone(vc["rv_30d_pct"])
+        self.assertIsNotNone(vc["rv_90d_pct"])
+
+    def test_conformal_intervals_and_hrp_portfolio_weights(self) -> None:
+        closes = [100.0 + 8.0 * math.sin(i * 0.28) + 0.05 * i for i in range(160)]
+        highs = [c * 1.028 for c in closes]
+        lows = [c * 0.972 for c in closes]
+        conf = ms.calc_conformal_price_intervals(highs, lows, closes, hold_days=14, alpha=0.20)
+        self.assertGreaterEqual(conf["conformal_samples"], 20)
+        self.assertGreater(conf["conformal_tp1_price"], closes[-1])
+        self.assertLess(conf["conformal_sl_price"], closes[-1])
+        self.assertGreaterEqual(conf["conformal_mfe_75_pct"], conf["conformal_mfe_50_pct"])
+        self.assertLess(conf["conformal_mae_80_pct"], 0.0)
+
+        # Two correlated higher-vol assets (AAA, BBB) vs one low-vol diversified asset (CCC)
+        t_n = 55
+        r_a = [0.04 * math.sin(i * 0.5) for i in range(t_n)]
+        r_b = [0.038 * math.sin(i * 0.5 + 0.05) for i in range(t_n)]
+        r_c = [0.01 * math.cos(i * 0.9) for i in range(t_n)]
+        weights = ms.calc_hrp_portfolio_weights([
+            {"symbol": "AAA", "_log_returns_60d": r_a},
+            {"symbol": "BBB", "_log_returns_60d": r_b},
+            {"symbol": "CCC", "_log_returns_60d": r_c},
+        ])
+        self.assertAlmostEqual(sum(weights.values()), 100.0, places=0)
+        self.assertGreater(weights["CCC"], weights["AAA"])
+        self.assertGreater(weights["CCC"], weights["BBB"])
+
+    def test_cpcv_pbo_anti_overfitting_audit(self) -> None:
+        n_bars = 320
+        base_ts = 1700000000000
+        klines: dict[str, list[dict[str, Any]]] = {}
+        for idx, sym in enumerate(("BTC", "SOL", "QNT", "AVAX", "LINK")):
+            rows: list[dict[str, Any]] = []
+            for t in range(n_bars):
+                wave = math.sin(t * 0.25 + idx * 0.6)
+                close_p = 100.0 + 18.0 * wave + 0.03 * t
+                rows.append({
+                    "open_time": base_ts + t * 86400000,
+                    "open": close_p * 0.995,
+                    "high": close_p * 1.03,
+                    "low": close_p * 0.97,
+                    "close": close_p,
+                    "volume": 1000000.0,
+                    "quote_volume": 100000000.0,
+                    "taker_buy_quote": 52000000.0,
+                })
+            klines[sym] = rows
+
+        audit = ms.run_cpcv_pbo_audit(klines, n_groups=6, k_test=2, embargo_bars=5)
+        self.assertEqual(audit["status"], "OK")
+        self.assertEqual(audit["n_combinations"], 15)
+        self.assertGreaterEqual(audit["pbo_pct"], 0.0)
+        self.assertLessEqual(audit["pbo_pct"], 100.0)
+        self.assertIn(audit["overfit_verdict"], {"LOW_OVERFIT_RISK", "MODERATE_OVERFIT_RISK", "HIGH_OVERFIT_WARNING"})
+        self.assertIsNotNone(audit["mean_is_sharpe"])
+        self.assertIsNotNone(audit["mean_oos_sharpe"])
+
+
+if __name__ == "__main__":
+    unittest.main()

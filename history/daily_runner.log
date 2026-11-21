@@ -1,0 +1,121 @@
+﻿================================================================
+[2026-11-20 10.49.23 +03:00] Starting Quant Science v6.0 Automated Daily Scan...
+# QUANT SCIENCE MARKET DIGEST v6.0 (2026-11-20T10:49:23+03:00)
+- **Regime:** `NORMAL_SPOT_SCAN` — NORMAL SPOT DCA — Lanjutkan seleksi 5 Pilar dengan disiplin cut-loss.
+- **Fear & Greed Index:** 12 (Extreme Fear) | 1d Delta: +2
+- **Macro & Crowding Compass:** BTC.D `57.96%` | USDT+USDC.D `11.38%` | BTC Perp Funding `0.0006%` (`NEUTRAL_FUNDING`)
+- **BTC Benchmark:** Live $61,831 (Closed 1D: $61,987) | 24h: -2.89% | Closed 1D RSI: 20.37 | Z-50D: -2.6 | ADX(14): 41.64 | 7D Taker Buy: 49.0% | S1: $61,428
+- **ETH Benchmark:** Live $1,750 | 24h: -3.03% | Closed 1D RSI: 23.46 | Z-50D: -2.24 | S1: $1,711
+
+## UPCOMING MACRO EVENTS
+- **H-19 (2026-12-09):** FOMC Interest Rate Decision & Dot Plot (Dec 8-9, 2026) — CME FedWatch mengindikasikan ~90-94% probabilitas kenaikan +25 bps (ke 4.00%-4.25%).
+- **H-25 (2026-12-15):** US CPI Inflation Release (November 2026 data) — Rilis data inflasi AS; sensitif terhadap arah yield Treasury dan Dolar AS.
+- **H-54 (2027-01-13):** US CPI Inflation Release (December 2026 data) — BLS CPI release 8:30 AM ET.
+
+## PORTFOLIO RADAR, CALIBRATION & SYSTEMIC COUPLING
+- **Telemetry:** Total 3 | Owned Active 0 | Paper Tracked 3 | TP Hits 0 | Stopped 0 | Win Rate Pending | Brier Score Pending | Avg Return -0.42%
+- **Portfolio Heat, CVaR & Guards:** Heat `0%` / `6.0%` (Remaining: `6.0%`) | Systemic BTC R²: `0.557` | Portfolio CVaR95: `-33.29%` | Circuit Breaker: `Normal` | Owned Sectors: `{}`
+- **Bayesian Self-Calibration:** Status `INSUFFICIENT_SAMPLE (<5)` | Resolved `0` | Shift `+0.00%`
+- **Virtual $10,000 Paper Wallet:** Gross Equity `$9,998.41` (`-0.02%`) | Net After-Fee `$9,997.91` (`-0.02%`) | Cash `$9,484.00` | Fees Paid `$0.50` | Active Value `$514.41` (Unrealized `$-1.59`) | Net Realized `$+0.00` (PF `Pending`) | Equity MaxDD `-0.02%`
+- **Simulation Exits:** TP1 Partial `0` | Trailing Profit `0` | TP2 Full `0` | Breakeven Runner `0` | Stopped `0` | Time-Stop `0` | Trades Logged `3`
+- [PRICE ALERT - AVAX] Berada di zona DCA Tranche 1 ($6.6768–$6.9536)
+- [PRICE ALERT - RENDER] Berada di zona DCA Tranche 1 ($1.35–$1.4)
+- [PRICE ALERT - RENDER] Mendekati (±3%) zona DCA Tranche 2 ($1.29–$1.335)
+- [UNLOCK ALERT - RENDER] H-2 menuju potensi unlock (2026-11-22): Minor ~0.10% (~490K RENDER, <$1M) community/ecosystem distribution; no VC cliff.
+- [DIVERGENCE ALERT - RENDER] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
+- [DIVERGENCE ALERT - NEAR] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 37.4).
+- [DIVERGENCE ALERT - RENDER] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 38.89).
+- [DIVERGENCE ALERT - TIA] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 33.88).
+- [DIVERGENCE ALERT - ATOM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 35.51).
+- [DIVERGENCE ALERT - SEI] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 30.81).
+- [DIVERGENCE ALERT - XLM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 30.87).
+- [DIVERGENCE ALERT - QNT] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 36.18).
+- [DIVERGENCE ALERT - ICP] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 38.69).
+- [PAPER SIM BUY T1 - QNT] Masuk virtual $120.00 @ $145.22 (Budget $300.00 / 3.0%, TP1 Exit 35.0%)
+- [AUTO-PAPER REGISTER - QNT] Finalis lolos Gate otomatis dicatat ke Virtual $10,000 Paper Wallet (3.0% budget).
+- [PRICE ALERT - QNT] Berada di zona DCA Tranche 1 ($142.1341–$145.9461)
+- [DIVERGENCE ALERT - QNT] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
+- **14-Day Cooldown Symbols:** AVAX, QNT, RENDER
+- Pos `2026-11-20-QNT` (QNT | `PAPER_TRACKED` | `PAPER_TRACKED` / `OPEN` | H+0/25d): Avg $145.22 -> Live $145.22 | Inv `$120.00` (T1) | PnL `$+0.00` (+0.00%) | SL $47.45 | TP1 $191.69 (35%) | TP2 $254.13
+- Pos `2026-11-20-AVAX` (AVAX | `PAPER_TRACKED` | `PAPER_TRACKED` / `OPEN` | H+0/25d): Avg $6.919 -> Live $6.916 | Inv `$276.00` (T1) | PnL `$-0.12` (-0.04%) | SL $5.405 | TP1 $9.133 (50%) | TP2 $10.80
+- Pos `2026-11-19-RENDER` (RENDER | `PAPER_TRACKED` | `PAPER_TRACKED` / `OPEN` | H+1/25d): Avg $1.391 -> Live $1.374 | Inv `$120.00` (T1) | PnL `$-1.47` (-1.23%) | SL $1.165 | TP1 $1.640 (55%) | TP2 $2.150
+
+## QUALIFIED QUANT SCIENCE FINALISTS (STAGE 1 FUNNEL)
+### Finalist #1: Quant (`QNT`) — Score 75.5/100 | Posterior Win Prob: **`69.6%`** (Prior 50.8%) | Consensus: `HIGH_CONVICTION (4/4)` | **[DIVERGENCE ALERT: Bullish 1D RSI Divergence]**
+- **Consensus (4/4):** Valuation=True | Orderflow=True | Alpha=True | Empirical=True
+- **Breakdown:** Tech/Quant 30.0/35 | Tokenomics/Syariah 25.0/25 | On-Chain/Fees 11.0/25 | Liquidity 9.5/15
+- **Market:** Live $145.22 (Closed 1D: $149.63, Src: `binance_spot`) | MCap $2.11B (Rank #41) | FDV $2.12B | 24h Vol $54.34M
+- **Supply:** Circ 14,556,178 / Max 14612493.0 (Circ Ratio: 99.61%)
+- **Technicals (Confirmed 1D Close):** 1D RSI `36.18` (Live: `34.55`) | 1W RSI `52.71` | EMA50 `$174.36` | EMA200 `$124.26` | MACD Hist `-3.14738` | Structure: `Pullback into Support`
+- **Econometric Regime & Volatility:** Z-Score(50D) `-1.81` | Hurst(100D) `0.646` (`TRENDING`) | ADX(14) `21.86` (+DI `12.99` / -DI `24.22`, Exhausting: `True`, FallingKnife: `False`) | BBW Squeeze: `False` | EWMA Vol Ratio `0.39` (DCA Spacing Mult: `0.85x`)
+- **Spot Orderflow & AVWAP:** 7D Taker Buy `49.4%` | 7D Net CVD `-$639.1K` | CVD Absorption: `False` | AVWAP(90D High) `$242.76` | AVWAP(52W Low) `$236.84`
+- **Alpha, Sector Cointegration & Beta:** Idio Alpha 30D `19.02%` | BTC R² `0.536` | Asym Beta Ratio `-1.22` (Down `2.27` / Up `-2.77`) | Sector `L1_ENTERPRISE_PAY` Beta-Adj Spread Z: `0.02` | OU Half-Life: `32.2d` (ADF t: `-1.18`, Stationary: `False`)
+- **1500D Purged 3-Tranche Backtest (0.25% Fee) & FDR:** Signals `30` | Win Rate `63.3%` | EV `6.26%` (95% CI: `[1.92%, 10.61%]`) | Bull Sigs/EV: `3` / `9.71%` | Bear Sigs/EV: `24` / `6.32%` (`BULL_ABOVE_SMA200`) | raw p `0.28` | BH FDR q `0.8` | Epochs (H1/H2 EV): `3.09%` / `9.42%` (Stable: `True`, Stat-Sig: `False`)
+- **Vol-Scaled Monte Carlo & Dynamic Kelly Sizing:** 20D VaR 95% `-22.6%` | CVaR 95% `-26.87%` (VolScale `0.88x`) | Payoff b `0.89` | Quarter-Kelly `8.9%` | Max Corr `None` (Penalty: `False`) | ATR `$15.65` (`10.78%`) | ATR Macro SL `$47.45` | Real Spot Alloc: **`3.0%`** | Paper Sim Alloc: **`3.0%`**
+- **Algorithmic Execution Plan (Dynamic TP & DCA):** Alloc `3.0%` | DCA1 `[142.1341, 145.9461]` | DCA2 `[135.9622, 140.2825]` | DCA3 `[129.1732, 134.1107]` | Blended `$138.87` | SL `$47.45` | Alg TP1 `$191.69` (`+32.0%`, Exit **`35.0%`**) | Alg TP2 `$254.13` (`+75.0%`, Runner **`65.0%`**)
+- **Key Levels & 90D Volume Profile:** S1 `$138.89` | S2 (52W Low) `$55.28` | R1 `$210.98` | R2 (90D High) `$373.00` | VAL/HVN/VAH `$199.86` / `$252.16` / `$269.59`
+- **Orderbook Depth & 4H Confirmation:** Spread `2.75 bps` | Bid Depth ±2%: `$162.3K` | Ask Depth ±2%: `$109.3K` | Ratio: `1.49` | 4H Entry: `STABILIZING` (4H RSI `31.97`, 12h `-4.87%`)
+- **GitHub Dev Velocity (``):** Status `UNAVAILABLE` | Latest Commit `None` | Commits (14d): `None` | Authors: `None`
+- **DeFiLlama TVL & Organic Flow:** Chain TVL `N/A` | 30D TVL `None%` | Organic Delta: `None%` (`N/A_NON_CHAIN`) | Fees 30d `N/A`
+- **Shariah Pre-Screen:** `TIER_1_PURE_HALAL_UTILITY` — Enterprise Overledger software licensing & cross-ledger gateway utility token; non-interest model (closed-source core IP).
+### Finalist #2: NEAR Protocol (`NEAR`) — Score 71.2/100 | Posterior Win Prob: **`67.0%`** (Prior 50.6%) | Consensus: `HIGH_CONVICTION (4/4)` | **[DIVERGENCE ALERT: Bullish 1D RSI Divergence]**
+- **Consensus (4/4):** Valuation=True | Orderflow=True | Alpha=True | Empirical=True
+- **Breakdown:** Tech/Quant 28.5/35 | Tokenomics/Syariah 21.0/25 | On-Chain/Fees 12.1/25 | Liquidity 9.5/15
+- **Market:** Live $3.042 (Closed 1D: $3.209, Src: `binance_spot`) | MCap $3.99B (Rank #23) | FDV $3.99B | 24h Vol $528.37M
+- **Supply:** Circ 1,312,191,131 / Max Uncapped (Circ Ratio: 100.0%)
+- **Technicals (Confirmed 1D Close):** 1D RSI `37.4` (Live: `34.69`) | 1W RSI `49.29` | EMA50 `$3.885` | EMA200 `$3.028` | MACD Hist `-0.0058` | Structure: `Pullback into Support`
+- **Econometric Regime & Volatility:** Z-Score(50D) `-1.71` | Hurst(100D) `0.707` (`TRENDING`) | ADX(14) `26.73` (+DI `12.92` / -DI `21.1`, Exhausting: `True`, FallingKnife: `False`) | BBW Squeeze: `False` | EWMA Vol Ratio `1.03` (DCA Spacing Mult: `1.03x`)
+- **Spot Orderflow & AVWAP:** 7D Taker Buy `50.3%` | 7D Net CVD `$2.95M` | CVD Absorption: `False` | AVWAP(90D High) `$4.416` | AVWAP(52W Low) `$3.513`
+- **Alpha, Sector Cointegration & Beta:** Idio Alpha 30D `9.42%` | BTC R² `0.525` | Asym Beta Ratio `-0.13` (Down `1.85` / Up `-0.25`) | Sector `L1_HIGH_PERF` Beta-Adj Spread Z: `2.03` | OU Half-Life: `25.9d` (ADF t: `-1.17`, Stationary: `False`)
+- **1500D Purged 3-Tranche Backtest (0.25% Fee) & FDR:** Signals `27` | Win Rate `63.0%` | EV `7.42%` (95% CI: `[0.22%, 14.42%]`) | Bull Sigs/EV: `4` / `5.12%` | Bear Sigs/EV: `21` / `7.29%` (`BULL_ABOVE_SMA200`) | raw p `0.403` | BH FDR q `0.8` | Epochs (H1/H2 EV): `5.47%` / `9.23%` (Stable: `True`, Stat-Sig: `False`)
+- **Vol-Scaled Monte Carlo & Dynamic Kelly Sizing:** 20D VaR 95% `-28.8%` | CVaR 95% `-34.63%` (VolScale `1.02x`) | Payoff b `0.87` | Quarter-Kelly `7.3%` | Max Corr `None` (Penalty: `False`) | ATR `$0.3548` (`11.66%`) | ATR Macro SL `$0.9516` | Real Spot Alloc: **`3.0%`** | Paper Sim Alloc: **`3.0%`**
+- **Algorithmic Execution Plan (Dynamic TP & DCA):** Alloc `3.0%` | DCA1 `[2.9637, 3.0572]` | DCA2 `[2.807, 2.9167]` | DCA3 `[2.6347, 2.76]` | Blended `$2.880` | SL `$0.9516` | Alg TP1 `$4.015` (`+32.0%`, Exit **`35.0%`**) | Alg TP2 `$5.324` (`+75.0%`, Runner **`65.0%`**)
+- **Key Levels & 90D Volume Profile:** S1 `$2.870` | S2 (52W Low) `$1.129` | R1 `$4.569` | R2 (90D High) `$6.000` | VAL/HVN/VAH `$3.946` / `$4.806` / `$5.666`
+- **Orderbook Depth & 4H Confirmation:** Spread `3.29 bps` | Bid Depth ±2%: `$1.40M` | Ask Depth ±2%: `$1.27M` | Ratio: `1.1` | 4H Entry: `STABILIZING` (4H RSI `39.31`, 12h `-6.84%`)
+- **GitHub Dev Velocity (`near/nearcore`):** Status `ACTIVE` | Latest Commit `2026-11-19` | Commits (14d): `30` | Authors: `9`
+- **DeFiLlama TVL & Organic Flow:** Chain TVL `$144.23M` | 30D TVL `-36.09%` | Organic Delta: `2.62%` (`NEUTRAL_TRACKING`) | Fees 30d `$99.8K`
+- **Shariah Pre-Screen:** `TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT` — Sharded L1 & AI abstraction; verify Stage-2 dApp & fee mix.
+### Finalist #3: Internet Computer (`ICP`) — Score 68.1/100 | Posterior Win Prob: **`65.8%`** (Prior 49.4%) | Consensus: `HIGH_CONVICTION (4/4)` | **[DIVERGENCE ALERT: Bullish 1D RSI Divergence]**
+- **Consensus (4/4):** Valuation=True | Orderflow=True | Alpha=True | Empirical=True
+- **Breakdown:** Tech/Quant 31.9/35 | Tokenomics/Syariah 21.0/25 | On-Chain/Fees 5.6/25 | Liquidity 9.5/15
+- **Market:** Live $2.127 (Closed 1D: $2.175, Src: `binance_spot`) | MCap $1.19B (Rank #61) | FDV $1.19B | 24h Vol $36.36M
+- **Supply:** Circ 559,057,220 / Max Uncapped (Circ Ratio: 100.0%)
+- **Technicals (Confirmed 1D Close):** 1D RSI `38.69` (Live: `37.37`) | 1W RSI `40.56` | EMA50 `$2.598` | EMA200 `$2.679` | MACD Hist `-0.00963` | Structure: `Markdown (Bearish Trend)`
+- **Econometric Regime & Volatility:** Z-Score(50D) `-1.69` | Hurst(100D) `0.491` (`NEUTRAL_WALK`) | ADX(14) `24.05` (+DI `16.88` / -DI `21.95`, Exhausting: `True`, FallingKnife: `False`) | BBW Squeeze: `False` | EWMA Vol Ratio `1.64` (DCA Spacing Mult: `1.6x`)
+- **Spot Orderflow & AVWAP:** 7D Taker Buy `47.8%` | 7D Net CVD `-$2.28M` | CVD Absorption: `False` | AVWAP(90D High) `$2.825` | AVWAP(52W Low) `$2.806`
+- **Alpha, Sector Cointegration & Beta:** Idio Alpha 30D `8.23%` | BTC R² `0.368` | Asym Beta Ratio `0.26` (Down `1.79` / Up `0.47`) | Sector `INFRA_COMPUTE_STORAGE` Beta-Adj Spread Z: `-0.11` | OU Half-Life: `2.4d` (ADF t: `-3.52`, Stationary: `True`)
+- **1500D Purged 3-Tranche Backtest (0.25% Fee) & FDR:** Signals `27` | Win Rate `59.3%` | EV `3.27%` (95% CI: `[-2.88%, 9.69%]`) | Bull Sigs/EV: `5` / `2.42%` | Bear Sigs/EV: `20` / `2.6%` (`BEAR_BELOW_SMA200`) | raw p `0.403` | BH FDR q `0.8` | Epochs (H1/H2 EV): `4.8%` / `1.84%` (Stable: `True`, Stat-Sig: `False`)
+- **Vol-Scaled Monte Carlo & Dynamic Kelly Sizing:** 20D VaR 95% `-33.89%` | CVaR 95% `-39.01%` (VolScale `1.32x`) | Payoff b `1.87` | Quarter-Kelly `11.9%` | Max Corr `None` (Penalty: `False`) | ATR `$0.1967` (`9.25%`) | ATR Macro SL `$1.896` | Real Spot Alloc: **`13.8%`** | Paper Sim Alloc: **`13.8%`**
+- **Algorithmic Execution Plan (Dynamic TP & DCA):** Alloc `13.8%` | DCA1 `[2.0419, 2.1376]` | DCA2 `[1.8718, 1.9909]` | DCA3 `[1.6846, 1.8207]` | Blended `$1.950` | SL `$1.617` | Alg TP1 `$2.764` (`+29.96%`, Exit **`50.0%`**) | Alg TP2 `$3.338` (`+56.93%`, Runner **`50.0%`**)
+- **Key Levels & 90D Volume Profile:** S1 `$2.103` | S2 (52W Low) `$1.994` | R1 `$2.670` | R2 (90D High) `$3.609` | VAL/HVN/VAH `$2.589` / `$3.002` / `$3.479`
+- **Orderbook Depth & 4H Confirmation:** Spread `4.7 bps` | Bid Depth ±2%: `$397.7K` | Ask Depth ±2%: `$278.3K` | Ratio: `1.43` | 4H Entry: `STABILIZING` (4H RSI `42.33`, 12h `-4.28%`)
+- **GitHub Dev Velocity (`dfinity/ic`):** Status `ACTIVE` | Latest Commit `2026-11-19` | Commits (14d): `30` | Authors: `8`
+- **DeFiLlama TVL & Organic Flow:** Chain TVL `$7.07M` | 30D TVL `-15.02%` | Organic Delta: `11.85%` (`ORGANIC_INFLOW`) | Fees 30d `N/A`
+- **Shariah Pre-Screen:** `TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT` — Decentralized cloud computation ('reverse gas' cycles); check third-party DeFi dApp mix & hold pure spot without passive NNS yield.
+
+## FULL SCREENER LEADERBOARD (ALL CANDIDATES)
+1. **AVAX** [T2] *(COOLDOWN)*: Score 78.5/100 | PostWin 62.3% | p=0.507 q=0.8 | CVaR95 -36.47% | `HIGH_CONVICTION (4/4)` | Gate:PASS
+2. **RENDER** [T1] *(COOLDOWN)*: Score 76.1/100 | PostWin 64.6% | p=0.212 q=0.8 | CVaR95 -36.33% | `HIGH_CONVICTION (4/4)` | Gate:PASS
+3. **BTC** [T1]: Score 76.0/100 | PostWin 42.8% | p=0.6 q=0.8 | CVaR95 -24.94% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+4. **QNT** [T1] *(COOLDOWN)*: Score 75.5/100 | PostWin 69.6% | p=0.28 q=0.8 | CVaR95 -26.87% | `HIGH_CONVICTION (4/4)` | Gate:PASS
+5. **LINK** [T2]: Score 74.2/100 | PostWin 43.2% | p=0.588 q=0.8 | CVaR95 -28.31% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+6. **ALGO** [T1]: Score 73.3/100 | PostWin 44.5% | p=0.438 q=0.8 | CVaR95 -31.5% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+7. **ETH** [T2]: Score 73.2/100 | PostWin 44.5% | p=0.458 q=0.8 | CVaR95 -32.41% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+8. **SOL** [T2]: Score 72.0/100 | PostWin 37.3% | p=0.858 q=0.858 | CVaR95 -36.72% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+9. **XLM** [T1]: Score 71.4/100 | PostWin 51.5% | p=0.527 q=0.8 | CVaR95 -33.17% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+10. **NEAR** [T2]: Score 71.2/100 | PostWin 67.0% | p=0.403 q=0.8 | CVaR95 -34.63% | `HIGH_CONVICTION (4/4)` | Gate:PASS
+11. **ARB** [T2]: Score 71.0/100 | PostWin 47.5% | p=0.42 q=0.8 | CVaR95 -40.57% | `HIGH_CONVICTION (3/4)` | Gate:REJECT
+12. **ATOM** [T1]: Score 70.2/100 | PostWin 48.8% | p=0.425 q=0.8 | CVaR95 -29.91% | `HIGH_CONVICTION (3/4)` | Gate:REJECT
+13. **AR** [T1]: Score 69.9/100 | PostWin 40.6% | p=0.578 q=0.8 | CVaR95 -37.52% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+14. **ICP** [T2]: Score 68.1/100 | PostWin 65.8% | p=0.403 q=0.8 | CVaR95 -39.01% | `HIGH_CONVICTION (4/4)` | Gate:PASS
+15. **TIA** [T1]: Score 65.5/100 | PostWin 48.2% | p=0.013 q=0.312 | CVaR95 -34.88% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+16. **DOT** [T1]: Score 65.0/100 | PostWin 39.0% | p=0.312 q=0.8 | CVaR95 -37.62% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+17. **XRP** [T1]: Score 64.3/100 | PostWin 54.6% | p=0.395 q=0.8 | CVaR95 -34.94% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+18. **TAO** [T1]: Score 64.1/100 | PostWin 44.6% | p=0.092 q=0.8 | CVaR95 -36.26% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+19. **HBAR** [T1]: Score 62.9/100 | PostWin 30.2% | p=0.723 q=0.826 | CVaR95 -27.87% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+20. **SEI** [T2]: Score 62.8/100 | PostWin 29.9% | p=0.812 q=0.858 | CVaR95 -39.34% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+21. **SUI** [T2]: Score 60.0/100 | PostWin 30.8% | p=0.855 q=0.858 | CVaR95 -32.51% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+22. **OP** [T2]: Score 58.8/100 | PostWin 31.0% | p=0.672 q=0.806 | CVaR95 -34.77% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+23. **APT** [T2]: Score 51.3/100 | PostWin 31.9% | p=0.655 q=0.806 | CVaR95 -41.71% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+24. **FIL** [T1]: Score 44.8/100 | PostWin 42.6% | p=0.4 q=0.8 | CVaR95 -34.17% | `WATCH_FALLING_KNIFE` | Gate:REJECT
+[10.49.57] market_scanner.py exited with code 0

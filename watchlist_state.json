@@ -1,0 +1,54 @@
+{
+  "cooldown_days": 5,
+  "last_updated": "2026-11-21T18:53:14+03:00",
+  "positions": [
+    {
+      "id": "2026-11-21-TRX",
+      "date_added": "2026-11-21",
+      "coingecko_id": "tron",
+      "symbol": "TRX",
+      "binance_symbol": "TRXUSDT",
+      "name": "TRON",
+      "status": "PAPER_TRACKED",
+      "auto_registered": true,
+      "reference_spot_price": 0.3053,
+      "blended_dca_target": 0.2919,
+      "dca_tranche_1": [
+        0.2988,
+        0.3068
+      ],
+      "dca_tranche_2": [
+        0.2858,
+        0.2949
+      ],
+      "dca_tranche_3": [
+        0.2716,
+        0.2819
+      ],
+      "cut_loss": 0.2607,
+      "tp1": 0.3611,
+      "tp2": 0.3977,
+      "tp1_exit_pct": 55.0,
+      "sim_alloc_pct": 8.1,
+      "predicted_win_prob": 0.668,
+      "max_hold_days": 16,
+      "next_unlock_date": "",
+      "next_unlock_note": "Circulating supply 100.0% (>=85%, risiko dilusi unlock rendah)",
+      "thesis_summary": "Auto-Sim Quant Science v7.0 pick: HIGH_CONVICTION (4/4) | Score 86.1/100 | PostWin 66.8% | FF3 -64.12% | DSR 0.4228 | TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
+      "report_path": "reports/2026-11-21_TRX_AUTO.md",
+      "sim_initialized": true,
+      "sim_budget_usd": 810.0,
+      "tranches_filled": [
+        1
+      ],
+      "invested_usd": 324.0,
+      "cost_basis_remaining_usd": 324.0,
+      "total_qty_bought": 1061.251228,
+      "remaining_qty": 1061.251228,
+      "avg_entry_price": 0.3053,
+      "realized_pnl_usd": 0.0,
+      "tp1_partial_executed": false,
+      "runner_status": "OPEN"
+    }
+  ]
+}

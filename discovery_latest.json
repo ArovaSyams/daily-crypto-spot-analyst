@@ -1,0 +1,226 @@
+{
+  "generated_at": "2026-11-21T09:49:49+03:00",
+  "universe_count": 27,
+  "excluded_count": 70,
+  "evaluated_count": 0,
+  "universe_drift": {
+    "dropped_from_top100": [],
+    "weak_rank_warning": [
+      {
+        "symbol": "ATOM",
+        "name": "Cosmos Hub",
+        "market_cap_rank": 86
+      },
+      {
+        "symbol": "ZRO",
+        "name": "LayerZero",
+        "market_cap_rank": 99
+      }
+    ],
+    "replacement_candidates": []
+  },
+  "top_candidates": [],
+  "all_evaluated": [],
+  "excluded_sample": [
+    {
+      "symbol": "USDT",
+      "rank": 3,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "USDC",
+      "rank": 4,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "BNB",
+      "rank": 5,
+      "reason": "Major exchange coin heavily backed by margin/futures revenue"
+    },
+    {
+      "symbol": "FIGR_HELOC",
+      "rank": 9,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "HYPE",
+      "rank": 10,
+      "reason": "Perpetual futures DEX dominant revenue (Gharar Fahish)"
+    },
+    {
+      "symbol": "LEO",
+      "rank": 12,
+      "reason": "Exchange token (Bitfinex margin/derivatives)"
+    },
+    {
+      "symbol": "DOGE",
+      "rank": 13,
+      "reason": "Meme / speculative coin (non-fundamental utility)"
+    },
+    {
+      "symbol": "XMR",
+      "rank": 14,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "WBT",
+      "rank": 15,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "USDS",
+      "rank": 17,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "USDE",
+      "rank": 19,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "DAI",
+      "rank": 21,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "CC",
+      "rank": 25,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "USD1",
+      "rank": 26,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "RLUSD",
+      "rank": 27,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "XAUT",
+      "rank": 28,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "USDG",
+      "rank": 31,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "RAIN",
+      "rank": 34,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "USDY",
+      "rank": 35,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "PYUSD",
+      "rank": 36,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "SHIB",
+      "rank": 38,
+      "reason": "Meme token (Maysir speculation)"
+    },
+    {
+      "symbol": "EURSAFO",
+      "rank": 39,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "CRO",
+      "rank": 41,
+      "reason": "Exchange token backed by margin/derivatives ecosystem"
+    },
+    {
+      "symbol": "USYC",
+      "rank": 42,
+      "reason": "No active Binance SPOT USDT pair"
+    },
+    {
+      "symbol": "M",
+      "rank": 44,
+      "reason": "Keyword risk filter matched ('meme')"
+    },
+    {
+      "symbol": "USDF",
+      "rank": 45,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "U",
+      "rank": 46,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "OKB",
+      "rank": 47,
+      "reason": "Exchange token backed by derivatives/margin exchange revenue"
+    },
+    {
+      "symbol": "PAXG",
+      "rank": 48,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "BUIDL",
+      "rank": 49,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "AAVE",
+      "rank": 50,
+      "reason": "Interest-based lending/borrowing protocol (Riba)"
+    },
+    {
+      "symbol": "USDD",
+      "rank": 51,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "WLFI",
+      "rank": 52,
+      "reason": "Interest-bearing lending/borrowing (WLFI Markets) & USD1 yield (Riba)"
+    },
+    {
+      "symbol": "PEPE",
+      "rank": 53,
+      "reason": "Meme token (Maysir speculation)"
+    },
+    {
+      "symbol": "BFUSD",
+      "rank": 54,
+      "reason": "Stablecoin / Fiat-pegged excluded"
+    },
+    {
+      "symbol": "ONDO",
+      "rank": 55,
+      "reason": "Tokenized US Treasury debt / fixed-interest yield (Riba)"
+    },
+    {
+      "symbol": "HTX",
+      "rank": 56,
+      "reason": "Exchange token (futures/margin)"
+    },
+    {
+      "symbol": "ENA",
+      "rank": 57,
+      "reason": "Synthetic dollar funding-rate / delta-neutral yield (Gharar/Riba)"
+    },
+    {
+      "symbol": "ASTER",
+      "rank": 58,
+      "reason": "Perpetual futures DEX up to 1001x leverage & yield margin (Gharar Fahish)"
+    },
+    {
+      "symbol": "MNT",
+      "rank": 59,
+      "reason": "No active Binance SPOT USDT pair"
+    }
+  ]
+}
