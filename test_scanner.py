@@ -2182,5 +2182,215 @@ class TestQuantScienceV8InstitutionalEngines(unittest.TestCase):
         self.assertTrue(any("[TIME-STAGNATION INFO - TRX]" in a for a in alerts_50))
 
 
+class TestQuantScienceV9OrthogonalEngines(unittest.TestCase):
+    def test_fundamental_parent_aggregation_and_pf_valuation(self) -> None:
+        # 1. Parent-protocol fee aggregation in fetch_defillama_data (no double counting)
+        fake_chains = [{"gecko_id": "uniswap", "name": "Ethereum", "tvl": 5_000_000_000.0}]
+        fake_fees = {
+            "protocols": [
+                {
+                    "slug": "uniswap-v3",
+                    "name": "Uniswap V3",
+                    "parentProtocol": "parent#uniswap",
+                    "total24h": 1_000_000.0,
+                    "total7d": 7_000_000.0,
+                    "total30d": 30_000_000.0,
+                },
+                {
+                    "slug": "uniswap-v4",
+                    "name": "Uniswap V4",
+                    "parentProtocol": "parent#uniswap",
+                    "total24h": 500_000.0,
+                    "total7d": 3_500_000.0,
+                    "total30d": 15_000_000.0,
+                },
+            ]
+        }
+        cache_store: dict = {}
+        warnings: list[str] = []
+        orig_http = ms.http_get_json_resilient
+        try:
+            def _mock_http(url: str, **kwargs):  # type: ignore[no-untyped-def]
+                if "chains" in url:
+                    return fake_chains
+                if "overview/fees" in url:
+                    return fake_fees
+                return None
+
+            ms.http_get_json_resilient = _mock_http  # type: ignore[assignment]
+            _, fees_by_slug = ms.fetch_defillama_data(cache_store, warnings)
+        finally:
+            ms.http_get_json_resilient = orig_http  # type: ignore[assignment]
+
+        self.assertIn("uniswap", fees_by_slug)
+        self.assertAlmostEqual(fees_by_slug["uniswap"]["total30d"], 45_000_000.0, places=1)
+        self.assertAlmostEqual(fees_by_slug["uniswap"]["total7d"], 10_500_000.0, places=1)
+
+        # 2. P/F, FDV/PF & compute_scores Valuation Tier reward vs hype penalty
+        val_good = ms.calc_fundamental_valuation(4_000_000_000.0, 5_000_000_000.0, 2e9, 45_000_000.0)
+        self.assertEqual(val_good["fundamental_value_tier"], "HIGH_CASHFLOW_VALUE")
+        self.assertLess(val_good["pf_ratio"], 10.0)
+        self.assertGreater(val_good["fee_yield_pct"], 10.0)
+
+        val_hype = ms.calc_fundamental_valuation(3_000_000_000.0, 12_000_000_000.0, 200e6, 200_000.0)
+        self.assertEqual(val_hype["fundamental_value_tier"], "OVERVALUED_HYPE_MULTIPLE")
+
+        base_asset = {
+            "rsi_1d_closed": 45.0,
+            "s1_support": 9.0,
+            "closed_1d_close": 10.0,
+            "high_52w": 15.0,
+            "circ_ratio_pct": 80.0,
+            "max_supply": 1e9,
+            "market_cap": 1e9,
+            "fdv": 1.1e9,
+            "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+            "llama_chain_names": ["Ethereum"],
+            "defillama_tvl": 100_000_000.0,
+            "fees_30d": 1_000_000.0,
+            "fees_7d": 250_000.0,
+            "volume_24h": 50_000_000.0,
+            "vol_ratio_30d": 1.0,
+            "hvn_price": 10.0,
+        }
+        sc_high = ms.compute_scores({**base_asset, "fundamental_value_tier": "HIGH_CASHFLOW_VALUE"})
+        sc_hype = ms.compute_scores({**base_asset, "fundamental_value_tier": "OVERVALUED_HYPE_MULTIPLE"})
+        self.assertGreater(sc_high["onchain"], sc_hype["onchain"])
+
+    def test_cmf_amihud_kalman_and_weekly_rr(self) -> None:
+        # 1. CMF passive absorption vs Amihud illiquidity
+        k_abs = []
+        for i in range(35):
+            # High volume, consistently closing near top of daily range while holding stable low base
+            k_abs.append({
+                "open": 10.0,
+                "high": 10.6,
+                "low": 9.8,
+                "close": 10.55 if i >= 15 else 10.0,
+                "quote_volume": 25_000_000.0,
+            })
+        cmf_good = ms.calc_cmf_and_amihud(k_abs)
+        self.assertGreater(cmf_good["cmf_20d"], 0.4)
+        self.assertTrue(cmf_good["cmf_passive_absorption"])
+        self.assertLess(cmf_good["amihud_illiq_30d"], 0.5)
+
+        # Thin illiquid swings produce markedly higher Amihud Illiquidity
+        k_thin = [
+            {
+                "open": 10.0,
+                "high": 11.0,
+                "low": 9.0,
+                "close": 10.5 if i % 2 == 0 else 9.5,
+                "quote_volume": 100_000.0,
+            }
+            for i in range(35)
+        ]
+        cmf_thin = ms.calc_cmf_and_amihud(k_thin)
+        self.assertGreater(cmf_thin["amihud_illiq_30d"], 2.0)
+
+        # 2. Kalman 2-state trend slope & knife detection
+        up_closes = [100.0 * (1.012 ** i) for i in range(60)]
+        k_up = ms.calc_kalman_trend_filter(up_closes)
+        self.assertGreater(k_up["kalman_slope_pct"], 0.5)
+        self.assertEqual(k_up["kalman_regime"], "STRUCTURAL_UPTREND")
+
+        crash_closes = [100.0 * (0.985 ** i) for i in range(55)] + [38.0, 34.0, 29.0, 24.0, 19.0]
+        k_dn = ms.calc_kalman_trend_filter(crash_closes)
+        self.assertLess(k_dn["kalman_slope_pct"], -0.15)
+        self.assertLess(k_dn["kalman_innovation_z"], -1.5)
+        self.assertEqual(k_dn["kalman_regime"], "FALLING_KNIFE_BREAKDOWN")
+
+        # 3. 1W structure & structural R:R
+        k1w_bull = [{"close": 50.0 + i * 1.5} for i in range(30)]
+        sr = {"r1_resistance": 112.0, "r2_major_resistance": 130.0, "vah_price": 115.0}
+        wk = ms.calc_weekly_structure_and_rr(k1w_bull, live_price=98.0, sr=sr, eff_sl=90.0)
+        self.assertEqual(wk["weekly_trend_state"], "WEEKLY_UPTREND_HH_HL")
+        self.assertTrue(wk["weekly_higher_low"])
+        self.assertAlmostEqual(wk["struct_rr_ratio"], 1.75, places=2)
+
+    def test_cross_sectional_residual_alpha_and_portfolio_cmf_ranking(self) -> None:
+        # Build 6 assets: BTC benchmark + 5 peers with distinct 60D trends & 5D pullbacks
+        def _mk_asset(sym: str, rets55: float, rets5: float, bench: bool = False) -> dict:
+            return {
+                "symbol": sym,
+                "benchmark": bench,
+                "_log_returns_60d": [rets55] * 55 + [rets5] * 5,
+            }
+
+        assets = [
+            _mk_asset("BTC", 0.001, -0.005, bench=True),
+            _mk_asset("LEADER_DIP", 0.012, -0.025),     # Strong 60D leader pulling back cleanly over 5D
+            _mk_asset("STRUCT_LOSER", -0.015, 0.020),   # Structural downtrend dead-cat bouncing over 5D
+            _mk_asset("NEUTRAL_A", 0.002, 0.001),
+            _mk_asset("NEUTRAL_B", 0.001, -0.002),
+            _mk_asset("OVEREXTENDED", 0.005, 0.035),
+        ]
+        ms.apply_cross_sectional_residual_factors(assets)
+        by_s = {a["symbol"]: a for a in assets}
+        self.assertIsNone(by_s["BTC"]["cs_orthogonal_alpha"])
+        self.assertGreater(by_s["LEADER_DIP"]["cs_orthogonal_alpha"], by_s["STRUCT_LOSER"]["cs_orthogonal_alpha"])
+        self.assertTrue(by_s["LEADER_DIP"]["cs_alpha_bullish"])
+        self.assertFalse(by_s["STRUCT_LOSER"]["cs_alpha_bullish"])
+
+        # Precompute series handles missing quote_volume gracefully and emits CMF20/Amihud30 arrays
+        synth_candles = [{"high": 102.0, "low": 98.0, "close": 100.0 + (i % 5)} for i in range(70)]
+        pre = ms._precompute_backtest_series(synth_candles)
+        self.assertIn("cmf20", pre)
+        self.assertIn("amihud30", pre)
+        self.assertEqual(len(pre["cmf20"]), 70)
+        self.assertIsNotNone(pre["cmf20"][-1])
+
+    def test_bayesian_4_bucket_orthogonality_and_block_bootstrap(self) -> None:
+        # 1. Echo-chamber single bucket vs 4 orthogonal buckets with same sum weight
+        echo_single = {
+            "bt_signals": 0,
+            "rsi_1d_closed": 30.0,
+            "zscore_50d": -2.0,
+            "bear_trend_exhausting": True,
+            "ttm_squeeze_fired_bull": True,
+            "fundamental_value_tier": "HIGH_CASHFLOW_VALUE",
+            "kalman_regime": "DECELERATING_DOWNTREND",
+            "weekly_trend_state": "WEEKLY_BASE_HIGHER_LOW",
+        }
+        multi_ortho = {
+            "bt_signals": 8,
+            "bt_win_rate_pct": 62.5,
+            "rsi_1d_closed": 31.0,
+            "zscore_50d": -1.9,
+            "cvd_absorption": True,
+            "cmf_passive_absorption": True,
+            "idiosyncratic_alpha_30d_pct": 4.0,
+            "cs_alpha_bullish": True,
+            "bt_stat_significant": True,
+            "bt_expectancy_pct": 3.5,
+        }
+        res_echo = ms.calc_bayesian_win_probability(echo_single, fng_val=45, btc_adx=25.0)
+        res_ortho = ms.calc_bayesian_win_probability(multi_ortho, fng_val=45, btc_adx=25.0)
+        self.assertEqual(res_echo["bayes_independent_buckets"], 1)
+        self.assertEqual(res_ortho["bayes_independent_buckets"], 4)
+        self.assertGreater(res_ortho["posterior_win_prob_pct"], res_echo["posterior_win_prob_pct"])
+
+        # Low structural R:R & falling knife penalties must not be attenuated by cross_mult
+        trapped_knife = {**multi_ortho, "falling_knife_risk": True, "struct_rr_ratio": 0.5}
+        res_trap = ms.calc_bayesian_win_probability(trapped_knife, fng_val=45, btc_adx=25.0)
+        self.assertLess(res_trap["posterior_win_prob_pct"], res_ortho["posterior_win_prob_pct"] - 10.0)
+
+        # 2. 45D horizon + Circular Block Bootstrap backtest on n >= 400 series
+        closes_450 = [100.0] * 60
+        for _ in range(7):
+            base = closes_450[-1]
+            closes_450.extend([base * 0.87])
+            for s in range(1, 46):
+                closes_450.append((base * 0.87) * (1.0 + 0.0055 * s))
+            closes_450.extend([closes_450[-1]] * 10)
+        highs_450 = [c * 1.015 for c in closes_450]
+        lows_450 = [c * 0.985 for c in closes_450]
+        bt_450 = ms.run_walk_forward_backtest(highs_450, lows_450, closes_450)
+        self.assertGreaterEqual(bt_450["bt_signals"], 4)
+        self.assertIsNotNone(bt_450["bt_pvalue"])
+        self.assertGreaterEqual(bt_450["bt_pvalue"], 0.0)
+        self.assertLessEqual(bt_450["bt_pvalue"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
