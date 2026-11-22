@@ -1,10 +1,10 @@
 {
   "initial_balance_usd": 10000.0,
-  "cash_balance_usd": 9676.0,
+  "cash_balance_usd": 9440.0,
   "overflow_capital_deployed_usd": 0.0,
   "paper_fee_bps": 12.5,
   "deduct_fees_from_cash": false,
-  "total_fees_paid_usd": 0.41,
+  "total_fees_paid_usd": 0.7,
   "realized_profit_usd": 0.0,
   "realized_loss_usd": 0.0,
   "net_realized_pnl_usd": 0.0,
@@ -24,6 +24,11 @@
       "date": "2026-11-21",
       "equity_usd": 10000.53,
       "roi_pct": 0.01
+    },
+    {
+      "date": "2026-11-22",
+      "equity_usd": 10000.93,
+      "roi_pct": 0.01
     }
   ],
   "trade_history": [
@@ -39,8 +44,21 @@
       "slippage_bps": 1.65,
       "slippage_usd": 0.05,
       "note": "Alloc 8.1% ($810.00 budget), Alg TP1 Exit 55.0%"
+    },
+    {
+      "trade_id": "2026-11-22-RENDER:BUY_T1",
+      "date": "2026-11-22",
+      "symbol": "RENDER",
+      "action": "BUY_TRANCHE_1",
+      "price": 1.312,
+      "qty": 179.878049,
+      "usd_amount": 236.0,
+      "fee_usd": 0.29,
+      "slippage_bps": 7.64,
+      "slippage_usd": 0.18,
+      "note": "Alloc 5.9% ($590.00 budget), Alg TP1 Exit 45.0%"
     }
   ],
-  "last_updated": "2026-11-21",
-  "total_slippage_usd": 0.05
+  "last_updated": "2026-11-22",
+  "total_slippage_usd": 0.23
 }

@@ -1,7 +1,55 @@
 {
   "cooldown_days": 5,
-  "last_updated": "2026-11-21T20:03:12+03:00",
+  "last_updated": "2026-11-22T10:59:17+03:00",
   "positions": [
+    {
+      "id": "2026-11-22-RENDER",
+      "date_added": "2026-11-22",
+      "coingecko_id": "render-token",
+      "symbol": "RENDER",
+      "binance_symbol": "RENDERUSDT",
+      "name": "Render",
+      "status": "PAPER_TRACKED",
+      "auto_registered": true,
+      "reference_spot_price": 1.312,
+      "blended_dca_target": 1.2346,
+      "dca_tranche_1": [
+        1.2746,
+        1.3186
+      ],
+      "dca_tranche_2": [
+        1.1998,
+        1.2522
+      ],
+      "dca_tranche_3": [
+        1.1176,
+        1.1774
+      ],
+      "cut_loss": 1.0729,
+      "tp1": 1.6448,
+      "tp2": 2.0823,
+      "tp1_exit_pct": 45.0,
+      "sim_alloc_pct": 5.9,
+      "predicted_win_prob": 0.667,
+      "max_hold_days": 17,
+      "next_unlock_date": "2026-12-22",
+      "next_unlock_note": "Circulating 86.38%; unlock rutin bulanan kecil (~492K RENDER / ~0.1% supply per ~22 Nov & 22 Des 2026), diimbangi mekanisme Burn-Mint Equilibrium (job fees Okt ~$834K).",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v8.0): RENDER | HIGH_CONVICTION (4/4) | Score 77.8/100 | PostWin 66.7% | FF3 +79.63%/yr | Bullish 1D RSI Div + Wyckoff SFP | TIER_1_PURE_HALAL_UTILITY (DePIN GPU/AI Compute).",
+      "report_path": "reports/2026-11-22_RENDER.md",
+      "sim_initialized": true,
+      "sim_budget_usd": 590.0,
+      "tranches_filled": [
+        1
+      ],
+      "invested_usd": 236.0,
+      "cost_basis_remaining_usd": 236.0,
+      "total_qty_bought": 179.878049,
+      "remaining_qty": 179.878049,
+      "avg_entry_price": 1.312,
+      "realized_pnl_usd": 0.0,
+      "tp1_partial_executed": false,
+      "runner_status": "OPEN"
+    },
     {
       "id": "2026-11-21-TRX",
       "date_added": "2026-11-21",

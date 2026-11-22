@@ -1096,9 +1096,11 @@ def calc_wyckoff_sfp(closed_k1d: list[dict[str, float]]) -> dict[str, Any]:
         body = max(abs(c["close"] - c_open), c["close"] * 0.002)
         lower_wick = max(0.0, min(c_open, c["close"]) - c["low"])
         wick_ratio = lower_wick / body if body > 0 else 0.0
+        bar_range = max(c["high"] - c["low"], c["close"] * 0.002)
+        close_loc = (c["close"] - c["low"]) / bar_range
         avg_vol_20 = statistics.mean(x["quote_volume"] for x in closed_k1d[idx - 20 : idx])
         vol_ratio = (c["quote_volume"] / avg_vol_20) if avg_vol_20 > 0 else 1.0
-        if (wick_ratio >= 1.25 and vol_ratio >= 1.15) or wick_ratio >= 1.50:
+        if close_loc >= 0.55 and ((wick_ratio >= 2.0 and vol_ratio >= 1.20) or (wick_ratio >= 3.0 and vol_ratio >= 1.0)):
             return {
                 "wyckoff_sfp_bullish": True,
                 "sfp_wick_ratio": round(wick_ratio, 2),
@@ -7605,6 +7607,24 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
     for k in range(19, n):
         low20[k] = min(lows[k - 19 : k + 1])
 
+    ema50: list[float | None] = [None] * n
+    if n >= 50:
+        cur_ema = sum(closes[:50]) / 50.0
+        ema50[49] = cur_ema
+        mult = 2.0 / 51.0
+        for k in range(50, n):
+            cur_ema = closes[k] * mult + cur_ema * (1.0 - mult)
+            ema50[k] = cur_ema
+
+    log_rets = [
+        math.log(closes[k] / closes[k - 1]) if closes[k - 1] > 0.0 and closes[k] > 0.0 else 0.0
+        for k in range(1, n)
+    ]
+    rv14: list[float | None] = [None] * n
+    ann_scale = math.sqrt(365.0) * 100.0
+    for k in range(15, n):
+        rv14[k] = statistics.stdev(log_rets[k - 14 : k]) * ann_scale
+
     return {
         "highs": highs,
         "lows": lows,
@@ -7612,6 +7632,8 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "rsi": rsi,
         "atr": atr,
         "low20": low20,
+        "ema50": ema50,
+        "rv14": rv14,
         "len": n,
     }
 
@@ -7623,6 +7645,21 @@ def _align_klines_chronologically(
     non_empty = {sym.upper(): rows for sym, rows in klines_by_symbol.items() if rows}
     if not non_empty:
         return [], {}, {}
+
+    def _make_bar(pre: dict[str, Any], idx: int) -> dict[str, Any]:
+        return {
+            "open_idx": idx,
+            "high": pre["highs"][idx],
+            "low": pre["lows"][idx],
+            "close": pre["closes"][idx],
+            "prev_close": pre["closes"][idx - 1],
+            "rsi": pre["rsi"][idx],
+            "atr": pre["atr"][idx],
+            "low20": pre["low20"][idx],
+            "prev_low20": pre["low20"][idx - 1],
+            "ema50": pre["ema50"][idx],
+            "rv14": pre["rv14"][idx],
+        }
 
     has_ts = all("open_time" in rows[-1] for rows in non_empty.values())
     precomp: dict[str, dict[str, Any]] = {}
@@ -7647,22 +7684,7 @@ def _align_klines_chronologically(
             arr: list[dict[str, Any] | None] = []
             for day_iso in timeline:
                 idx = dmap.get(day_iso)
-                if idx is None or idx < 50:
-                    arr.append(None)
-                else:
-                    arr.append(
-                        {
-                            "open_idx": idx,
-                            "high": pre["highs"][idx],
-                            "low": pre["lows"][idx],
-                            "close": pre["closes"][idx],
-                            "prev_close": pre["closes"][idx - 1],
-                            "rsi": pre["rsi"][idx],
-                            "atr": pre["atr"][idx],
-                            "low20": pre["low20"][idx],
-                            "prev_low20": pre["low20"][idx - 1],
-                        }
-                    )
+                arr.append(None if (idx is None or idx < 50) else _make_bar(pre, idx))
             aligned[sym] = arr
         return timeline, aligned, precomp
 
@@ -7675,17 +7697,7 @@ def _align_klines_chronologically(
         offset = max_len - len(rows)
         arr = [None] * max_len
         for idx in range(50, len(rows)):
-            arr[offset + idx] = {
-                "open_idx": idx,
-                "high": pre["highs"][idx],
-                "low": pre["lows"][idx],
-                "close": pre["closes"][idx],
-                "prev_close": pre["closes"][idx - 1],
-                "rsi": pre["rsi"][idx],
-                "atr": pre["atr"][idx],
-                "low20": pre["low20"][idx],
-                "prev_low20": pre["low20"][idx - 1],
-            }
+            arr[offset + idx] = _make_bar(pre, idx)
         aligned[sym] = arr
     return timeline, aligned, precomp
 
@@ -7733,12 +7745,19 @@ def run_portfolio_walk_forward_backtest(
     closed_pnls: list[float] = []
     sector_trade_counts: dict[str, int] = {}
     symbol_pnl: dict[str, float] = {}
+    sym_trade_rets: dict[str, list[float]] = {s: [] for s in tradable_syms}
+    causal_ev_blocked = 0
     tp1_hits = 0
     tp2_hits = 0
     trailing_exits = 0
     breakeven_exits = 0
     stop_exits = 0
     time_exits = 0
+
+    def _record_closed_trade(sym_c: str, pos_c: dict[str, Any], pnl_c: float) -> None:
+        closed_pnls.append(pnl_c)
+        symbol_pnl[sym_c] = round(symbol_pnl.get(sym_c, 0.0) + pnl_c, 2)
+        sym_trade_rets.setdefault(sym_c, []).append(pnl_c / max(1.0, float(pos_c.get("max_invested", 1.0))))
 
     peak_eq = float(initial_capital)
     max_dd_pct = 0.0
@@ -7766,8 +7785,7 @@ def run_portfolio_walk_forward_backtest(
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                closed_pnls.append(pnl)
-                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                _record_closed_trade(sym, p, pnl)
                 if p["tp1_hit"]:
                     if p["trailing_active"] and p["active_sl"] > p["avg_entry"]:
                         trailing_exits += 1
@@ -7791,6 +7809,7 @@ def run_portfolio_walk_forward_backtest(
                             add_sh = t_usd / lvl
                             p["shares"] += add_sh
                             p["cost_rem"] += t_usd + t_fee
+                            p["max_invested"] += t_usd + t_fee
                             p["avg_entry"] = p["cost_rem"] / p["shares"]
                             p["filled"].append(idx_t)
 
@@ -7816,8 +7835,7 @@ def run_portfolio_walk_forward_backtest(
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                closed_pnls.append(pnl)
-                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                _record_closed_trade(sym, p, pnl)
                 tp2_hits += 1
                 del open_pos[sym]
                 cooldown_until[sym] = t + cd_bars
@@ -7844,8 +7862,7 @@ def run_portfolio_walk_forward_backtest(
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                closed_pnls.append(pnl)
-                symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+                _record_closed_trade(sym, p, pnl)
                 time_exits += 1
                 del open_pos[sym]
                 cooldown_until[sym] = t + cd_bars
@@ -7871,16 +7888,22 @@ def run_portfolio_walk_forward_backtest(
         if t == start_bar or t == n_bars - 1 or t % 30 == 0:
             equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
 
-        # 3. BTC Macro Filter before opening new entries
+        # 3. BTC Macro Filter & Causal Stress Haircut before opening new entries
         btc_bar = aligned.get("BTC", [None] * n_bars)[t]
         macro_blocked = False
+        btc_stress_mult = 1.0
         if btc_bar is not None:
             btc_prev_c = float(btc_bar["prev_close"])
-            btc_ret = ((float(btc_bar["close"]) - btc_prev_c) / btc_prev_c) if btc_prev_c > 0 else 0.0
+            btc_c = float(btc_bar["close"])
+            btc_ret = ((btc_c - btc_prev_c) / btc_prev_c) if btc_prev_c > 0 else 0.0
             btc_s1 = btc_bar.get("prev_low20")
             btc_rsi = btc_bar.get("rsi")
-            if btc_ret <= -0.05 or (btc_s1 and float(btc_bar["close"]) < float(btc_s1)) or (btc_rsi and float(btc_rsi) >= 72.0):
+            btc_ema50 = btc_bar.get("ema50")
+            btc_rv14 = btc_bar.get("rv14")
+            if btc_ret <= -0.05 or (btc_s1 and btc_c < float(btc_s1)) or (btc_rsi and float(btc_rsi) >= 72.0):
                 macro_blocked = True
+            if btc_ema50 and btc_rv14 is not None and btc_c < float(btc_ema50) and float(btc_rv14) >= 55.0:
+                btc_stress_mult = 0.55
 
         # 4. Scan new entries respecting Sector Cap & Heat Budget
         if macro_blocked or len(open_pos) >= max_pos or t >= n_bars - 2:
@@ -7912,6 +7935,10 @@ def run_portfolio_walk_forward_backtest(
             prev_c = float(bar["prev_close"])
             if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
                 continue
+            prior_rets = sym_trade_rets.get(sym) or []
+            if len(prior_rets) >= 3 and statistics.mean(prior_rets) < 0.0:
+                causal_ev_blocked += 1
+                continue
             primary = rsi_t <= 38.0 and close_t <= float(low20_t) * 1.06
             secondary = 38.0 < rsi_t <= 42.0 and close_t <= float(low20_t) * 1.035 and close_t > prev_c
             if primary or secondary:
@@ -7928,7 +7955,7 @@ def run_portfolio_walk_forward_backtest(
             atr_t = float(bar["atr"])
             sl_px = max(0.0001, close_t - 1.8 * atr_t)
             stop_dist_pct = max(2.0, (close_t - sl_px) / close_t * 100.0)
-            allowed_pct = min(20.0, (rem_heat / stop_dist_pct) * 100.0)
+            allowed_pct = min(20.0, (rem_heat / stop_dist_pct) * 100.0) * btc_stress_mult
             budget = round(initial_capital * (allowed_pct / 100.0), 2)
             t1_usd = round(budget * 0.40, 2)
             t1_fee = t1_usd * fee_side
@@ -7944,6 +7971,7 @@ def run_portfolio_walk_forward_backtest(
                 "budget_usd": budget,
                 "shares": shares,
                 "cost_rem": t1_usd + t1_fee,
+                "max_invested": t1_usd + t1_fee,
                 "avg_entry": (t1_usd + t1_fee) / shares,
                 "dca2": round(close_t - 0.65 * atr_t, 6),
                 "dca3": round(close_t - 1.15 * atr_t, 6),
@@ -8020,6 +8048,7 @@ def run_portfolio_walk_forward_backtest(
         "breakeven_exits": breakeven_exits,
         "stopped_out_count": stop_exits,
         "time_stop_exits": time_exits,
+        "causal_ev_blocked": causal_ev_blocked,
         "total_fees_paid_usd": round(fees_paid, 2),
         "sector_trade_counts": sector_trade_counts,
         "top_contributors": [{"symbol": s, "net_pnl_usd": v} for s, v in top_contrib],
@@ -8297,7 +8326,7 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset) | **Time-Stop:** `{ts_policy}`",
         f"- **Modal Awal → Akhir (Net After-Fee `12.5 bps`):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{res.get('net_roi_pct'):+.2f}%`, CAGR `{res.get('cagr_pct')}%`)",
         f"- **Risk-Adjusted:** `MaxDD {res.get('max_drawdown_pct')}%` | `Calmar {res.get('calmar_ratio')}` | `Sharpe {res.get('sharpe_ratio')}` | `Sortino {res.get('sortino_ratio')}` | `Profit Factor {res.get('profit_factor')}`",
-        f"- **Statistik Trade:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | Total Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}`",
+        f"- **Statistik Trade:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | Total Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` sinyal | BTC Stress Haircut: `0.55x` kausal",
         f"- **Breakdown Exit:** `TP1 Parsial {res.get('tp1_partial_hits')}` • `TP2 Penuh {res.get('tp2_full_hits')}` • `Trailing Profit {res.get('trailing_profit_exits')}` • `Breakeven {res.get('breakeven_exits')}` • `Stop-Loss {res.get('stopped_out_count')}` • `Time-Stop {res.get('time_stop_exits')}`",
         f"- **Kontributor PnL Terbesar:** {contrib_str}",
         "",

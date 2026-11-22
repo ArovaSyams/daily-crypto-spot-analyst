@@ -1104,6 +1104,18 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
         ]
         self.assertFalse(ms.calc_wyckoff_sfp(bars_no_sfp)["wyckoff_sfp_bullish"])
 
+        # Weak/low-volume sweep (wick 1.6x, vol 0.9x) should be filtered out under stricter SFP criteria
+        bars_weak_sfp = bars + [
+            {
+                "open": 100.2,
+                "high": 102.0,
+                "low": 98.5,
+                "close": 101.2,
+                "quote_volume": 900.0,
+            }
+        ]
+        self.assertFalse(ms.calc_wyckoff_sfp(bars_weak_sfp)["wyckoff_sfp_bullish"])
+
         # POC Migration (60D prior ~90 -> recent 30D ~102) + Capitulation AVWAP reclaim
         highs, lows, closes, qvols = [], [], [], []
         for i in range(90):
