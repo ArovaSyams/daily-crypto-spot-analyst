@@ -1,5 +1,5 @@
 {
-  "version": "9.0.0",
+  "version": "11.0.0",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 1,
   "max_active_paper_positions": 5,
@@ -12,6 +12,11 @@
   "drawdown_alloc_multiplier": 0.5,
   "turbulence_percentile_threshold": 92.0,
   "turbulence_alloc_multiplier": 0.7,
+  "gk_isr_threshold": 1.3,
+  "gk_isr_alloc_multiplier": 0.8,
+  "absorption_ratio_threshold": 0.72,
+  "absorption_ratio_z_threshold": 1.25,
+  "absorption_ratio_alloc_multiplier": 0.65,
   "tail_corr_threshold": 0.85,
   "adaptive_ic_enabled": true,
   "min_ic_snapshots": 10,

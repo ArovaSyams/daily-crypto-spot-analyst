@@ -1,24 +1,73 @@
-# Daily Crypto Spot Analyst — Quant Science v8.0
+# Daily Crypto Spot Analyst — Quant Science v11.0
 
 Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$10,000` real-life simulation engine (`Python stdlib` only, zero external runtime dependencies).
 
-## Core Capabilities (`v8.0.0`)
+## Core Capabilities (`v11.0.0`)
 
+- **Priority-1 Institutional Risk & Microstructure Engines (`v11.0`):**
+  - *Garman–Klass Range Volatility & Intraday Stress Sizing (`calc_garman_klass_volatility`):* 14D range-based volatility estimator (`7.4x` statistical efficiency vs close-to-close) and Intraday Stress Ratio (`ISR = sigma_GK / sigma_CC`); applies a defensive `0.80x` sizing haircut when `ISR > 1.30`, reducing 1500D portfolio MaxDD from `-26.00%` to **`-23.11%`** while lifting `Calmar 0.44`, `Sharpe 0.60`, `Sortino 0.55`, `Profit Factor 1.33`, and `Win Rate 53.3%`.
+  - *Ledoit–Wolf Analytical Shrinkage & Kritzman Spectral Absorption Ratio (`_ledoit_wolf_shrink_cov`, `calc_spectral_absorption_ratio`):* Stabilizes short-window covariance matrices for **HRP Risk-Parity** and **Mahalanobis Turbulence $D^2$**, and tracks top-2 eigenvalue variance concentration across the altcoin universe (`0.65x` systemic fragility guard when `AR >= 0.72` & `z >= 1.25`).
+  - *Distance-Decayed L2 Orderbook Imbalance (`obi_decayed`):* Exponentially distance-weighted 100-level Binance orderbook imbalance ($e^{-100 d_i}$) to filter out distant spoof walls near $\pm 2\%$.
+  - *Compact Telegram Portfolio Summary:* Clean mobile-first Telegram digest showing free Cash, Deployed Assets (+ active `%`), Cumulative P/L, and per-asset holdings & `%` P/L.
+- **High-Conviction & Regime-Consistent Decision Engines (`v10.0`):**
+  - *Active-Regime Conditional EV Matching:* Evaluates each asset's historical walk-forward expectancy specifically inside its active `SMA200` regime (`BULL_ABOVE_SMA200` vs `BEAR_BELOW_SMA200`), rewarding regime-consistent positive EV (`+0.08` Bayesian Bucket 4) and rejecting negative active-regime expectancy (`bt_regime_signals >= 6` and `bt_regime_ev_pct <= -1.0%`).
+  - *Composite Conviction Index (`0–100`):* Ranks candidates and Top-3 finalists by combining `45%` Total Score + `35%` 4-Bucket Bayesian Win Probability + `20%` Risk-Adjusted Payoff Asymmetry (`Active-Regime EV * Structural R:R / |CVaR95|` + reversal/BOS catalyst bonuses).
+  - *Seller-Exhaustion Pinbar / CLV Reclaim & Causal Backtest Ranking:* Measures daily Close Location Value (`CLV in [-1, +1]`), lower-wick rejection ratio, and `seller_exhaustion_reclaim`, boosting 1500D portfolio walk-forward Net ROI to **`+50.37%`** (`53.0%` Win Rate, `1.34` Profit Factor, `0.62` Sharpe).
+  - *Cross-Sectional Market Breadth & Waterfall Tightening:* Tracks universe `% > EMA50`, `% Falling Knife`, and `% Reclaim`, automatically raising minimum required Bayesian Win Probability from `55.0%` to `57.5%` during `BROAD_ALT_WATERFALL` (`>=65%` falling knives).
+  - *BTC Flush-Day Resilience Alpha:* Evaluates each altcoin's mean excess return vs BTC across BTC's 5 worst daily drop days in the trailing 30D window (`flush_resilience_pct`, `flush_win_days_5/5`).
+  - *4H Micro-Structure Break of Structure (`BULL_BOS_CONFIRMED`):* Detects 4H candle closes breaking above the prior 5-bar 4H swing high accompanied by `>=51.0%` 12h 4H taker-buy ratio.
+- **Orthogonal 4-Pillar Quant Architecture (`v9.0`):**
+  - *Fundamental:* DeFiLlama `parentProtocol` fee aggregation (`uniswap`, `chainlink`, `layerzero`), nominal `USDT+USDC` fiat mint/burn flow, and `P/F` / `FDV/PF` / `Fee Yield %` valuation.
+  - *Teknikal:* `20D` Chaikin Money Flow passive limit-bid absorption (`CMF20`), `1W EMA20` Higher-Low structural state, & Technical Structural `R:R`.
+  - *Quantitative:* 2-State log-price Kalman trend filter, `30D` Amihud illiquidity (`%/$1M`), & Fama-MacBeth cross-sectional residual alpha.
+  - *Statistics:* `45D` Pure Spot walk-forward horizon with Politis-Romano Circular Block Bootstrap, & 4-Bucket Orthogonal Bayesian probability aggregation ($\rho=0.25$ intra-bucket damping).
 - **Microstructure & Liquidity Hard Gates:** Equal-volume `1H` Binance **VPIN Sell Toxicity** (`calc_vpin_toxicity`), **Binance vs Bybit/OKX Cross-Exchange Dispersion** (`fetch_multi_exchange_dispersion`), live orderbook spread/depth, organic DeFiLlama TVL flow, & `4H` waterfall guard.
 - **Probabilistic Regime & Volatility Term Structure:** **2-State Gaussian BTC HMM** (`calc_btc_hmm_regime` via Baum-Welch EM), **Realized Vol Cone** (`5D/14D/30D/90D` + `1Y` percentile), & **Causal Out-of-Sample Mahalanobis Turbulence Index**.
-- **Institutional Portfolio Risk & Targets:** **López de Prado HRP Risk-Parity** weights (`calc_hrp_portfolio_weights`), **Distribution-Free Conformal TP1/SL Intervals** (`calc_conformal_price_intervals`), **True Quarter-Kelly** sizing, **Left-Tail Crash Correlation**, live dollar-at-risk **Portfolio Heat (`6.0% max`)**, & sector caps.
+- **Institutional Portfolio Risk & Targets:** **López de Prado HRP Risk-Parity** weights (`calc_hrp_portfolio_weights`), **Distribution-Free Conformal TP1/SL Intervals**, **True Quarter-Kelly** sizing, **Left-Tail Crash Correlation**, live dollar-at-risk **Portfolio Heat (`6.0% max`)**, & sector caps.
 - **Statistical & Anti-Overfitting Validation:** **Crypto 3-Factor OLS Alpha** (leave-one-out + t-stat), **Benjamini-Hochberg FDR**, **Cross-Sectional Deflated Sharpe Ratio (DSR)**, dynamic OU half-life hold horizon, **Spearman Rank IC** adaptive pillar weights, & **CPCV / PBO** (`C(6,2)=15` purged/embargoed splits).
-- **100% Virtual `$10,000` Real-Life Simulation:** Realistic `12.5 bps` per-side fees, Day-1+ intraday low limit DCA fills, breakeven stop move after partial TP1, ATR profit-lock trailing stops, Bayesian self-calibration, and Telegram reporting.
+- **100% Virtual `$10,000` Real-Life Simulation:** Pure Spot exits (`SL 1D-Close`, `TP1`, `TP2`, `ATR Trailing Stop`; Time-Stop auto-sell OFF), realistic `12.5 bps` per-side fees, Day-1+ intraday low limit DCA fills, Bayesian self-calibration, and Telegram reporting.
+
+## Project Structure
+
+```text
+daily-crypto-spot-analyst/
+├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
+├── discover_candidates.py             # Monthly Top-100 external discovery radar
+├── DASHBOARD.md                       # Latest live Quant Science dashboard
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.0.0)
+├── README.md                          # Project overview & quick setup
+├── config/
+│   ├── scanner_config.example.json    # Public template configuration
+│   ├── scanner_config.json            # Local runtime config & Telegram secrets (gitignored)
+│   └── macro_calendar.json            # Upcoming FOMC & US CPI event calendar
+├── state/
+│   ├── watchlist_state.json           # Active/closed virtual positions & cooldowns
+│   └── paper_wallet.json              # Virtual $10,000 ledger, fees & equity curve
+├── data/
+│   ├── latest_scan.json               # Raw JSON snapshot from latest universe scan
+│   ├── discovery_latest.json          # Structured Monthly Discovery output
+│   └── portfolio_backtest_latest.json # Structured 1500D backtest & CPCV/PBO JSON
+├── history/
+│   └── scans_history.jsonl            # Daily score timeseries for Spearman Rank IC
+├── reports/
+│   ├── PORTFOLIO_BACKTEST.md          # 1500D portfolio walk-forward & CPCV report
+│   ├── DISCOVERY_RADAR.md             # Monthly external discovery & drift report
+│   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
+├── tests/
+│   ├── __init__.py
+│   └── test_scanner.py                # 69 deterministic stdlib unit tests
+└── cache/                             # Local API resilience cache (gitignored)
+```
 
 ## Quick Setup
 
-1. Copy `scanner_config.example.json` to `scanner_config.json` and optionally add your `telegram_bot_token` and `telegram_chat_id` under `"notifications"`.
+1. Copy `config/scanner_config.example.json` to `config/scanner_config.json` and optionally add your `telegram_bot_token` and `telegram_chat_id` under `"notifications"`.
 2. Run unit tests:
-   ```bash
-   python -m unittest discover -p "test_*.py" -v
+   ```powershell
+   python -m unittest discover -s tests -p "test_*.py" -v
    ```
 3. Run live market scan or 1500D portfolio backtest + CPCV/PBO audit:
-   ```bash
+   ```powershell
    python market_scanner.py
    python market_scanner.py --monitor-positions
    python market_scanner.py --backtest-portfolio

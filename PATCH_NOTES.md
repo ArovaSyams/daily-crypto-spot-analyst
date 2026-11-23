@@ -1,0 +1,82 @@
+# 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
+
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.0.0`).
+
+---
+
+## `v11.0.0` (Major — `2026-11-23`)
+*Fokus: Priority-1 Scientifically Verified Risk & Microstructure Engines (Garman–Klass, Ledoit–Wolf PCA Absorption Ratio, Distance-Decayed L2 OBI) + Telegram Ringkas.*
+- **Garman–Klass Range Volatility & Intraday Stress Sizing (`calc_garman_klass_volatility`):** Mengukur volatilitas rentang OHLC 14 hari (efisiensi statistik 7.4x vs *close-to-close*) dan rasio stres intraday (`ISR`); memangkas porsi posisi baru `0.80x` saat `ISR > 1.30` tanpa merusak ranking kandidat (uji 1449D: `MaxDD` turun `-26.00%` $\rightarrow$ **`-23.11%`**, `Calmar 0.44`, `Sharpe 0.60`, `Sortino 0.55`, `PF 1.33`, `WR 53.3%`).
+- **Ledoit–Wolf Analytical Shrinkage + Spectral Absorption Ratio (`_ledoit_wolf_shrink_cov`, `calc_spectral_absorption_ratio`):** Menstabilkan matriks kovarians **HRP Risk-Parity** dan **Mahalanobis Turbulence $D^2$** secara analitik terhadap *noise* sampel pendek, serta memantau fraksi varians *top-2 eigenvalue* lintas-altcoin (`[SPECTRAL ABSORPTION ALERT]`, pemangkasan `0.65x` saat `AR >= 0.72` & `z >= 1.25`).
+- **Distance-Decayed L2 Orderbook Imbalance (`obi_decayed`):** Bobot eksponensial $e^{-100 d_i}$ pada 100 level orderbook Binance agar tidak tertipu *spoof wall* jauh di $\pm 2\%$, terintegrasi lembut ke `Composite Conviction Index`.
+- **Format Chat Telegram Ringkas (`_format_telegram_html`):** Menyederhanakan laporan Telegram menjadi ringkasan instan berisi saldo **Cash**, modal **Di Aset** (+ floating `%` aktif), **P/L Kumulatif**, dan rincian seluruh aset aktif satu per satu.
+
+---
+
+## `v10.0.0` (Major — `2026-11-22`)
+*Fokus: High-Conviction Asymmetric Ranking, Active-Regime EV Matching, Cross-Sectional Market Breadth, BTC Flush Resilience & Micro-Structure Reclaim.*
+- **Active-Regime Conditional EV Matching:** Evaluasi *expectancy* historis khusus pada rezim `SMA200` yang sedang aktif (`bt_regime_signals`, `bt_regime_ev_pct`, `bt_regime_edge_positive`); menolak aset dengan `bt_regime_ev_pct <= -1.0%` (`n>=6`) meskipun EV totalnya positif.
+- **Composite Conviction Index (`0–100`):** Menggantikan pengurutan murni `scores["total"]` dengan indeks komposit (`45%` Total Score + `35%` 4-Bucket Bayesian Win Prob + `20%` Risk-Adjusted Payoff Asymmetry & katalis *reversal*/`4H BOS`).
+- **Seller-Exhaustion Pinbar / CLV Reclaim & Causal Backtest Ranking:** Perhitungan *Close Location Value* (`CLV`), rasio *lower-wick rejection*, dan prioritas backtest kausal `CLV + Relative Resilience vs BTC` (1449D Net ROI meningkat dari `+37.21%` ke **`+50.37%`**, Win Rate `53.0%`, Profit Factor `1.34`, Sharpe `0.62`, MaxDD `-25.52%`).
+- **Cross-Sectional Market Breadth & Waterfall Tightening:** Mengukur `% > EMA50`, `% Falling Knife`, dan `% Reclaim` seluruh `UNIVERSE`; otomatis menaikkan syarat minimum *Bayesian Win Probability* dari `55.0%` ke `57.5%` saat `BROAD_ALT_WATERFALL` (`>=65%` *falling knife*).
+- **BTC Flush-Day Resilience Alpha:** Mengukur rata-rata *excess return* altcoin terhadap BTC pada 5 hari penurunan harian terburuk BTC dalam 30 hari terakhir (`flush_resilience_pct`, `flush_win_days_5/5`).
+- **4H Micro-Structure Break of Structure (`BULL_BOS_CONFIRMED`):** Konfirmasi *breakout* penutupan `4H` di atas *5-bar swing high* disertai rasio *12h 4H Taker Buy* `>= 51.0%`.
+
+---
+
+## `v9.0.0` (Major — `2026-11-22`, Commit `4fe21e7`)
+*Fokus: Ortogonalitas 4 Pilar (Fundamental, Teknikal, Quantitative, Statistics) tanpa multikolinearitas.*
+- **Fundamental — DeFiLlama Parent-Protocol & P/F Valuation:** Agregasi otomatis sub-modul `parentProtocol` (`uniswap`, `chainlink`, `layerzero`), perhitungan `P/F`, `FDV/PF`, dan `Fee Yield %` pada skor on-chain (netral bagi koin non-EVM/PoW).
+- **Fundamental — Arus Fiat Nominal `USDT+USDC`:** Pelacakan *mint/burn* suplai dolar beredar (`7D` & `30D`) dari DeFiLlama Stablecoins untuk menyingkirkan distorsi denominator pada metrik dominasi.
+- **Teknikal — `CMF20` & Struktur `1W`:** Deteksi absorpsi *limit bid* pasif via *20D Chaikin Money Flow*, penyelarasan tren `1W EMA20 + Higher-Low`, serta *Technical Structural R:R* terhadap resistensi terdekat.
+- **Quantitative — Kalman, Amihud & Cross-Sectional Alpha:** *2-State Log-Price Kalman Trend Filter*, *30D Amihud Illiquidity* (`%/$1M`), faktor *Fama-MacBeth Cross-Sectional Residual* (`5D Reversal + 60D Mom`), serta ranking backtest portofolio kausal `CMF20 + Amihud30D` (1449D ROI meningkat ke `+37.21%`, Sharpe `0.49`).
+- **Statistics — Block Bootstrap & 4-Bucket Bayes:** Horizon backtest `45D` (*Pure Spot*), *Politis-Romano Circular Block Bootstrap* untuk p-value bebas autokorelasi, serta agregasi probabilitas *4-Bucket Orthogonal Bayesian* dengan *intra-bucket correlation damping* ($\rho=0.25$).
+
+---
+
+## `v8.1.0` (Minor — `2026-11-22`, Commit `34fb70b`)
+- **Filter SFP Lebih Ketat:** `calc_wyckoff_sfp` mewajibkan konfirmasi rasio *lower wick* dan lonjakan volume untuk menyaring *fake sweep* lemah.
+- **Backtest Portofolio Kausal EV + Stress:** Penyaringan sinyal historis EV<0 kausal (`n>=3`) dan *haircut* alokasi stres BTC `0.55x` (`+26.05%` ROI 1449D).
+- **Sinkronisasi Monitor & Posisi:** Penyelarasan label `v8` pada `--monitor-positions` serta pencatatan entri virtual `RENDER`.
+
+---
+
+## `v8.0.1` — Kebijakan Pure Spot (Minor — `2026-11-21`, Commit `3cc11af`)
+- **Nonaktifkan Auto-Sell Time-Stop:** `auto_sell_time_stop_enabled: false` — posisi spot tidak dijual paksa karena durasi hold; exit hanya via `SL 1D-Close`, `TP1`, `TP2`, atau `ATR Trailing Stop`.
+- **Stagnation Alert Pasif:** Pengingat stagnasi dipindah ke `>=45` hari dalam bentuk informasi saja (`[TIME-STAGNATION INFO]`), sementara `OU Hold Max` berfungsi sebagai estimasi kecepatan pantulan.
+
+---
+
+## `v8.0.0` (Major — `2026-11-21`, Commit `97445bd`)
+*Fokus: Mikrostruktur Likuiditas, Regime HMM & Anti-Overfitting Institusional.*
+- **Mikrostruktur & Dispersi:** *1H VPIN Sell Toxicity*, *Cross-Exchange Dispersion* (`Binance` vs `Bybit/OKX`), dan *Hard Gate* orderbook/TVL organik.
+- **Regime & Vol Cone:** *2-State Gaussian BTC HMM* (Baum-Welch EM) untuk mendeteksi `HIGH_STRESS`, serta *Realized Volatility Term-Structure Cone* (`5D/14D/30D/90D` + persentil 1Y).
+- **Risk-Parity & Audit Overfit:** Bobot portofolio *Hierarchical Risk Parity (HRP)*, target *Conformal Prediction TP1/SL*, serta audit *Combinatorial Purged Cross-Validation (CPCV / PBO)* `C(6,2)=15` splits.
+
+---
+
+## `v7.x` (Major & Minor — Pra-GitHub Baseline, Teruji di `TestQuantScienceV7AdvancedEngines`)
+- **`v7.0` (Major):** Penambahan `Wyckoff SFP`, `POC Migration + Capitulation AVWAP`, `TTM Squeeze + Kaufman ER(14)`, `Crypto 3-Factor OLS Alpha (FF3)`, `Deflated Sharpe Ratio (DSR)`, `Left-Tail Crash Correlation`, `Mahalanobis Turbulence Index`, `Dynamic OU Hold Days`, dan bobot adaptif `Spearman Rank IC`.
+- **`v7.1+` (Minor Refinement):** Perbaikan kausalitas *Turbulence Index* & t-stat FF3, *True Quarter-Kelly dollar heat* + floor on-chain adil untuk koin non-TVL, simulasi isi *limit DCA* via intraday low (`Day-1+` guard), trigger `[MACRO RECOVERY SIGNAL]` & `[UNIVERSE DRIFT AUDIT]`, auto-bootstrap discovery dari nol, Telegram HTML auto-chunking, serta mode CLI `--monitor-positions` dan `--backtest-portfolio`.
+
+---
+
+## `v6.x` (Major & Minor — Baseline Ketangguhan, Teruji di `TestQuantScienceV6Robustness`)
+- **Trailing Stop & Batas Portofolio:** *ATR Trailing Stop* pengunci profit pasca `TP1`, batas maksimal `2` aset aktif per sektor (`Sector Cap`), serta `Drawdown Circuit Breaker` (`50%` pemangkasan alokasi).
+- **Kalibrasi & Akuntansi Simulasi:** *Bayesian Self-Calibration* berbasis Brier Score, deteksi *Long-Crowding* derivatif + *Microstructure Hard Gate*, pendaftaran otomatis finalis harian (`Auto-Paper`), serta pemotongan biaya transaksi realistis (`12.5 bps`).
+
+---
+
+## `v5.x` (Major & Minor — Baseline Ekonometrika, Teruji di `TestQuantScienceV5Engines`)
+- **Statistik & Probabilitas:** Walk-forward backtest 3-tranche *purged* (embargo 5 bar) dengan bootstrap p-value, uji stabilitas dua epoch (`H1/H2`), `Benjamini-Hochberg FDR`, dan *Bayesian Posterior Win Probability* dengan penalti anti-*overconfidence*.
+- **Sizing & Regime Makro:** *Vol-Scaled Monte Carlo VaR/CVaR 95%*, *Dynamic-Payoff Quarter-Kelly*, `EWMA Volatility Clustering`, `Sector Peer Cointegration + OU Half-Life`, `TP1/TP2` algoritmik, filter *Overheated Bull Peak*, dan deteksi keusangan `macro_calendar.json`.
+
+---
+
+## `v4.0` (Major — Baseline Alpha Kuantitatif, Teruji di `TestQuantAlphaV4Engines`)
+- **Orderflow & Faktor Alpha Dasar:** Peluncuran `Spot CVD` & *7D Taker Buy*, `Anchored VWAP` (`90D High` / `52W Low`), `ADX(14) + BBW Squeeze`, `Z-Score(50D) + Hurst(100D)`, *Idiosyncratic Alpha + Asymmetric Beta*, Walk-Forward Backtest awal, korelasi Pearson, dan `4-Dim Consensus Gate`.
+
+---
+
+## `v1.0 – v3.0` (Foundation — Teruji di `TestTechnicalIndicators` & `TestPortfolioStateMachineAndIO`)
+- **Mesin Inti & State Machine:** Indikator dasar (`RSI`, `SMA`, `EMA`, `MACD`, `ATR`, `Relative Strength`, `Bullish RSI Divergence`), skoring 4 pilar (`Technical`, `Tokenomics/Syariah`, `On-Chain`, `Liquidity`), *Atomic I/O JSON*, mekanisme `Wick Warning` + konfirmasi *1D Close Cut-Loss*, eksekusi parsial `TP1`/`TP2` dengan *cooldown*, dompet simulasi virtual `$10,000`, serta modul `discover_candidates.py`.

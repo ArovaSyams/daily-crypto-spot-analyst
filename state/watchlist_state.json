@@ -1,7 +1,55 @@
 {
   "cooldown_days": 5,
-  "last_updated": "2026-11-22T11:41:58+03:00",
+  "last_updated": "2026-11-23T21:01:59+03:00",
   "positions": [
+    {
+      "id": "2026-11-23-ZEC",
+      "date_added": "2026-11-23",
+      "coingecko_id": "zcash",
+      "symbol": "ZEC",
+      "binance_symbol": "ZECUSDT",
+      "name": "Zcash",
+      "status": "PAPER_TRACKED",
+      "auto_registered": true,
+      "reference_spot_price": 789.48,
+      "blended_dca_target": 741.2447,
+      "dca_tranche_1": [
+        766.1903,
+        793.4274
+      ],
+      "dca_tranche_2": [
+        719.611,
+        752.2165
+      ],
+      "dca_tranche_3": [
+        668.3738,
+        705.6372
+      ],
+      "cut_loss": 600.0048,
+      "tp1": 1042.1136,
+      "tp2": 1381.59,
+      "tp1_exit_pct": 40.0,
+      "sim_alloc_pct": 3.5,
+      "predicted_win_prob": 0.676,
+      "max_hold_days": 22,
+      "next_unlock_date": "",
+      "next_unlock_note": "PoW hard cap 21M ZEC (circulating 81.22% / 17.06M); tidak ada VC cliff unlock. NU7 (ZIP-218) memangkas block time 75s->25s dengan emisi harian tetap rata & siklus halving 4 tahun utuh, serta ZIP-235 mengalihkan 60% fee transaksi ke cadangan jaringan.",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v10.0): ZEC | HIGH_CONVICTION (4/4) | Conv 68.01 | Score 68.8/100 | PostWin 67.6% | Wyckoff SFP 4.07x + POC Mig +11.95% + OU HL 7.2d Stationary | NU7 Mainnet + Rust Zebra 7.0.0 + Grayscale ZCSH/Bitwise ETF | TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT (Spot PoW Digital Cash; waspada overhang EU AMLR Jul 2027).",
+      "report_path": "reports/2026-11-23_ZEC.md",
+      "sim_initialized": true,
+      "sim_budget_usd": 350.0,
+      "tranches_filled": [
+        1
+      ],
+      "invested_usd": 140.0,
+      "cost_basis_remaining_usd": 140.0,
+      "total_qty_bought": 0.177332,
+      "remaining_qty": 0.177332,
+      "avg_entry_price": 789.48,
+      "realized_pnl_usd": 0.0,
+      "tp1_partial_executed": false,
+      "runner_status": "OPEN"
+    },
     {
       "id": "2026-11-22-RENDER",
       "date_added": "2026-11-22",

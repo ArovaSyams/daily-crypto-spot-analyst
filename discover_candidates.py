@@ -21,8 +21,8 @@ sys.path.insert(0, str(BASE_DIR))
 
 import market_scanner as ms  # noqa: E402
 
-DISCOVERY_MD_PATH = BASE_DIR / "DISCOVERY_RADAR.md"
-DISCOVERY_JSON_PATH = BASE_DIR / "discovery_latest.json"
+DISCOVERY_MD_PATH = BASE_DIR / "reports" / "DISCOVERY_RADAR.md"
+DISCOVERY_JSON_PATH = BASE_DIR / "data" / "discovery_latest.json"
 
 STABLECOIN_SYMBOLS: set[str] = {
     "USDT", "USDC", "USDS", "DAI", "FDUSD", "USDE", "SUSDE", "SUSDS", "TUSD", "USDD",

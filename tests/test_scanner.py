@@ -7,10 +7,11 @@ import math
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import date
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import discover_candidates as dc
 import market_scanner as ms
@@ -1529,17 +1530,40 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
             ranked_pool=[{"symbol": "RENDER", "price": 5.0, "scores": {"total": 82.2}, "posterior_win_prob_pct": 66.9, "ff3_alpha_annual_pct": 42.1, "eligibility_reject_reasons": ["Extreme Risk-Off BTC aktif"]}],
             discovery_status={"triggered": True, "reason": "Reset dari 0", "top_candidates": [{"symbol": "KAS"}]},
         )
-        self.assertIn("DOMPET VIRTUAL ($10,000)", tg_html)
-        self.assertIn("$8,400.00</b> (<code>84.0%</code>)", tg_html)
-        self.assertIn("$1,600.00</b> (<code>16.0%</code>)", tg_html)
-        self.assertIn("<b>TRX</b> (TRON)", tg_html)
-        self.assertIn("<code>+12.50%</code>", tg_html)
-        self.assertIn("<b>NEAR</b> (NEAR Protocol)", tg_html)
-        self.assertIn("<code>-10.00%</code>", tg_html)
-        self.assertIn("&lt; S1", tg_html)
-        self.assertIn("DISCOVERY BULANAN OTOMATIS AKTIF", tg_html)
-        self.assertLessEqual(len(tg_html), 3950)
-        self.assertLessEqual(len(plain), 1900)
+        self.assertIn("PORTOFOLIO SPOT", tg_html)
+        self.assertIn("<b>Cash:</b> $8,400.00", tg_html)
+        self.assertIn("<b>Di Aset:</b> $1,600.00 (🟢 <code>+4.06%</code>)", tg_html)
+        self.assertIn("<b>P/L Kumulatif:</b> 🟢 <b>+0.63%</b> (+$63.00)", tg_html)
+        self.assertIn("1. 🟢 <b>TRX</b> — $1,000.00 (<b>+12.50%</b>)", tg_html)
+        self.assertIn("2. 🔴 <b>NEAR</b> — $600.00 (<b>-10.00%</b>)", tg_html)
+        self.assertLessEqual(len(tg_html), 1000)
+        self.assertLessEqual(len(plain), 500)
+
+        # Empty portfolio renders cleanly without active positions
+        empty_html, _ = ms._format_telegram_html(
+            "2026-11-20T19:30:00+03:00",
+            {"regime": "NORMAL_SPOT_SCAN"},
+            {"active": False},
+            [],
+            [],
+            {"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0, "invested_cost_basis_usd": 0.0},
+            audited_positions=[],
+        )
+        self.assertIn("<b>Cash:</b> $10,000.00", empty_html)
+        self.assertIn("<b>Di Aset:</b> $0.00 (🟢 <code>+0.00%</code>)", empty_html)
+        self.assertIn("Belum ada aset aktif.", empty_html)
+
+        # HTML escaping works for symbol strings
+        esc_html, _ = ms._format_telegram_html(
+            "2026-11-20T19:30:00+03:00",
+            {"regime": "NORMAL_SPOT_SCAN"},
+            {"active": False},
+            [],
+            [],
+            paper_sum,
+            audited_positions=[{"symbol": "A<B>", "status": "PAPER_TRACKED", "cost_basis_remaining_usd": 100.0, "unrealized_pnl_usd": -5.0}],
+        )
+        self.assertIn("A&lt;B&gt;", esc_html)
 
         captured_payloads: list[dict[str, Any]] = []
         orig_urlopen = ms.urllib.request.urlopen
@@ -1570,7 +1594,8 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
             )
             self.assertEqual(len(captured_payloads), 1)
             self.assertEqual(captured_payloads[0]["parse_mode"], "HTML")
-            self.assertIn("+$125.00", captured_payloads[0]["text"])
+            self.assertIn("+0.63%", captured_payloads[0]["text"])
+            self.assertIn("+12.50%", captured_payloads[0]["text"])
         finally:
             ms.urllib.request.urlopen = orig_urlopen
 
@@ -2390,6 +2415,312 @@ class TestQuantScienceV9OrthogonalEngines(unittest.TestCase):
         self.assertIsNotNone(bt_450["bt_pvalue"])
         self.assertGreaterEqual(bt_450["bt_pvalue"], 0.0)
         self.assertLessEqual(bt_450["bt_pvalue"], 1.0)
+
+
+class TestQuantScienceV10ConvictionEngines(unittest.TestCase):
+    def test_active_regime_conditional_ev_and_eligibility_gate(self):
+        # 1. Walk-forward backtest outputs active-regime conditional EV metrics
+        closes = [100.0] * 60
+        for _ in range(7):
+            base = closes[-1]
+            closes.extend([base * 0.87])
+            for s in range(1, 46):
+                closes.append((base * 0.87) * (1.0 + 0.0055 * s))
+            closes.extend([closes[-1]] * 10)
+        highs = [c * 1.015 for c in closes]
+        lows = [c * 0.985 for c in closes]
+        bt = ms.run_walk_forward_backtest(highs, lows, closes)
+        self.assertIn("bt_regime_signals", bt)
+        self.assertIn("bt_regime_ev_pct", bt)
+        self.assertIn("bt_regime_edge_positive", bt)
+        self.assertGreaterEqual(bt["bt_regime_signals"], 1)
+        self.assertTrue(bt["bt_regime_edge_positive"])
+
+        # 2. Bayesian Bucket 4 rewards positive active-regime EV and penalizes negative active-regime EV
+        base_asset = {
+            "bt_signals": 8,
+            "bt_win_rate_pct": 60.0,
+            "bt_stat_significant": True,
+            "bt_expectancy_pct": 2.5,
+            "rsi_1d_closed": 31.0,
+            "zscore_50d": -1.9,
+            "cvd_absorption": True,
+            "idiosyncratic_alpha_30d_pct": 3.5,
+        }
+        pos_reg = ms.calc_bayesian_win_probability(
+            {**base_asset, "bt_regime_signals": 6, "bt_regime_ev_pct": 4.2},
+            fng_val=45,
+            btc_adx=25.0,
+        )
+        neg_reg = ms.calc_bayesian_win_probability(
+            {**base_asset, "bt_regime_signals": 6, "bt_regime_ev_pct": -3.5},
+            fng_val=45,
+            btc_adx=25.0,
+        )
+        self.assertGreater(pos_reg["posterior_win_prob_pct"], neg_reg["posterior_win_prob_pct"] + 4.0)
+
+        # 3. evaluate_trade_eligibility rejects negative active-regime EV even when overall EV > 0
+        eligible_base = {
+            "symbol": "TEST",
+            "scores": {"total": 75.0},
+            "consensus_count": 3,
+            "falling_knife_risk": False,
+            "bear_trend_exhausting": True,
+            "posterior_win_prob_pct": 62.0,
+            "max_position_size_pct": 4.0,
+            "bt_signals": 10,
+            "bt_expectancy_pct": 2.5,
+            "bt_regime_signals": 7,
+            "bt_regime_ev_pct": -2.4,
+            "bt_active_regime": "BEAR_BELOW_SMA200",
+            "cvar_95_pct": -8.0,
+        }
+        macro_ok = {"regime": "NORMAL_SPOT_SCAN"}
+        res_el = ms.evaluate_trade_eligibility(eligible_base, macro_ok)
+        self.assertFalse(res_el["trade_eligible"])
+        self.assertTrue(any("Expectancy rezim aktif" in r for r in res_el["eligibility_reject_reasons"]))
+
+    def test_btc_flush_resilience_and_seller_exhaustion_clv(self):
+        # 1. BTC Flush-Day Resilience: altcoin outperforms BTC on BTC's 5 worst drop days
+        btc_closes = [100.0]
+        alt_closes = [50.0]
+        for d in range(1, 35):
+            if d in (5, 11, 17, 23, 29):
+                btc_ret = -0.045  # BTC -4.5% flush day
+                alt_ret = -0.015  # Alt holds up (+3.0% excess resilience)
+            else:
+                btc_ret = 0.002
+                alt_ret = 0.002
+            btc_closes.append(btc_closes[-1] * (1.0 + btc_ret))
+            alt_closes.append(alt_closes[-1] * (1.0 + alt_ret))
+
+        rs = ms.calc_relative_strength(alt_closes, btc_closes)
+        self.assertIsNotNone(rs["flush_resilience_pct"])
+        self.assertGreaterEqual(rs["flush_resilience_pct"], 2.5)
+        self.assertEqual(rs["flush_win_days_5"], 5)
+        self.assertTrue(rs["flush_resilience_bullish"])
+
+        # 2. Seller-Exhaustion Pinbar / CLV Reclaim
+        k1d_bull = [
+            {"high": 105.0, "low": 95.0, "close": 100.0, "quote_volume": 2_000_000.0}
+            for _ in range(34)
+        ] + [{"high": 102.0, "low": 90.0, "close": 100.5, "quote_volume": 2_000_000.0}]
+        cmf_bull = ms.calc_cmf_and_amihud(k1d_bull)
+        self.assertGreaterEqual(cmf_bull["clv_1d"], 0.70)
+        self.assertGreaterEqual(cmf_bull["lower_wick_ratio_1d"], 0.35)
+        self.assertTrue(cmf_bull["seller_exhaustion_reclaim"])
+
+        k1d_bear = k1d_bull[:-1] + [{"high": 102.0, "low": 90.0, "close": 90.5, "quote_volume": 2_000_000.0}]
+        cmf_bear = ms.calc_cmf_and_amihud(k1d_bear)
+        self.assertLess(cmf_bear["clv_1d"], 0.0)
+        self.assertFalse(cmf_bear["seller_exhaustion_reclaim"])
+
+    def test_universe_market_breadth_and_waterfall_gate(self):
+        # 1. Broad altcoin waterfall (>= 65% falling knives)
+        waterfall_assets = [
+            {
+                "symbol": f"COIN{i}",
+                "benchmark": False,
+                "price": 9.0,
+                "ema50_1d": 11.0,
+                "falling_knife_risk": i < 8,  # 8/10 = 80% falling knives
+                "seller_exhaustion_reclaim": False,
+                "wyckoff_sfp_bullish": False,
+                "flush_resilience_bullish": False,
+            }
+            for i in range(10)
+        ]
+        b_wf = ms.calc_universe_market_breadth(waterfall_assets)
+        self.assertEqual(b_wf["breadth_universe_count"], 10)
+        self.assertEqual(b_wf["breadth_falling_knife_pct"], 80.0)
+        self.assertEqual(b_wf["breadth_regime"], "BROAD_ALT_WATERFALL")
+
+        # 2. Breadth Thrust Expansion (>= 55% reclaim) & Healthy Bull Breadth (>= 50% above EMA50)
+        thrust_assets = [
+            {
+                "symbol": f"THRUST{i}",
+                "benchmark": False,
+                "price": 12.0 if i < 7 else 9.0,
+                "ema50_1d": 10.0,
+                "falling_knife_risk": i == 9,
+                "seller_exhaustion_reclaim": True,
+                "wyckoff_sfp_bullish": False,
+                "flush_resilience_bullish": True,
+            }
+            for i in range(10)
+        ]
+        b_thrust = ms.calc_universe_market_breadth(thrust_assets)
+        self.assertEqual(b_thrust["breadth_regime"], "BREADTH_THRUST_EXPANSION")
+
+        bull_assets = [{**a, "seller_exhaustion_reclaim": False, "flush_resilience_bullish": False} for a in thrust_assets]
+        b_bull = ms.calc_universe_market_breadth(bull_assets)
+        self.assertEqual(b_bull["breadth_regime"], "HEALTHY_BULL_BREADTH")
+
+        # 3. Waterfall regime tightens min Bayesian posterior win probability from 55.0% to 57.5%
+        marginal_candidate = {
+            "symbol": "ALT",
+            "scores": {"total": 72.0},
+            "consensus_count": 3,
+            "falling_knife_risk": False,
+            "posterior_win_prob_pct": 56.2,
+            "max_position_size_pct": 3.5,
+            "bt_signals": 8,
+            "bt_expectancy_pct": 3.0,
+            "bt_regime_signals": 5,
+            "bt_regime_ev_pct": 2.5,
+            "cvar_95_pct": -8.0,
+        }
+        res_normal = ms.evaluate_trade_eligibility(
+            marginal_candidate,
+            {"regime": "NORMAL_SPOT_SCAN", "breadth_regime": "SELECTIVE_ROTATION"},
+        )
+        res_waterfall = ms.evaluate_trade_eligibility(
+            marginal_candidate,
+            {"regime": "NORMAL_SPOT_SCAN", "breadth_regime": "BROAD_ALT_WATERFALL"},
+        )
+        self.assertTrue(res_normal["trade_eligible"])
+        self.assertFalse(res_waterfall["trade_eligible"])
+        self.assertTrue(any("57.5%" in r for r in res_waterfall["eligibility_reject_reasons"]))
+
+    def test_4h_bos_and_composite_conviction_index_ranking(self):
+        # 1. 4H Break of Structure (BOS) + 12h taker buy ratio >= 51% -> BULL_BOS_CONFIRMED
+        # Build 42 synthetic 4H klines where the last closed candle (-2) breaks above prior 5-bar swing high
+        klines_4h = []
+        for i in range(40):
+            klines_4h.append([i * 14400000, "10.0", "10.5", "9.7", "10.1", "1000", 0, "10000", 100, "550", "5500", "0"])
+        # Latest closed 4H bar (-2) breaks above 10.5 with 10.85 close and strong taker buy
+        klines_4h.append([40 * 14400000, "10.2", "10.95", "10.15", "10.85", "2000", 0, "21700", 200, "1300", "14105", "0"])
+        # Live forming bar (-1)
+        klines_4h.append([41 * 14400000, "10.85", "11.00", "10.75", "10.92", "800", 0, "8736", 80, "480", "5240", "0"])
+
+        with unittest.mock.patch.object(ms, "http_get_json_resilient", return_value=klines_4h):
+            res_4h = ms.fetch_4h_entry_confirmation("TESTUSDT")
+        self.assertTrue(res_4h["bos_4h_bull"])
+        self.assertGreaterEqual(res_4h["taker_buy_4h_pct"], 51.0)
+        self.assertEqual(res_4h["entry_4h_status"], "BULL_BOS_CONFIRMED")
+
+        # 2. Composite Conviction Index prioritizes strong probability + asymmetry + catalysts over raw score alone
+        high_score_low_edge = {
+            "scores": {"total": 75.0},
+            "posterior_win_prob_pct": 55.2,
+            "bt_expectancy_pct": 0.6,
+            "bt_regime_signals": 5,
+            "bt_regime_ev_pct": 0.4,
+            "struct_rr_ratio": 1.1,
+            "cvar_95_pct": -14.5,
+            "entry_4h_status": "NEUTRAL_WAIT",
+        }
+        high_conviction_catalyst = {
+            "scores": {"total": 72.5},
+            "posterior_win_prob_pct": 66.0,
+            "bt_expectancy_pct": 4.8,
+            "bt_regime_signals": 6,
+            "bt_regime_ev_pct": 5.5,
+            "struct_rr_ratio": 2.4,
+            "cvar_95_pct": -7.5,
+            "wyckoff_sfp_bullish": True,
+            "flush_resilience_bullish": True,
+            "seller_exhaustion_reclaim": True,
+            "entry_4h_status": "BULL_BOS_CONFIRMED",
+        }
+        ci_low = ms.calc_conviction_index(high_score_low_edge)
+        ci_high = ms.calc_conviction_index(high_conviction_catalyst)
+        self.assertGreater(ci_high, ci_low + 8.0)
+
+
+class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
+    def test_garman_klass_volatility_and_intraday_stress_sizing(self):
+        # High intraday whipsaw candles: close barely moves (+/-0.5%) while high/low swings +/-9%
+        whipsaw = []
+        px = 100.0
+        for i in range(20):
+            c = px * (1.004 if i % 2 == 0 else 0.996)
+            whipsaw.append({"open": px, "high": px * 1.09, "low": px * 0.91, "close": c})
+            px = c
+        gk_hi = ms.calc_garman_klass_volatility(whipsaw, window=14)
+        self.assertIsNotNone(gk_hi["gk_vol_14d_pct"])
+        self.assertIsNotNone(gk_hi["intraday_stress_ratio"])
+        self.assertGreater(gk_hi["intraday_stress_ratio"], 1.30)
+        self.assertTrue(gk_hi["intraday_stress_high"])
+
+        # Calm trending candles: close-to-close moves ~2%, small wicks => ISR <= 1.15
+        calm = []
+        px = 100.0
+        for i in range(20):
+            c = px * (1.025 if i % 2 == 0 else 0.985)
+            calm.append({"open": px, "high": max(px, c) * 1.003, "low": min(px, c) * 0.997, "close": c})
+            px = c
+        gk_lo = ms.calc_garman_klass_volatility(calm, window=14)
+        self.assertLessEqual(gk_lo["intraday_stress_ratio"], 1.15)
+        self.assertFalse(gk_lo["intraday_stress_high"])
+
+        # apply_portfolio_correlation_and_heat applies 0.80x haircut on high GK ISR
+        a_hi = {"symbol": "WHIP", "scores": {"total": 75.0}, "max_position_size_pct": 10.0, "intraday_stress_ratio": 1.65, "_log_returns_60d": []}
+        a_lo = {"symbol": "CALM", "scores": {"total": 75.0}, "max_position_size_pct": 10.0, "intraday_stress_ratio": 0.95, "_log_returns_60d": []}
+        ms.apply_portfolio_correlation_and_heat([a_hi, a_lo], {"positions": []})
+        self.assertTrue(a_hi["gk_stress_haircut_applied"])
+        self.assertFalse(a_lo["gk_stress_haircut_applied"])
+        self.assertAlmostEqual(a_hi["max_position_size_pct"], 8.0, places=1)
+        self.assertAlmostEqual(a_lo["max_position_size_pct"], 10.0, places=1)
+
+    def test_ledoit_wolf_shrinkage_hrp_and_spectral_absorption_ratio(self):
+        # 1. Analytical Ledoit-Wolf shrinkage produces symmetric PD matrix with delta in [0, 1]
+        rng = ms.random.Random(7)
+        mat = [[rng.gauss(0.0, 0.02) for _ in range(5)] for _ in range(40)]
+        cov_lw, delta = ms._ledoit_wolf_shrink_cov(mat)
+        self.assertEqual(len(cov_lw), 5)
+        self.assertGreaterEqual(delta, 0.0)
+        self.assertLessEqual(delta, 1.0)
+        for i in range(5):
+            self.assertGreater(cov_lw[i][i], 0.0)
+            for j in range(5):
+                self.assertAlmostEqual(cov_lw[i][j], cov_lw[j][i], places=10)
+
+        # 2. Spectral Absorption Ratio detects systemic lockstep jump on trailing 30D vs prior uncorrelated regime
+        assets = []
+        common_shock = [rng.gauss(0.0, 0.04) for _ in range(30)]
+        for idx in range(7):
+            # First 30 days independent random noise; last 30 days driven 95% by common systemic factor
+            r_indep = [rng.gauss(0.0, 0.025) for _ in range(30)]
+            r_lock = [0.95 * common_shock[k] + 0.05 * rng.gauss(0.0, 0.01) for k in range(30)]
+            assets.append({"symbol": f"ALT{idx}", "benchmark": False, "_log_returns_60d": r_indep + r_lock})
+
+        ar_res = ms.calc_spectral_absorption_ratio(assets, n_components=2, ar_threshold=0.72, z_threshold=1.0)
+        self.assertIsNotNone(ar_res["absorption_ratio"])
+        self.assertGreaterEqual(ar_res["absorption_ratio"], 0.80)
+        self.assertGreater(ar_res["absorption_ratio_zscore"], 1.0)
+        self.assertTrue(ar_res["absorption_fragility_alert"])
+
+        # 3. HRP weights with Ledoit-Wolf shrinkage still sum cleanly to 100.0%
+        hrp_w = ms.calc_hrp_portfolio_weights(assets[:4])
+        self.assertEqual(len(hrp_w), 4)
+        self.assertAlmostEqual(sum(hrp_w.values()), 100.0, places=1)
+
+    def test_distance_decayed_l2_obi_anti_spoofing_and_conviction(self):
+        # Near-mid genuine bid wall (-0.1%) vs massive distant spoof ask wall (+1.9%)
+        # Raw +/-2% depth has ask >> bid, but distance-decayed OBI must recognize strong near-mid bid absorption!
+        fake_depth = {
+            "bids": [["99.90", "2500.0"], ["99.80", "2000.0"]],   # ~$449k right next to mid (~100.0)
+            "asks": [["100.10", "500.0"], ["101.90", "8000.0"]],  # $50k near mid + $815k spoof far away at +1.9%
+        }
+        with unittest.mock.patch.object(ms, "http_get_json_resilient", return_value=fake_depth):
+            ob = ms.fetch_orderbook_metrics("TESTUSDT")
+        self.assertLess(ob["ob_imbalance_ratio"], 0.6)  # raw +/-2% ratio fooled by distant spoof wall
+        self.assertIsNotNone(ob["obi_decayed"])
+        self.assertGreaterEqual(ob["obi_decayed"], 0.25)  # distance-decayed OBI beats spoofing
+        self.assertEqual(ob["obi_status"], "STRONG_BID_ABSORPTION")
+
+        # calc_conviction_index gently rewards STRONG_BID_ABSORPTION vs HEAVY_ASK_PRESSURE
+        base_a = {
+            "scores": {"total": 72.0},
+            "posterior_win_prob_pct": 62.0,
+            "bt_expectancy_pct": 4.0,
+            "struct_rr_ratio": 2.0,
+            "mc_cvar_95_pct": -20.0,
+        }
+        ci_bid = ms.calc_conviction_index({**base_a, "orderbook": {"obi_decayed": 0.45}})
+        ci_ask = ms.calc_conviction_index({**base_a, "orderbook": {"obi_decayed": -0.60}})
+        self.assertGreater(ci_bid, ci_ask)
 
 
 if __name__ == "__main__":

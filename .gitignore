@@ -1,4 +1,5 @@
 # Secrets & live local notifications config (contains Telegram bot token / chat_id)
+config/scanner_config.json
 scanner_config.json
 
 # Runtime caches & IDE artifacts
