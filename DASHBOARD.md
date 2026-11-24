@@ -1,6 +1,6 @@
 # 📊 Daily Crypto Spot Analyst — Quant Science v11.0
 
-**Update Terakhir:** `2026-11-23T21:01:59+03:00` &nbsp;|&nbsp; **Status Hari Ini:** 🟢 SIAP PANTAU & DCA SPOT
+**Update Terakhir:** `2026-11-24T20:19:58+03:00` &nbsp;|&nbsp; **Status Hari Ini:** 🟢 SIAP PANTAU & DCA SPOT
 
 > [!TIP]
 > **Mode Pasar `NORMAL_SPOT_SCAN`:** NORMAL SPOT DCA — Lanjutkan seleksi 5 Pilar dengan disiplin cut-loss.
@@ -10,61 +10,61 @@
 | Indikator | Nilai Saat Ini | Catatan Singkat |
 | :--- | :--- | :--- |
 | **Fear & Greed Index** | **11 (Extreme Fear)** (`+0` 1d) | Sentimen pasar kripto global |
-| **Bitcoin (BTC)** | **$61,748** | 1D RSI `26.61` • Z-Score `-2.1` • ADX `48.93` |
-| **Ethereum (ETH)** | **$1,746** | 1D RSI `29.79` • Z-Score `-1.92` |
-| **Dominasi & Likuiditas** | BTC.D `57.93%` • Stablecoin.D `11.39%` | Kompas rotasi modal BTC vs Altcoin |
-| **Arus Fiat Stablecoin (Nominal)** | `$243.82B` (7D `-0.34%` • 30D `-4.12%` • `LIQUIDITY_DRAIN_BURN`) | Mint vs Burn riil `USDT+USDC` lintas-chain (bebas bias harga BTC) |
-| **Market Breadth (25 Altcoin)** | `SELECTIVE_ROTATION` (EMA50 `0.0%` • Knife `64.0%` • Reclaim `100.0%`) | Partisipasi tren vs rasio *Falling Knife* & *Seller-Exhaustion Reclaim* |
-| **Regime HMM (BTC 2-State)** | 🔴 `HIGH_STRESS` (P(Stress) `99.9%`, mult `0.55x`) | Hidden Markov 2-state transmisi tenang vs stres volatilitas |
-| **Sentimen Leverage (Info)** | Funding `0.0051%` (`NEUTRAL_FUNDING`) | Termometer crowding saja (trading tetap 100% Spot Halal) |
-| **Event Makro Terdekat** | **H-16** (2026-12-09) — FOMC Interest Rate Decision & Dot Plot (Dec 8-9, 2026) | Blackout otomatis aktif pada H-2 |
+| **Bitcoin (BTC)** | **$59,753** | 1D RSI `26.61` • Z-Score `-1.98` • ADX `49.02` |
+| **Ethereum (ETH)** | **$1,675** | 1D RSI `29.21` • Z-Score `-1.89` |
+| **Dominasi & Likuiditas** | BTC.D `57.89%` • Stablecoin.D `11.71%` | Kompas rotasi modal BTC vs Altcoin |
+| **Arus Fiat Stablecoin (Nominal)** | `$243.74B` (7D `-0.37%` • 30D `-4.10%` • `LIQUIDITY_DRAIN_BURN`) | Mint vs Burn riil `USDT+USDC` lintas-chain (bebas bias harga BTC) |
+| **Market Breadth (25 Altcoin)** | `BREADTH_THRUST_EXPANSION` (EMA50 `0.0%` • Knife `44.0%` • Reclaim `76.0%`) | Partisipasi tren vs rasio *Falling Knife* & *Seller-Exhaustion Reclaim* |
+| **Regime HMM (BTC 2-State)** | 🔴 `HIGH_STRESS` (P(Stress) `92.6%`, mult `0.6x`) | Hidden Markov 2-state transmisi tenang vs stres volatilitas |
+| **Sentimen Leverage (Info)** | Funding `0.0064%` (`NEUTRAL_FUNDING`) | Termometer crowding saja (trading tetap 100% Spot Halal) |
+| **Event Makro Terdekat** | **H-15** (2026-12-09) — FOMC Interest Rate Decision & Dot Plot (Dec 8-9, 2026) | Blackout otomatis aktif pada H-2 |
 
 ## 💼 Simulasi Portofolio Virtual `$10,000` & Sabuk Pengaman Risiko
 
 | Metrik Simulasi Virtual (`$10,000`) | Nilai | Keterangan |
 | :--- | :--- | :--- |
-| **Total Ekuitas (Gross / Net)** | 🟢 **`$10,017.12` (`+0.17%`)** | Setelah biaya fee: **`$10,016.24` (`+0.16%`)** |
-| **Sisa Kas Menganggur** | **`$9,300.00`** | `█████████░` 93.0% |
-| **Modal Aktif di Koin** | Cost `$700.00` → Nilai `$717.12` | Unrealized PnL `$+17.12` • Fee tercatat `$0.88` |
-| **Profit / Loss Terealisasi** | **`$+0.00`** (`+$0.00` / `-$0.00`) | Net After-Fee `$-0.88` • Profit Factor `Pending` • MaxDD `0.00%` |
-| **Riwayat Exit Algoritmik** | `3` eksekusi tercatat | TP1 Parsial `0` • Trailing `0` • TP2 `0` • Breakeven `0` • SL `0` • Time-Stop `0` |
+| **Total Ekuitas (Gross / Net)** | 🔴 **`$9,974.58` (`-0.25%`)** | Setelah biaya fee: **`$9,973.21` (`-0.27%`)** |
+| **Sisa Kas Menganggur** | **`$8,906.00`** | `█████████░` 89.1% |
+| **Modal Aktif di Koin** | Cost `$1,094.00` → Nilai `$1,068.58` | Unrealized PnL `$-25.42` • Fee tercatat `$1.37` |
+| **Profit / Loss Terealisasi** | **`$+0.00`** (`+$0.00` / `-$0.00`) | Net After-Fee `$-1.37` • Profit Factor `Pending` • MaxDD `-0.42%` |
+| **Riwayat Exit Algoritmik** | `6` eksekusi tercatat | TP1 Parsial `0` • Trailing `0` • TP2 `0` • Breakeven `0` • SL `0` • Time-Stop `0` |
 
 | Sabuk Pengaman Risiko (Real-Life Virtual) | Status | Detail |
 | :--- | :--- | :--- |
-| **Portfolio Heat ($10,000 Virtual)** | **`3.1%` / `6.0%` max** | `█████░░░░░` 51.7% • Sisa kapasitas `2.9%` |
-| **Posisi Simulasi Terpantau** | Total **3** (**3** Aktif) | Win Rate `Pending` • Brier Score `Pending` • Kalibrasi `INSUFFICIENT_SAMPLE (<5)` (Shift `+0.00%`) |
-| **Batas Sektor Aktif** | Cap maks `2` per sektor | `INFRA_COMPUTE_STORAGE` **1/2** (Aman) • `L1_ENTERPRISE_PAY` **1/2** (Aman) • `L1_HIGH_PERF` **1/2** (Aman) |
-| **Risiko Ekor & Circuit Breaker** | 🟢 Normal (DD `-0.0%`) | CVaR95 `-16.49%` • BTC R² `0.531` • Turb 🟢 Normal `D²=0.41` (`P45.0%`) |
-| **Spectral Absorption (Ledoit–Wolf)** | 🟢 Normal | 🟢 Normal `AR=0.703` (`z=0.99`, LW `δ=1.0`) (`25` altcoin PCA) |
-| **Bobot HRP & Regime HMM** | HMM `HIGH_STRESS` (`99.9%`) | Top HRP: TRX `55.6%`, RENDER `9.3%`, ARB `7.3%`, AVAX `10.4%`, NEAR `3.9%` |
+| **Portfolio Heat ($10,000 Virtual)** | **`3.91%` / `6.0%` max** | `███████░░░` 65.2% • Sisa kapasitas `2.09%` |
+| **Posisi Simulasi Terpantau** | Total **4** (**4** Aktif) | Win Rate `Pending` • Brier Score `Pending` • Kalibrasi `INSUFFICIENT_SAMPLE (<5)` (Shift `+0.00%`) |
+| **Batas Sektor Aktif** | Cap maks `2` per sektor | `INFRA_COMPUTE_STORAGE` **1/2** (Aman) • `L1_ENTERPRISE_PAY` **1/2** (Aman) • `L1_HIGH_PERF` **2/2** (Penuh) |
+| **Risiko Ekor & Circuit Breaker** | 🟢 Normal (DD `-0.18%`) | CVaR95 `-17.62%` • BTC R² `0.526` • Turb 🟢 Normal `D²=0.67` (`P66.7%`) |
+| **Spectral Absorption (Ledoit–Wolf)** | 🟢 Normal | 🟢 Normal `AR=0.7` (`z=0.98`, LW `δ=1.0`) (`25` altcoin PCA) |
+| **Bobot HRP & Regime HMM** | HMM `HIGH_STRESS` (`92.6%`) | Top HRP: RENDER `5.7%`, ZEC `5.1%`, SOL `12.4%`, TRX `56.9%`, NEAR `2.4%` |
 | **Audit Faktor (Spearman Rank IC)** | `COLLECTING_HISTORY (<10 matured)` (`0/10` snap) | Mean IC `None` • W: T `1.0` • Tok `1.0` • OC `1.0` • Liq `1.0` |
 
 ## 🧭 Alur Pengambilan Keputusan (Gate-by-Gate Pipeline)
 
 | Tahap Pipeline | Status | Ringkasan Bukti Kuantitatif | Pengaruh ke Keputusan Hari Ini |
 | :--- | :---: | :--- | :--- |
-| **1. Kompas Makro & Turbulence** | 🟢 LOLOS | Regime `NORMAL_SPOT_SCAN` • Turb `D²=0.41` (`P45.0%`, Shock: `False`) • CB `False` | Kondisi makro aman untuk mencari entri spot selektif |
-| **2. Teknikal, Orderflow & SFP/Squeeze** | 🟢 AKTIF | Diuji `27` aset • SFP `17` • TTM BullFire `1` • BullDiv `8` • POC+AVWAP `0` | Memberi skor pilar Teknikal (`0–35`) & sinyal *timing* beli |
-| **3. Uji Statistik 1500D, DSR & FF3 Alpha** | 🟢 ADA | Stat-Sig (FDR/DSR): `1` • `DSR >= 0.75`: `1` • FF3 Pure Alpha+: `7` • Stationary OU: `10` | Menyaring *false positive* & menentukan horizon `Hold Max` (`alg_max_hold_days`) |
-| **4. Bayes Win Prob, Kelly & Tail-Corr** | `IC 0/10` | `Consensus >= 2/4`: `27` • `PostWin >= 55%`: `10` | Menggabungkan seluruh sinyal ke peluang menang & ukuran posisi aman (`Quarter-Kelly`) |
-| **5. Eligibility, 4H & Microstructure Gate** | 🟢 LOLOS | Lolos: **`4`** (`Top3: 3`) dari `24` non-cooldown | **Penolakan:** WATCH_FALLING_KNIFE: `18`, Quarter-Kelly / Heat 0%: `18`, Posterior Win Prob < 55%: `17`, Expectancy historis negatif: `4` → Verdict: **`QUALIFIED_SPOT_CANDIDATES`** |
+| **1. Kompas Makro & Turbulence** | 🟢 LOLOS | Regime `NORMAL_SPOT_SCAN` • Turb `D²=0.67` (`P66.7%`, Shock: `False`) • CB `False` | Kondisi makro aman untuk mencari entri spot selektif |
+| **2. Teknikal, Orderflow & SFP/Squeeze** | 🟢 AKTIF | Diuji `27` aset • SFP `17` • TTM BullFire `1` • BullDiv `9` • POC+AVWAP `0` | Memberi skor pilar Teknikal (`0–35`) & sinyal *timing* beli |
+| **3. Uji Statistik 1500D, DSR & FF3 Alpha** | 🟢 ADA | Stat-Sig (FDR/DSR): `1` • `DSR >= 0.75`: `1` • FF3 Pure Alpha+: `7` • Stationary OU: `9` | Menyaring *false positive* & menentukan horizon `Hold Max` (`alg_max_hold_days`) |
+| **4. Bayes Win Prob, Kelly & Tail-Corr** | `IC 0/10` | `Consensus >= 2/4`: `27` • `PostWin >= 55%`: `12` | Menggabungkan seluruh sinyal ke peluang menang & ukuran posisi aman (`Quarter-Kelly`) |
+| **5. Eligibility, 4H & Microstructure Gate** | 🟢 LOLOS | Lolos: **`3`** (`Top3: 3`) dari `23` non-cooldown | **Penolakan:** WATCH_FALLING_KNIFE: `13`, Quarter-Kelly / Heat 0%: `16`, Sector Cap penuh untuk sektor ini: `5`, Posterior Win Prob < 55%: `15` → Verdict: **`QUALIFIED_SPOT_CANDIDATES`** |
 
 ## 🎯 Peluang Beli Terbaik Hari Ini (Lolos Seluruh Gate)
 
-| Rank | Aset | Skor, Conviction & Peluang | Syariah, 4H & Sinyal v10 | Alokasi Modal Virtual & HRP | Zona Beli DCA (T1 / T2 / T3) | Cut-Loss & Estimasi OU | Target Profit (`TP1` / `TP2`) |
+| Rank | Aset | Skor, Conviction & Peluang | Syariah, 4H & Sinyal v11 | Alokasi Modal Virtual & HRP | Zona Beli DCA (T1 / T2 / T3) | Cut-Loss & Estimasi OU | Target Profit (`TP1` / `TP2`) |
 | :---: | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
-| **#1** | **NEAR** (NEAR Protocol) | **72.1/100** (Conv `65.48`)<br>Win `68.6%` | `Tier-1 Pure`<br>4H: `BULL_BOS_CONFIRMED` • `SFP✅` • Sqz `NEUTRAL` | **`3.5%`** (`$350`)<br>HRP `3.9%` | T1: `2.9949–3.0823`<br>T2: `2.8508–2.9517`<br>T3: `2.6922–2.8075` | **$2.331**<br>OU ~`30d` (No Auto-TS) | **TP1:** $4.017 (`+30.98%`, cair `40.0%`)<br>**TP2:** $5.367 (`+75.0%`, sisa `60.0%`) |
-| **#2** | **QNT** (Quant) | **71.0/100** (Conv `63.09`)<br>Win `65.1%` | `Tier-1 Pure`<br>4H: `BULL_BOS_CONFIRMED` • `SFP-` • Sqz `NEUTRAL` | **`3.5%`** (`$350`)<br>HRP `1.2%` | T1: `158.8511–163.1115`<br>T2: `151.9534–156.7818`<br>T3: `144.3658–149.8841` | **$123.35**<br>OU ~`30d` (No Auto-TS) | **TP1:** $213.63 (`+31.63%`, cair `35.0%`)<br>**TP2:** $277.96 (`+71.26%`, sisa `65.0%`) |
-| **#3** | **ZRO** (LayerZero) | **56.4/100** (Conv `62.32`)<br>Win `73.5%` | `Tier-2 Neutral`<br>4H: `BULL_BOS_CONFIRMED` • `SFP✅` • Sqz `NEUTRAL` | **`2.8%`** (`$280`) | T1: `1.2043–1.2392`<br>T2: `1.147–1.1871`<br>T3: `1.0839–1.1298` | **$0.9371**<br>OU ~`30d` (No Auto-TS) | **TP1:** $1.628 (`+32.0%`, cair `40.0%`)<br>**TP2:** $2.158 (`+75.0%`, sisa `60.0%`) |
+| **#1** | **TAO** (Bittensor) | **68.7/100** (Conv `64.18`)<br>Win `73.1%` | `Tier-1 Pure`<br>4H: `STABILIZING` • `SFP✅` • Sqz `NEUTRAL` | **`5.0%`** (`$500`)<br>HRP `6.1%` | T1: `177.632–182.91`<br>T2: `168.896–175.0112`<br>T3: `159.2864–166.2752` | **$152.91**<br>OU ~`10d` (No Auto-TS) | **TP1:** $233.26 (`+28.17%`, cair `45.0%`)<br>**TP2:** $283.45 (`+55.74%`, sisa `55.0%`) |
+| **#2** | **ZRO** (LayerZero) | **60.8/100** (Conv `64.18`)<br>Win `68.9%` | `Tier-2 Neutral`<br>4H: `STABILIZING` • `SFP✅` • Sqz `NEUTRAL` | **`3.0%`** (`$300`)<br>HRP `3.8%` | T1: `1.0098–1.0382`<br>T2: `0.9633–0.9958`<br>T3: `0.9121–0.9493` | **$0.7851**<br>OU ~`30d` (No Auto-TS) | **TP1:** $1.364 (`+32.0%`, cair `40.0%`)<br>**TP2:** $1.808 (`+75.0%`, sisa `60.0%`) |
+| **#3** | **ICP** (Internet Computer) | **72.1/100** (Conv `62.15`)<br>Win `61.6%` | `Tier-1 Pure`<br>4H: `STABILIZING` • `SFP-` • Sqz `NEUTRAL` | **`7.0%`** (`$700`)<br>HRP `7.6%` | T1: `1.9547–2.02`<br>T2: `1.8442–1.9216`<br>T3: `1.7226–1.811` | **$1.654**<br>OU ~`10d` (No Auto-TS) | **TP1:** $2.535 (`+26.13%`, cair `45.0%`)<br>**TP2:** $3.247 (`+61.53%`, sisa `55.0%`) |
 
 <details>
-<summary>🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v10.0 (Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)</summary>
+<summary>🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v11.1 (GK ISR, Spectral AR, L2 OBI, Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)</summary>
 
 | Rank | Aset | Skor / Conviction / HRP | Teknikal, Kalman, 1W & Vol Cone | POC / CMF / Amihud / CLV | Backtest 1500D (45D) & Regime EV | p (Block) / FDR-q / Stable | FF3 / CS-Alpha / FlushRes / P/F | TailRisk, Bayes & Conformal | 4H BOS / OB / VPIN / Disp / Dev / TVL |
 | :---: | :--- | :--- | :--- | :--- | :--- | :---: | :--- | :--- | :--- |
-| #1 | **NEAR** | **72.1/100** (Conv `65.48`)<br>`HIGH_CONVICTION (4/4)`<br>HRP `3.9%` | RSI `35.96` • Z `-1.73` • H `0.701`<br>`SFP✅` • Sqz `NEUTRAL` • ER `0.325`<br>Kalman `-1.6%/d` (`DECELERATING_DOWNTREND`) • `1W` `WEEKLY_BASE_HIGHER_LOW` (R:R `1.63x`)<br>VolCone: 30D `108.8%` (`P70.4%`, `NORMAL_VOL`) • GK ISR `1.178` | POC `-6.48%` (`False`)<br>CapAVWAP `False` • CMF20 `-0.0409`<br>Amihud30 `0.0451` • CLV `0.3084` (Exh `True`) | `24` sigs, EV `10.42%` (B `6.51%` / S `10.23%` • RegEV `6.51%`)<br>Sharpe `0.502` • DSR `0.6387` • Hold `21.2d` | `0.23` / `0.51` / `True` | FF3 `116.74%/yr` (R² `0.671`) • CS-Z `0.76`<br>FlushRes `-4.1%` (`1/5d`) • Peer Z `1.14` • HL `19.6d`<br>P/F `3466.3x` • Yield `0.03%` (`OVERVALUED_HYPE_MULTIPLE`) | Win `68.6%` (Bkt `4/4`) • CVaR `-35.9%`<br>Q-Kelly `14.0%` • TailCorr `0.442`<br>Conf TP1 `$3.433` • SL `$2.352` | 4H: `BULL_BOS_CONFIRMED` (RSI `52.22`, BOS `True`, TB `52.9%`)<br>OB: `3.26` bps • Bid `$1.10M` • OBI `-0.076` (`BALANCED`)<br>VPIN: `0.0944` (Sell `0.0305`, `BALANCED`) • Disp `3.26` bps<br>Dev: `ACTIVE` (`None`c) • TVL Δ `-2.72%` |
-| #2 | **QNT** | **71.0/100** (Conv `63.09`)<br>`HIGH_CONVICTION (4/4)`<br>HRP `1.2%` | RSI `35.53` • Z `-1.77` • H `0.647`<br>`SFP-` • Sqz `NEUTRAL` • ER `0.555`<br>Kalman `-1.712%/d` (`DECELERATING_DOWNTREND`) • `1W` `WEEKLY_UPTREND_HH_HL` (R:R `1.25x`)<br>VolCone: 30D `95.8%` (`P79.4%`, `NORMAL_VOL`) • GK ISR `1.066` | POC `-17.77%` (`False`)<br>CapAVWAP `False` • CMF20 `-0.158`<br>Amihud30 `0.3901` • CLV `0.7893` (Exh `True`) | `25` sigs, EV `6.91%` (B `9.03%` / S `7.35%` • RegEV `9.03%`)<br>Sharpe `0.526` • DSR `0.6925` • Hold `23.5d` | `0.16` / `0.51` / `True` | FF3 `300.0%/yr` (R² `0.207`) • CS-Z `1.0`<br>FlushRes `-2.32%` (`1/5d`) • Peer Z `0.94` • HL `36.4d`<br>P/F `Nonex` • Yield `None%` (`NO_FEE_DATA`) | Win `65.1%` (Bkt `3/4`) • CVaR `-27.42%`<br>Q-Kelly `12.6%` • TailCorr `0.575`<br>Conf TP1 `$157.16` • SL `$121.08` | 4H: `BULL_BOS_CONFIRMED` (RSI `64.32`, BOS `True`, TB `51.7%`)<br>OB: `3.08` bps • Bid `$123.4K` • OBI `0.299` (`STRONG_BID_ABSORPTION`)<br>VPIN: `0.0941` (Sell `0.0248`, `BALANCED`) • Disp `15.42` bps<br>Dev: `UNAVAILABLE` (`None`c) • TVL Δ `None%` |
-| #3 | **ZRO** | **56.4/100** (Conv `62.32`)<br>`HIGH_CONVICTION (4/4)`<br>HRP `-` | RSI `32.71` • Z `-2.2` • H `0.574`<br>`SFP✅` • Sqz `NEUTRAL` • ER `0.484`<br>Kalman `-2.547%/d` (`DECELERATING_DOWNTREND`) • `1W` `WEEKLY_BASE_HIGHER_LOW` (R:R `2.41x`)<br>VolCone: 30D `118.1%` (`P52.9%`, `NORMAL_VOL`) • GK ISR `1.314` | POC `-12.69%` (`False`)<br>CapAVWAP `False` • CMF20 `-0.0888`<br>Amihud30 `0.598` • CLV `0.5273` (Exh `True`) | `12` sigs, EV `6.52%` (B `-21.39%` / S `7.09%` • RegEV `7.09%`)<br>Sharpe `0.31` • DSR `0.3594` • Hold `19d` | `0.312` / `0.51` / `True` | FF3 `131.39%/yr` (R² `0.456`) • CS-Z `1.55`<br>FlushRes `-3.77%` (`1/5d`) • Peer Z `0.34` • HL `17.3d`<br>P/F `95.6x` • Yield `1.05%` (`NEUTRAL_VALUATION`) | Win `73.5%` (Bkt `4/4`) • CVaR `-40.26%`<br>Q-Kelly `15.7%` • TailCorr `0.773`<br>Conf TP1 `$1.400` • SL `$0.9036` | 4H: `BULL_BOS_CONFIRMED` (RSI `48.6`, BOS `True`, TB `51.7%`)<br>OB: `8.11` bps • Bid `$255.3K` • OBI `0.138` (`BALANCED`)<br>VPIN: `0.1038` (Sell `0.0376`, `BALANCED`) • Disp `4.06` bps<br>Dev: `STALE` (`None`c) • TVL Δ `None%` |
+| #1 | **TAO** | **68.7/100** (Conv `64.18`)<br>`MEDIUM_CONVICTION (2/4)`<br>HRP `6.1%` | RSI `37.34` • Z `-1.48` • H `0.485`<br>`SFP✅` • Sqz `NEUTRAL` • ER `0.349`<br>Kalman `-0.825%/d` (`DECELERATING_DOWNTREND`) • `1W` `WEEKLY_BASE_HIGHER_LOW` (R:R `2.35x`)<br>VolCone: 30D `84.6%` (`P74.2%`, `NORMAL_VOL`) • GK ISR `1.141` | POC `-37.55%` (`False`)<br>CapAVWAP `False` • CMF20 `0.0256`<br>Amihud30 `0.2113` • CLV `-0.6287` (Exh `False`) | `18` sigs, EV `10.71%` (B `32.78%` / S `4.61%` • RegEV `4.61%`)<br>Sharpe `0.477` • DSR `0.5803` • Hold `21.4d` | `0.235` / `0.515` / `True` | FF3 `12.78%/yr` (R² `0.84`) • CS-Z `-0.48`<br>FlushRes `-2.19%` (`1/5d`) • Peer Z `0.77` • HL `2.5d`<br>P/F `N/A` • Yield `N/A` (`NO_FEE_DATA`) | Win `73.1%` (Bkt `4/4`) • CVaR `-30.3%`<br>Q-Kelly `15.8%` • TailCorr `0.824`<br>Conf TP1 `$211.60` • SL `$146.06` | 4H: `STABILIZING` (RSI `44.36`, BOS `False`, TB `47.2%`)<br>OB: `5.49` bps • Bid `$462.8K` • OBI `0.176` (`BALANCED`)<br>VPIN: `0.1016` (Sell `0.0433`, `BALANCED`) • Disp `12.63` bps<br>Dev: `STALE` (`0c`) • TVL Δ `N/A` |
+| #2 | **ZRO** | **60.8/100** (Conv `64.18`)<br>`HIGH_CONVICTION (4/4)`<br>HRP `3.8%` | RSI `31.12` • Z `-2.26` • H `0.574`<br>`SFP✅` • Sqz `NEUTRAL` • ER `0.466`<br>Kalman `-2.596%/d` (`DOWNTREND_PRESSURE`) • `1W` `WEEKLY_BASE_HIGHER_LOW` (R:R `3.69x`)<br>VolCone: 30D `117.4%` (`P52.3%`, `NORMAL_VOL`) • GK ISR `1.38` | POC `-12.69%` (`False`)<br>CapAVWAP `False` • CMF20 `-0.19`<br>Amihud30 `0.5878` • CLV `-0.7348` (Exh `False`) | `12` sigs, EV `6.52%` (B `-21.39%` / S `7.09%` • RegEV `7.09%`)<br>Sharpe `0.31` • DSR `0.3575` • Hold `19d` | `0.315` / `0.515` / `True` | FF3 `142.05%/yr` (R² `0.465`) • CS-Z `2.27`<br>FlushRes `-3.77%` (`1/5d`) • Peer Z `-0.37` • HL `15.6d`<br>P/F `80.5x` • Yield `1.24%` (`NEUTRAL_VALUATION`) | Win `68.9%` (Bkt `4/4`) • CVaR `-40.05%`<br>Q-Kelly `14.1%` • TailCorr `0.773`<br>Conf TP1 `$1.346` • SL `$0.8691` | 4H: `STABILIZING` (RSI `33.0`, BOS `False`, TB `49.3%`)<br>OB: `19.36` bps • Bid `$294.0K` • OBI `0.177` (`BALANCED`)<br>VPIN: `0.1247` (Sell `0.0788`, `BALANCED`) • Disp `6.77` bps<br>Dev: `STALE` (`0c`) • TVL Δ `N/A` |
+| #3 | **ICP** | **72.1/100** (Conv `62.15`)<br>`HIGH_CONVICTION (4/4)`<br>HRP `7.6%` | RSI `39.15` • Z `-1.63` • H `0.475`<br>`SFP-` • Sqz `NEUTRAL` • ER `0.2`<br>Kalman `-1.756%/d` (`DECELERATING_DOWNTREND`) • `1W` `WEEKLY_MACRO_DOWNTREND` (R:R `2.72x`)<br>VolCone: 30D `100.0%` (`P87.3%`, `NORMAL_VOL`) • GK ISR `0.909` | POC `-17.93%` (`False`)<br>CapAVWAP `False` • CMF20 `-0.1079`<br>Amihud30 `0.747` • CLV `0.1718` (Exh `True`) | `24` sigs, EV `5.31%` (B `-4.46%` / S `5.27%` • RegEV `5.27%`)<br>Sharpe `0.269` • DSR `0.2279` • Hold `24.7d` | `0.343` / `0.515` / `True` | FF3 `20.19%/yr` (R² `0.462`) • CS-Z `0.29`<br>FlushRes `-2.8%` (`1/5d`) • Peer Z `-0.54` • HL `2.3d`<br>P/F `N/A` • Yield `N/A` (`NO_FEE_DATA`) | Win `61.6%` (Bkt `4/4`) • CVaR `-34.09%`<br>Q-Kelly `11.7%` • TailCorr `0.68`<br>Conf TP1 `$2.339` • SL `$1.639` | 4H: `STABILIZING` (RSI `44.3`, BOS `False`, TB `56.6%`)<br>OB: `4.97` bps • Bid `$315.8K` • OBI `0.143` (`BALANCED`)<br>VPIN: `0.0882` (Sell `0.0146`, `BALANCED`) • Disp `9.96` bps<br>Dev: `ACTIVE` (`30c`) • TVL Δ `14.21%` |
 
 </details>
 
@@ -72,49 +72,51 @@
 
 | Tgl Masuk | Aset (Simulasi Virtual) | Status / Runner | Modal (Tranche) | Harga Avg → Live | Batas SL / TP1 / TP2 | Total PnL | Cooldown | Laporan |
 | :--- | :--- | :--- | ---: | ---: | :--- | ---: | :--- | :--- |
-| 2026-11-23 | **ZEC** (Zcash)<br>🧪 H+0d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $140.00 (T1) | $789.48 → **$820.89** | SL $600.00<br>TP1 $1,042 (40%) • TP2 $1,382 | 🟢 **+$5.57** (`+3.98%`) | ⏳ 5 hr | [📄 Buka](reports/2026-11-23_ZEC.md) |
-| 2026-11-22 | **RENDER** (Render)<br>🧪 H+1d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $236.00 (T1) | $1.312 → **$1.339** | SL $1.073<br>TP1 $1.645 (45%) • TP2 $2.082 | 🟢 **+$4.86** (`+2.06%`) | ⏳ 4 hr | [📄 Buka](reports/2026-11-22_RENDER.md) |
-| 2026-11-21 | **TRX** (TRON)<br>🧪 H+2d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $324.00 (T1) | $0.3053 → **$0.3116** | SL $0.2607<br>TP1 $0.3611 (55%) • TP2 $0.3977 | 🟢 **+$6.69** (`+2.06%`) | ⏳ 3 hr | [📄 Buka](reports/2026-11-21_TRX_AUTO.md) |
+| 2026-11-24 | **SOL** (Solana)<br>🧪 H+0d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $184.00 (T1) | $71.54 → **$69.30** | SL $57.66<br>TP1 $91.99 (35%) • TP2 $111.50 | 🔴 **-$5.76** (`-3.13%`) | ⏳ 5 hr | [📄 Buka](reports/2026-11-24_SOL.md) |
+| 2026-11-23 | **ZEC** (Zcash)<br>🧪 H+1d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $350.00 (T1+T2+T3) | $750.38 → **$711.81** | SL $600.00<br>TP1 $1,042 (40%) • TP2 $1,382 | 🔴 **-$17.99** (`-5.14%`) | ⏳ 4 hr | [📄 Buka](reports/2026-11-23_ZEC.md) |
+| 2026-11-22 | **RENDER** (Render)<br>🧪 H+2d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $236.00 (T1) | $1.312 → **$1.288** | SL $1.073<br>TP1 $1.645 (45%) • TP2 $2.082 | 🔴 **-$4.32** (`-1.83%`) | ⏳ 3 hr | [📄 Buka](reports/2026-11-22_RENDER.md) |
+| 2026-11-21 | **TRX** (TRON)<br>🧪 H+3d (Spot Pure) | `PAPER_TRACKED`<br>`OPEN` | $324.00 (T1) | $0.3053 → **$0.3078** | SL $0.2607<br>TP1 $0.3611 (55%) • TP2 $0.3977 | 🟢 **+$2.65** (`+0.82%`) | ⏳ 2 hr | [📄 Buka](reports/2026-11-21_TRX_AUTO.md) |
 
 ## 🔔 Peringatan & Sinyal Radar
 
 ### ⚡ Aksi & Peringatan Penting
-- [HMM STRESS REGIME] BTC Hidden Markov P(Stress) = 99.9% (>= 55%, state `HIGH_STRESS`) — Alokasi posisi baru dipangkas 45% otomatis!
-- [SFP SPRING ALERT - BTC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 3.02x, Sweep $57,778).
-- [SFP SPRING ALERT - ZEC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.07x, Sweep $726.49).
-- [SFP SPRING ALERT - SOL] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.78x, Sweep $67.15).
-- [SFP SPRING ALERT - LINK] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 8.41x, Sweep $8.246).
-- [SFP SPRING ALERT - ADA] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 8.25x, Sweep $0.1379).
-- [SFP SPRING ALERT - NEAR] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 7.17x, Sweep $2.764).
-- [SFP SPRING ALERT - BCH] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.96x, Sweep $187.80).
-- [SFP SPRING ALERT - XLM] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.53x, Sweep $0.1249).
-- [SFP SPRING ALERT - LTC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.85x, Sweep $39.45).
-- [SFP SPRING ALERT - TAO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 3.12x, Sweep $173.20).
-- [SFP SPRING ALERT - SUI] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 20.17x, Sweep $0.6317).
-- [SFP SPRING ALERT - HBAR] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 34.14x, Sweep $0.0500).
-- [SFP SPRING ALERT - DOT] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.62x, Sweep $0.6500).
-- [SFP SPRING ALERT - RENDER] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.74x, Sweep $1.231).
-- [SFP SPRING ALERT - ETC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 34.61x, Sweep $5.320).
-- [SFP SPRING ALERT - ZRO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 5.28x, Sweep $1.137).
-- [SFP SPRING ALERT - ALGO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.8x, Sweep $0.0712).
+- [HMM STRESS REGIME] BTC Hidden Markov P(Stress) = 92.6% (>= 55%, state `HIGH_STRESS`) — Alokasi posisi baru dipangkas 40% otomatis!
+- [UNIVERSE DRIFT AUDIT] 1 aset UNIVERSE keluar dari Top-100 CoinGecko: ZRO(#105) — tinjau reports/DISCOVERY_RADAR.md untuk rotasi pengganti.
+- [PAPER SIM DCA - ZEC] Tranche 3 terbeli otomatis via intraday-limit ($87.50 @ $704.88, Avg baru $750.38)
+- [SFP SPRING ALERT - BTC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 3.02x, Sweep $57,778, H-2d).
+- [SFP SPRING ALERT - ZEC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.07x, Sweep $726.49, H-2d).
+- [SFP SPRING ALERT - SOL] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.78x, Sweep $67.15, H-2d).
+- [SFP SPRING ALERT - LINK] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 8.41x, Sweep $8.246, H-2d).
+- [SFP SPRING ALERT - XLM] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.53x, Sweep $0.1249, H-2d).
+- [SFP SPRING ALERT - ADA] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 8.25x, Sweep $0.1379, H-2d).
+- [SFP SPRING ALERT - BCH] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.96x, Sweep $187.80, H-2d).
+- [SFP SPRING ALERT - LTC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.85x, Sweep $39.45, H-2d).
+- [SFP SPRING ALERT - NEAR] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 7.17x, Sweep $2.764, H-2d).
+- [SFP SPRING ALERT - TAO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 3.12x, Sweep $173.20, H-2d).
+- [SFP SPRING ALERT - SUI] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 18.65x, Sweep $0.6317, H-2d).
+- [SFP SPRING ALERT - HBAR] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 13.66x, Sweep $0.0500, H-2d).
+- [SFP SPRING ALERT - DOT] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 4.62x, Sweep $0.6500, H-2d).
+- [SFP SPRING ALERT - RENDER] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.74x, Sweep $1.231, H-2d).
+- [SFP SPRING ALERT - ETC] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 13.84x, Sweep $5.320, H-2d).
+- [SFP SPRING ALERT - ALGO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 2.8x, Sweep $0.0712, H-2d).
+- [SFP SPRING ALERT - ZRO] Wyckoff Spring / Bullish Swing Failure Pattern terkonfirmasi (Wick 5.28x, Sweep $1.137, H-2d).
 
 ### 💰 Posisi Dekat Zona Beli / Target
-- [PRICE ALERT - RENDER] Mendekati (±3%) zona DCA Tranche 1 ($1.2746–$1.3186)
-- [PRICE ALERT - TRX] Mendekati (±3%) zona DCA Tranche 1 ($0.2988–$0.3068)
+- [PRICE ALERT - SOL] Mendekati (±3%) zona DCA Tranche 2 ($65.8526–$68.5067)
+- [PRICE ALERT - RENDER] Mendekati (±3%) zona DCA Tranche 2 ($1.1998–$1.2522)
 
 <details>
-<summary>📈 Deteksi Bullish 1D RSI Divergence (10 sinyal terpantau)</summary>
+<summary>📈 Deteksi Bullish 1D RSI Divergence (9 sinyal terpantau)</summary>
 
+- [DIVERGENCE ALERT - SOL] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
+- [DIVERGENCE ALERT - ZEC] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
 - [DIVERGENCE ALERT - RENDER] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
 - [DIVERGENCE ALERT - TRX] Terdeteksi Bullish 1D RSI Divergence pada candle tertutup!
-- [DIVERGENCE ALERT - XRP] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 29.15).
-- [DIVERGENCE ALERT - SOL] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 28.14).
-- [DIVERGENCE ALERT - TRX] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 38.75).
-- [DIVERGENCE ALERT - NEAR] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 35.96).
-- [DIVERGENCE ALERT - BCH] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 29.57).
-- [DIVERGENCE ALERT - XLM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 29.43).
-- [DIVERGENCE ALERT - RENDER] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 39.08).
-- [DIVERGENCE ALERT - ATOM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 30.82).
+- [DIVERGENCE ALERT - XRP] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 31.37).
+- [DIVERGENCE ALERT - XLM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 32.61).
+- [DIVERGENCE ALERT - BCH] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 30.5).
+- [DIVERGENCE ALERT - NEAR] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 36.02).
+- [DIVERGENCE ALERT - ATOM] Bullish 1D RSI divergence terdeteksi (Closed 1D RSI 42.45).
 
 </details>
 

@@ -1,6 +1,17 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.0.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.1.0`).
+
+---
+
+## `v11.1.0` (Minor — `2026-11-24`)
+*Fokus: Audit & Perbaikan 7 Celah Matematika, State Machine Simulasi, Kebersihan Radar & Dashboard UI.*
+- **Ledoit–Wolf Exact Off-Diagonal Shrinkage (`_ledoit_wolf_shrink_cov`):** Menghapus inflasi diagonal pada $\hat{\pi}$ (Ledoit–Wolf 2004: $\hat{\pi}_{ii}-\hat{\rho}_{ii}=0$) sehingga `LW δ` pada *Spectral Absorption Ratio* tidak lagi terkunci di `1.0` saat $p=25, T=30$.
+- **Prioritas `hrp_pool` Berbasis Eligible & `Conviction Index`:** Memprioritaskan kandidat non-*falling-knife* ber-probabilitas $\ge 55\%$ dan `conviction_index` tertinggi agar seluruh finalis Top-3 selalu memperoleh bobot HRP.
+- **Anti-*Failed Spring* & Anti-*Doji* pada `calc_wyckoff_sfp`:** Mewajibkan penutupan terbaru masih bertahan di atas `prior_low_30`, *lower wick* $\ge 40\%$ rentang bar, lantai body `0.5%`, serta menandai usia sweep (`sfp_bars_ago`).
+- **Anti-*Double-Debit* pada `register_pick()`:** Mempertahankan seluruh state akuntansi virtual (`sim_initialized`, `tranches_filled`, `invested_usd`, `remaining_qty`) saat memperbarui metadata posisi di hari yang sama.
+- **Simulasi *Intraday High* (`TP1`/`TP2`/Trailing) & Guard `H+0` Stop-Loss:** Menggunakan `high_24h` untuk `age_days >= 1` pada limit sell `TP1`/`TP2` dan puncak *ATR Trailing Stop*, serta mencegah stop-loss `H+0` dari penutupan kemarin.
+- **Kebersihan Radar & Dashboard UI:** Menyaring `[PRICE ALERT]` untuk tranche DCA yang sudah terisi, mendeduplikasi `[DIVERGENCE ALERT]` per simbol, memperbaiki *key mismatch* `commits_14d_sampled` (bukan `Nonec`), format `N/A` bersih tanpa `Nonex`/`None%`/`-0.0%`, serta pembaruan label `v11.1`.
 
 ---
 

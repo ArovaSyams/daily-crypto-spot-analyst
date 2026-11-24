@@ -1,10 +1,10 @@
 {
   "initial_balance_usd": 10000.0,
-  "cash_balance_usd": 9300.0,
+  "cash_balance_usd": 8906.0,
   "overflow_capital_deployed_usd": 0.0,
   "paper_fee_bps": 12.5,
   "deduct_fees_from_cash": false,
-  "total_fees_paid_usd": 0.88,
+  "total_fees_paid_usd": 1.37,
   "realized_profit_usd": 0.0,
   "realized_loss_usd": 0.0,
   "net_realized_pnl_usd": 0.0,
@@ -34,6 +34,11 @@
       "date": "2026-11-23",
       "equity_usd": 10017.12,
       "roi_pct": 0.17
+    },
+    {
+      "date": "2026-11-24",
+      "equity_usd": 9974.58,
+      "roi_pct": -0.25
     }
   ],
   "trade_history": [
@@ -75,8 +80,47 @@
       "slippage_bps": 0.39,
       "slippage_usd": 0.01,
       "note": "Alloc 3.5% ($350.00 budget), Alg TP1 Exit 40.0%"
+    },
+    {
+      "trade_id": "2026-11-23-ZEC:BUY_T2",
+      "date": "2026-11-24",
+      "symbol": "ZEC",
+      "action": "BUY_TRANCHE_2",
+      "price": 742.6,
+      "qty": 0.164961,
+      "usd_amount": 122.5,
+      "fee_usd": 0.15,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $719.611-$752.2165; new avg 766.8868"
+    },
+    {
+      "trade_id": "2026-11-24-SOL:BUY_T1",
+      "date": "2026-11-24",
+      "symbol": "SOL",
+      "action": "BUY_TRANCHE_1",
+      "price": 71.54,
+      "qty": 2.571988,
+      "usd_amount": 184.0,
+      "fee_usd": 0.23,
+      "slippage_bps": 0.7,
+      "slippage_usd": 0.01,
+      "note": "Alloc 4.6% ($460.00 budget), Alg TP1 Exit 35.0%"
+    },
+    {
+      "trade_id": "2026-11-23-ZEC:BUY_T3",
+      "date": "2026-11-24",
+      "symbol": "ZEC",
+      "action": "BUY_TRANCHE_3",
+      "price": 704.88,
+      "qty": 0.124135,
+      "usd_amount": 87.5,
+      "fee_usd": 0.11,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $668.3738-$705.6372; new avg 750.3838"
     }
   ],
-  "last_updated": "2026-11-23",
-  "total_slippage_usd": 0.24
+  "last_updated": "2026-11-24",
+  "total_slippage_usd": 0.25
 }

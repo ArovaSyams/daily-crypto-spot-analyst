@@ -34,7 +34,7 @@ daily-crypto-spot-analyst/
 ├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
 ├── discover_candidates.py             # Monthly Top-100 external discovery radar
 ├── DASHBOARD.md                       # Latest live Quant Science dashboard
-├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.0.0)
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.1.0)
 ├── README.md                          # Project overview & quick setup
 ├── config/
 │   ├── scanner_config.example.json    # Public template configuration
@@ -55,7 +55,7 @@ daily-crypto-spot-analyst/
 │   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
 ├── tests/
 │   ├── __init__.py
-│   └── test_scanner.py                # 69 deterministic stdlib unit tests
+│   └── test_scanner.py                # 74 deterministic stdlib unit tests
 └── cache/                             # Local API resilience cache (gitignored)
 ```
 

@@ -2722,6 +2722,381 @@ class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
         ci_ask = ms.calc_conviction_index({**base_a, "orderbook": {"obi_decayed": -0.60}})
         self.assertGreater(ci_bid, ci_ask)
 
+    def test_position_monitor_consistent_table_and_telegram_always_sent_when_open(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            orig_wl, orig_pw, orig_cache, orig_cfg = (
+                ms.WATCHLIST_PATH,
+                ms.PAPER_WALLET_PATH,
+                ms.CACHE_PATH,
+                ms.CONFIG_PATH,
+            )
+            orig_fetch_k = ms.fetch_binance_klines
+            orig_fetch_ob = ms.fetch_orderbook_metrics
+            orig_urlopen = ms.urllib.request.urlopen
+            captured_payloads: list[dict[str, Any]] = []
+
+            class _DummyResp:
+                def __enter__(self) -> "_DummyResp":
+                    return self
+
+                def __exit__(self, *args: Any) -> None:
+                    return None
+
+            def _fake_urlopen(req: Any, timeout: int = 8) -> _DummyResp:
+                captured_payloads.append(ms.json.loads(req.data.decode("utf-8")))
+                return _DummyResp()
+
+            def _fake_klines(symbol: str, interval: str, limit: int, cache_store: dict[str, Any], warnings: list[str]) -> tuple[list[dict[str, float]], str]:
+                px = 61000.0 if symbol == "BTCUSDT" else 73.0
+                bars = [
+                    {
+                        "open": px * 0.99,
+                        "high": px * 1.02,
+                        "low": px * 0.98,
+                        "close": px,
+                        "quote_volume": 1_000_000.0,
+                        "taker_buy_quote": 510_000.0,
+                    }
+                    for _ in range(25)
+                ]
+                return bars, "binance_spot"
+
+            try:
+                ms.WATCHLIST_PATH = tpath / "watchlist_state.json"
+                ms.PAPER_WALLET_PATH = tpath / "paper_wallet.json"
+                ms.CACHE_PATH = tpath / "api_cache.json"
+                ms.CONFIG_PATH = tpath / "scanner_config.json"
+
+                today_iso = ms.datetime.now(ms.timezone.utc).astimezone().date().isoformat()
+                ms.save_json(
+                    ms.CONFIG_PATH,
+                    {
+                        **ms.DEFAULT_CONFIG,
+                        "notifications": {
+                            "enabled": True,
+                            "telegram_bot_token": "tok_test",
+                            "telegram_chat_id": "999",
+                            "discord_webhook_url": "",
+                            "notify_on_state_transition_only": False,
+                        },
+                    },
+                )
+                ms.save_json(ms.CACHE_PATH, {})
+                ms.save_json(
+                    ms.WATCHLIST_PATH,
+                    {
+                        "cooldown_days": 5,
+                        "positions": [
+                            {
+                                "id": f"{today_iso}-SOL",
+                                "date_added": today_iso,
+                                "symbol": "SOL",
+                                "binance_symbol": "SOLUSDT",
+                                "status": "PAPER_TRACKED",
+                                "sim_initialized": True,
+                                "sim_alloc_pct": 4.6,
+                                "sim_budget_usd": 460.0,
+                                "tranches_filled": [1],
+                                "invested_usd": 184.0,
+                                "cost_basis_remaining_usd": 184.0,
+                                "total_qty_bought": 2.571988,
+                                "remaining_qty": 2.571988,
+                                "avg_entry_price": 71.54,
+                                "reference_spot_price": 71.54,
+                                "blended_dca_target": 67.62,
+                                "dca_tranche_1": [69.64, 71.90],
+                                "dca_tranche_2": [65.85, 68.51],
+                                "dca_tranche_3": [61.68, 64.72],
+                                "cut_loss": 57.66,
+                                "tp1": 91.99,
+                                "tp2": 111.50,
+                                "tp1_exit_pct": 35.0,
+                                "max_hold_days": 30,
+                            }
+                        ],
+                    },
+                )
+                pw = ms.default_paper_wallet()
+                pw["cash_balance_usd"] = 9816.0
+                ms.save_json(ms.PAPER_WALLET_PATH, pw)
+
+                ms.fetch_binance_klines = _fake_klines
+                ms.fetch_orderbook_metrics = lambda bsym: {"spread_bps": 1.5, "bid_depth_2pct_usd": 500000.0}
+                ms.urllib.request.urlopen = _fake_urlopen
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    res = ms.run_position_monitor(dry_run=False)
+                out = buf.getvalue()
+
+                self.assertEqual(res["active_positions"], 1)
+                self.assertFalse(res["state_changed"])
+                self.assertEqual(res["telegram_status"], "SENT")
+                self.assertEqual(len(captured_payloads), 1)
+                self.assertIn("PORTOFOLIO SPOT", captured_payloads[0]["text"])
+                self.assertIn("SOL", captured_payloads[0]["text"])
+                self.assertIn("### [MONITOR STATUS & RINGKASAN EKSEKUSI]", out)
+                self.assertIn("### [DOMPET VIRTUAL $10,000]", out)
+                self.assertIn("### [DETAIL POSISI VIRTUAL AKTIF]", out)
+                self.assertIn("### [EVENT & ALERT INTRADAY]", out)
+                self.assertIn("**SOL**", out)
+
+                # When notify_on_state_transition_only=True and state_changed=False, Telegram is skipped
+                ms.save_json(
+                    ms.CONFIG_PATH,
+                    {
+                        **ms.DEFAULT_CONFIG,
+                        "notifications": {
+                            "enabled": True,
+                            "telegram_bot_token": "tok_test",
+                            "telegram_chat_id": "999",
+                            "discord_webhook_url": "",
+                            "notify_on_state_transition_only": True,
+                        },
+                    },
+                )
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    res2 = ms.run_position_monitor(dry_run=False)
+                self.assertEqual(res2["telegram_status"], "SKIPPED (notify_on_state_transition_only=true)")
+                self.assertEqual(len(captured_payloads), 1)
+            finally:
+                ms.WATCHLIST_PATH = orig_wl
+                ms.PAPER_WALLET_PATH = orig_pw
+                ms.CACHE_PATH = orig_cache
+                ms.CONFIG_PATH = orig_cfg
+                ms.fetch_binance_klines = orig_fetch_k
+                ms.fetch_orderbook_metrics = orig_fetch_ob
+                ms.urllib.request.urlopen = orig_urlopen
+
+
+class TestQuantScienceV11MinorFixes(unittest.TestCase):
+    def test_ledoit_wolf_off_diagonal_shrinkage_not_pegged_and_hrp_prioritizes_eligible(self):
+        # 1. Heterogeneous 2-block 20-asset / 30-bar matrix must NOT peg Ledoit-Wolf delta at 1.0
+        rng = ms.random.Random(19)
+        f1 = [rng.gauss(0.0, 0.03) for _ in range(30)]
+        f2 = [rng.gauss(0.0, 0.03) for _ in range(30)]
+        mat = []
+        for t in range(30):
+            row = []
+            for j in range(20):
+                fac = f1[t] if j < 10 else f2[t]
+                row.append(0.85 * fac + 0.15 * rng.gauss(0.0, 0.015))
+            mat.append(row)
+        cov_lw, delta = ms._ledoit_wolf_shrink_cov(mat)
+        self.assertEqual(len(cov_lw), 20)
+        self.assertGreater(delta, 0.0)
+        self.assertLess(delta, 0.90)
+
+        # 2. HRP pool prioritizes non-falling-knife high-conviction eligible candidates over high-score falling knives
+        pool = []
+        for i in range(9):
+            pool.append(
+                {
+                    "symbol": f"KNIFE{i}",
+                    "benchmark": False,
+                    "scores": {"total": 85.0},
+                    "falling_knife_risk": True,
+                    "posterior_win_prob_pct": 52.0,
+                    "max_position_size_pct": 5.0,
+                    "_log_returns_60d": [rng.gauss(0.0, 0.025) for _ in range(50)],
+                }
+            )
+        pool.append(
+            {
+                "symbol": "TAO",
+                "benchmark": False,
+                "scores": {"total": 67.5},
+                "falling_knife_risk": False,
+                "posterior_win_prob_pct": 73.1,
+                "bt_expectancy_pct": 10.7,
+                "struct_rr_ratio": 1.6,
+                "mc_cvar_95_pct": -30.0,
+                "max_position_size_pct": 5.2,
+                "_log_returns_60d": [rng.gauss(0.0, 0.03) for _ in range(50)],
+            }
+        )
+        heat = ms.apply_portfolio_correlation_and_heat(pool, {"positions": []})
+        self.assertIn("TAO", heat["hrp_weights"])
+        self.assertIsNotNone(pool[-1]["hrp_weight_pct"])
+
+    def test_wyckoff_sfp_rejects_failed_spring_and_doji_wick(self):
+        base_bars = [
+            {"open": 101.0, "high": 103.0, "low": 100.0 + (i % 3) * 0.4, "close": 101.5, "quote_volume": 1000.0}
+            for i in range(35)
+        ]
+        spring_bar = {"open": 100.4, "high": 102.0, "low": 95.0, "close": 101.2, "quote_volume": 2200.0}
+        # Fresh valid spring -> True with sfp_bars_ago == 0
+        res_ok = ms.calc_wyckoff_sfp(base_bars + [spring_bar])
+        self.assertTrue(res_ok["wyckoff_sfp_bullish"])
+        self.assertEqual(res_ok["sfp_bars_ago"], 0)
+
+        # Failed spring: next bar closes BELOW prior_low_30 (100.0) -> must return False
+        failed_next = {"open": 100.8, "high": 101.0, "low": 97.5, "close": 98.8, "quote_volume": 1500.0}
+        res_fail = ms.calc_wyckoff_sfp(base_bars + [spring_bar, failed_next])
+        self.assertFalse(res_fail["wyckoff_sfp_bullish"])
+
+        # Doji with tiny lower wick share (<40% of bar range) must be rejected
+        doji_bar = {"open": 100.1, "high": 105.0, "low": 99.7, "close": 100.15, "quote_volume": 2500.0}
+        res_doji = ms.calc_wyckoff_sfp(base_bars + [doji_bar])
+        self.assertFalse(res_doji["wyckoff_sfp_bullish"])
+
+    def test_intraday_high_tp1_day0_sl_guard_and_filled_tranche_alert_filter(self):
+        wallet = ms.default_paper_wallet()
+        wl = {
+            "cooldown_days": 5,
+            "positions": [
+                {
+                    "id": "2026-11-24-TEST",
+                    "date_added": "2026-11-24",
+                    "symbol": "TEST",
+                    "name": "TestCoin",
+                    "status": "PAPER_TRACKED",
+                    "reference_spot_price": 10.0,
+                    "blended_dca_target": 9.3,
+                    "dca_tranche_1": [9.8, 10.2],
+                    "dca_tranche_2": [9.0, 9.4],
+                    "dca_tranche_3": [8.2, 8.6],
+                    "cut_loss": 8.0,
+                    "tp1": 12.0,
+                    "tp2": 15.0,
+                    "tp1_exit_pct": 50.0,
+                    "sim_alloc_pct": 5.0,
+                }
+            ],
+        }
+        # 1. Day-0 (age_days == 0): yesterday's closed_1d_close below cut_loss must NOT stop out a brand-new position
+        # Also filled Tranche 1 must NOT emit a DCA Tranche 1 price alert
+        assets_d0 = {
+            "TEST": {"price": 10.0, "closed_1d_close": 7.5, "low_24h": 9.9, "high_24h": 12.5, "bullish_divergence": False}
+        }
+        audited0, alerts0, _, _ = ms.evaluate_portfolio(date(2026, 11, 24), wl, assets_d0, paper_wallet=wallet)
+        self.assertEqual(audited0[0]["status"], "PAPER_TRACKED")
+        self.assertFalse(any("DCA Tranche 1" in a for a in alerts0))
+
+        # 2. Day-1 (age_days == 1): intraday high_24h >= tp1 triggers TP1_HIT even if live_price pulled back below tp1
+        assets_d1 = {
+            "TEST": {"price": 11.4, "closed_1d_close": 10.2, "low_24h": 9.9, "high_24h": 12.25, "bullish_divergence": False}
+        }
+        audited1, alerts1, _, changed1 = ms.evaluate_portfolio(date(2026, 11, 25), wl, assets_d1, paper_wallet=wallet)
+        self.assertTrue(changed1)
+        self.assertEqual(audited1[0]["status"], "TP1_HIT")
+        self.assertTrue(any("TARGET TP1" in a for a in alerts1))
+
+    def test_register_pick_preserves_sim_state_and_dashboard_clean_formatting(self):
+        # 1. Dashboard detail formatter renders commits_14d_sampled and N/A cleanly (never Nonec / Nonex / None%)
+        sample = {
+            "symbol": "TAO",
+            "scores": {"total": 67.5},
+            "conviction_index": 61.5,
+            "confidence_tier": "HIGH_CONVICTION (4/4)",
+            "hrp_weight_pct": 6.2,
+            "pf_ratio": None,
+            "fee_yield_pct": None,
+            "fundamental_value_tier": "NO_FEE_DATA",
+            "github": {"dev_status": "ACTIVE", "commits_14d_sampled": 24},
+            "tvl_trend": {"organic_tvl_delta_30d_pct": None},
+            "orderbook": {"spread_bps": 4.2, "bid_depth_2pct_usd": 450000.0, "obi_decayed": 0.12, "obi_status": "BALANCED"},
+            "entry_4h": {"entry_4h_status": "STABILIZING", "rsi_4h": 50.0, "bos_4h_bull": False, "taker_buy_4h_pct": 51.0},
+            "vpin": {"vpin_score": 0.09, "vpin_sell_toxicity": 0.03, "vpin_status": "BALANCED"},
+            "cross_exchange": {"dispersion_bps": 10.0},
+        }
+        md_lines = "\n".join(ms._build_quant_details_lines([sample], "test"))
+        self.assertIn("`24c`", md_lines)
+        self.assertNotIn("Nonec", md_lines)
+        self.assertNotIn("Nonex", md_lines)
+        self.assertNotIn("None%", md_lines)
+        self.assertIn("P/F `N/A` • Yield `N/A`", md_lines)
+
+        # 2. register_pick metadata update on an already-initialized same-day position must NOT double-debit cash
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            wl_p = tmp_p / "watchlist_state.json"
+            pw_p = tmp_p / "paper_wallet.json"
+            ls_p = tmp_p / "latest_scan.json"
+            db_p = tmp_p / "DASHBOARD.md"
+            today_str = ms.datetime.now(ms.timezone.utc).astimezone().date().isoformat()
+            pos_id = f"{today_str}-SOL"
+            init_wl = {
+                "cooldown_days": 5,
+                "positions": [
+                    {
+                        "id": pos_id,
+                        "date_added": today_str,
+                        "symbol": "SOL",
+                        "name": "Solana",
+                        "status": "PAPER_TRACKED",
+                        "auto_registered": True,
+                        "sim_initialized": True,
+                        "sim_budget_usd": 400.0,
+                        "tranches_filled": [1],
+                        "invested_usd": 160.0,
+                        "cost_basis_remaining_usd": 160.0,
+                        "total_qty_bought": 2.0,
+                        "remaining_qty": 2.0,
+                        "avg_entry_price": 80.0,
+                        "realized_pnl_usd": 0.0,
+                        "tp1_partial_executed": False,
+                        "runner_status": "OPEN",
+                        "reference_spot_price": 80.0,
+                        "blended_dca_target": 76.0,
+                        "dca_tranche_1": [78.0, 81.0],
+                        "dca_tranche_2": [74.0, 77.0],
+                        "dca_tranche_3": [70.0, 73.0],
+                        "cut_loss": 65.0,
+                        "tp1": 100.0,
+                        "tp2": 120.0,
+                        "tp1_exit_pct": 40.0,
+                        "sim_alloc_pct": 4.0,
+                    }
+                ],
+            }
+            init_pw = ms.default_paper_wallet()
+            init_pw["cash_balance_usd"] = 9840.0
+            ms.save_json(wl_p, init_wl)
+            ms.save_json(pw_p, init_pw)
+            ms.save_json(
+                ls_p,
+                {
+                    "assets": [
+                        {
+                            "symbol": "SOL",
+                            "price": 80.0,
+                            "closed_1d_close": 80.0,
+                            "alg_blended_dca": 76.0,
+                            "alg_dca1": [78.0, 81.0],
+                            "alg_dca2": [74.0, 77.0],
+                            "alg_dca3": [70.0, 73.0],
+                            "alg_cut_loss": 65.0,
+                            "alg_tp1_price": 100.0,
+                            "alg_tp2_price": 120.0,
+                            "alg_tp1_exit_pct": 40.0,
+                            "max_position_size_pct": 4.0,
+                            "posterior_win_prob_pct": 66.0,
+                        }
+                    ]
+                },
+            )
+            orig_wl, orig_pw, orig_ls, orig_db = ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH, ms.LATEST_SCAN_PATH, ms.DASHBOARD_PATH
+            try:
+                ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH, ms.LATEST_SCAN_PATH, ms.DASHBOARD_PATH = wl_p, pw_p, ls_p, db_p
+                args = ms.build_parser().parse_args(
+                    ["--register-pick", "--symbol", "SOL", "--thesis", "Updated Stage-2 thesis", "--report", "reports/test.md"]
+                )
+                ms.register_pick(args)
+                pw_after = ms.load_json(pw_p, {})
+                wl_after = ms.load_json(wl_p, {})
+                self.assertAlmostEqual(pw_after["cash_balance_usd"], 9840.0, places=2)
+                self.assertTrue(wl_after["positions"][0]["sim_initialized"])
+                self.assertEqual(wl_after["positions"][0]["tranches_filled"], [1])
+                self.assertEqual(wl_after["positions"][0]["thesis_summary"], "Updated Stage-2 thesis")
+            finally:
+                ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH, ms.LATEST_SCAN_PATH, ms.DASHBOARD_PATH = orig_wl, orig_pw, orig_ls, orig_db
+
 
 if __name__ == "__main__":
     unittest.main()
