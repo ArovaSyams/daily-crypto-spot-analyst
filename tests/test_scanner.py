@@ -3098,5 +3098,196 @@ class TestQuantScienceV11MinorFixes(unittest.TestCase):
                 ms.WATCHLIST_PATH, ms.PAPER_WALLET_PATH, ms.LATEST_SCAN_PATH, ms.DASHBOARD_PATH = orig_wl, orig_pw, orig_ls, orig_db
 
 
+class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
+    """Regression tests for Quant Science v11.2.0 resilience & analytical fidelity upgrades."""
+
+    def test_atomic_write_backup_and_corrupt_json_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pw_p = Path(tmp) / "paper_wallet.json"
+            bak_p = pw_p.with_suffix(".json.bak")
+            ms.save_json(pw_p, {"cash_balance_usd": 9000.0, "rev": 1})
+            self.assertFalse(bak_p.exists())
+            ms.save_json(pw_p, {"cash_balance_usd": 8500.0, "rev": 2})
+            self.assertTrue(bak_p.exists())
+            self.assertEqual(ms.load_json(bak_p, {})["rev"], 1)
+            # Corrupt primary file and verify load_json recovers from .bak
+            pw_p.write_text("{corrupt_json_truncated", encoding="utf-8")
+            recovered = ms.load_json(pw_p, {"cash_balance_usd": 10000.0, "rev": 0})
+            self.assertEqual(recovered["rev"], 1)
+            self.assertEqual(recovered["cash_balance_usd"], 9000.0)
+            # Ensure no stray .tmp files left behind
+            tmp_files = list(Path(tmp).glob("*.tmp"))
+            self.assertEqual(tmp_files, [])
+
+    def test_fail_closed_microstructure_gate_and_missing_btc_risk_off(self):
+        # 1. Fail-closed when both Orderbook and 4H feeds are unavailable
+        blind_asset = {
+            "symbol": "SOL",
+            "trade_eligible": True,
+            "eligibility_reject_reasons": [],
+            "orderbook": {"spread_bps": None, "bid_depth_2pct_usd": None, "obi_status": "UNAVAILABLE"},
+            "entry_4h": {"intraday_4h_waterfall": False, "entry_4h_status": "UNAVAILABLE"},
+            "tvl_trend": {},
+            "vpin": {},
+            "cross_exchange": {},
+        }
+        ms.apply_microstructure_hard_gate(blind_asset)
+        self.assertTrue(blind_asset["microstructure_gate_reject"])
+        self.assertFalse(blind_asset["trade_eligible"])
+        self.assertTrue(any("fail-closed" in r for r in blind_asset["eligibility_reject_reasons"]))
+
+        # 2. Dual-host fallback in fetch_orderbook_metrics (vision fails -> api.binance.com succeeds)
+        def _mock_ob(url: str, **kwargs):
+            if "data-api.binance.vision" in url:
+                return None
+            return {"bids": [["100.0", "500.0"]], "asks": [["100.05", "400.0"]]}
+
+        with unittest.mock.patch.object(ms, "http_get_json_resilient", side_effect=_mock_ob):
+            ob = ms.fetch_orderbook_metrics("SOLUSDT")
+        self.assertIsNotNone(ob["spread_bps"])
+        self.assertLess(ob["spread_bps"], 10.0)
+
+        # 3. Missing BTC telemetry forces btc_risk_off = True (defensive Stand-Aside)
+        cal = {"blackout_days_before": 2, "warning_days_before": 7, "events": [{"date": "2026-12-20", "name": "FOMC"}]}
+        macro_none = ms.evaluate_macro_regime(date(2026, 11, 20), cal, None, {"value": 45})
+        self.assertTrue(macro_none["btc_risk_off"])
+        self.assertTrue(any("tidak tersedia" in n for n in macro_none["btc_notes"]))
+
+        macro_no_px = ms.evaluate_macro_regime(date(2026, 11, 20), cal, {"price": None}, {"value": 45})
+        self.assertTrue(macro_no_px["btc_risk_off"])
+
+    def test_stale_cache_degraded_eligibility_and_homogeneous_rank_ic_horizon(self):
+        # 1. Stale (>24h) vs fresh (<24h) cache fallback + open_time preservation
+        row_7 = [1700000000000.0, 100.0, 105.0, 98.0, 102.0, 500000.0, 260000.0]
+        stale_store = {
+            "klines_SOLUSDT_1d": {
+                "timestamp": ms.time.time() - (30.0 * 3600.0),
+                "data": [row_7],
+            }
+        }
+        fresh_store = {
+            "klines_SOLUSDT_1d": {
+                "timestamp": ms.time.time() - (2.0 * 3600.0),
+                "data": [row_7],
+            }
+        }
+        w_stale: list[str] = []
+        w_fresh: list[str] = []
+        with unittest.mock.patch.object(ms, "_fetch_binance_paginated", return_value=[]), unittest.mock.patch.object(
+            ms, "http_get_json_resilient", return_value=None
+        ):
+            k_stale, src_stale = ms.fetch_binance_klines("SOLUSDT", "1d", 10, stale_store, w_stale)
+            k_fresh, src_fresh = ms.fetch_binance_klines("SOLUSDT", "1d", 10, fresh_store, w_fresh)
+        self.assertEqual(src_stale, "local_cache_stale")
+        self.assertEqual(k_stale[0]["open_time"], 1700000000000.0)
+        self.assertTrue(any("STALE CACHE WARNING" in w for w in w_stale))
+        self.assertEqual(src_fresh, "local_cache")
+        self.assertEqual(k_fresh[0]["open_time"], 1700000000000.0)
+
+        # 2. evaluate_trade_eligibility blocks data_degraded & data_stale
+        macro_ok = {"macro_blackout": False, "btc_risk_off": False, "market_overheated": False}
+        good_asset = {
+            "rsi_1d_closed": 40.0,
+            "zscore_50d": -0.6,
+            "structure": "Accumulation",
+            "falling_knife_risk": False,
+            "consensus_count": 3,
+            "posterior_win_prob_pct": 62.0,
+            "max_position_size_pct": 5.0,
+            "data_degraded": False,
+            "data_stale": False,
+        }
+        self.assertTrue(ms.evaluate_trade_eligibility(good_asset, macro_ok)["trade_eligible"])
+        res_deg = ms.evaluate_trade_eligibility({**good_asset, "data_degraded": True}, macro_ok)
+        self.assertFalse(res_deg["trade_eligible"])
+        self.assertTrue(any("<200 candle" in r for r in res_deg["eligibility_reject_reasons"]))
+        res_stl = ms.evaluate_trade_eligibility({**good_asset, "data_stale": True}, macro_ok)
+        self.assertFalse(res_stl["trade_eligible"])
+        self.assertTrue(any("cache usang" in r for r in res_stl["eligibility_reject_reasons"]))
+
+        # 3. Homogeneous 7..21d Rank IC horizon ignores stale 60d-old snapshot with no forward snapshot
+        today = date(2026, 11, 20)
+        syms = [f"C{i}" for i in range(8)]
+        snap_scores = {
+            s: {"price": 100.0, "total": float(20 + i * 5), "technical": float(5 + i), "tokenomics": 10.0, "onchain": 10.0, "liquidity": 10.0}
+            for i, s in enumerate(syms)
+        }
+        live_assets = {s: {"price": 100.0 + (i + 1) * 3.0} for i, s in enumerate(syms)}
+        with tempfile.TemporaryDirectory() as tmp:
+            hp = Path(tmp) / "scans_history.jsonl"
+            lines = [
+                ms.json.dumps({"date": (today - ms.timedelta(days=60)).isoformat(), "asset_scores": snap_scores}),
+                ms.json.dumps({"date": (today - ms.timedelta(days=14)).isoformat(), "asset_scores": snap_scores}),
+            ]
+            hp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            ic_res = ms.calc_spearman_rank_ic_and_weights(today, live_assets, history_path=hp)
+            self.assertEqual(ic_res["snapshots_evaluated"], 1)
+
+    def test_strict_pure_spot_cash_guard_prevents_overflow_debt(self):
+        today = date(2026, 11, 20)
+        # 1. DCA skipped when cash < $25
+        pw_empty = ms.default_paper_wallet()
+        pw_empty["cash_balance_usd"] = 10.0
+        pos_skip = {
+            "id": "2026-11-18-SOL",
+            "symbol": "SOL",
+            "sim_budget_usd": 500.0,
+            "dca_tranche_2": [70.0, 75.0],
+            "dca_tranche_3": [64.0, 69.0],
+            "cut_loss": 60.0,
+            "tranches_filled": [1],
+            "invested_usd": 200.0,
+            "cost_basis_remaining_usd": 200.0,
+            "total_qty_bought": 2.5,
+            "remaining_qty": 2.5,
+            "avg_entry_price": 80.0,
+        }
+        alerts_skip: list[str] = []
+        did_skip = ms._maybe_fill_paper_dca(today, pos_skip, 72.0, pw_empty, alerts_skip, age_days=2)
+        self.assertFalse(did_skip)
+        self.assertEqual(pw_empty["overflow_capital_deployed_usd"], 0.0)
+        self.assertEqual(pw_empty["cash_balance_usd"], 10.0)
+        self.assertTrue(any("CASH GUARD" in a for a in alerts_skip))
+
+        # 2. DCA capped to remaining available cash ($100 < $175 planned T2), zero overflow
+        pw_cap = ms.default_paper_wallet()
+        pw_cap["cash_balance_usd"] = 100.0
+        pos_cap = dict(pos_skip)
+        pos_cap["tranches_filled"] = [1]
+        alerts_cap: list[str] = []
+        did_cap = ms._maybe_fill_paper_dca(today, pos_cap, 72.0, pw_cap, alerts_cap, age_days=2)
+        self.assertTrue(did_cap)
+        self.assertEqual(pw_cap["cash_balance_usd"], 0.0)
+        self.assertEqual(pw_cap["overflow_capital_deployed_usd"], 0.0)
+        self.assertAlmostEqual(pos_cap["invested_usd"], 300.0, places=2)
+
+        # 3. auto_register_daily_paper_picks skips new entry when cash < required T1
+        pw_low = ms.default_paper_wallet()
+        pw_low["cash_balance_usd"] = 50.0
+        wl_low = {"cooldown_days": 5, "positions": []}
+        cand = {
+            "symbol": "QNT",
+            "name": "Quant",
+            "price": 70.0,
+            "max_position_size_pct": 5.0,
+            "alg_tp1_price": 85.0,
+            "alg_tp2_price": 100.0,
+            "alg_cut_loss": 60.0,
+            "alg_blended_dca": 68.0,
+            "alg_dca1": [69.0, 71.0],
+            "alg_dca2": [66.0, 68.0],
+            "alg_dca3": [62.0, 65.0],
+            "scores": {"total": 75.0},
+            "posterior_win_prob_pct": 62.0,
+        }
+        r_alerts: list[str] = []
+        added = ms.auto_register_daily_paper_picks(
+            today, [cand], wl_low, pw_low, {"QNT": cand}, ms.DEFAULT_CONFIG, r_alerts
+        )
+        self.assertEqual(added, 0)
+        self.assertEqual(pw_low["overflow_capital_deployed_usd"], 0.0)
+        self.assertTrue(any("CASH GUARD" in a for a in r_alerts))
+
+
 if __name__ == "__main__":
     unittest.main()

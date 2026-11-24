@@ -1,6 +1,17 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.1.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.2.0`).
+
+---
+
+## `v11.2.0` (Minor — `2026-11-24`)
+*Fokus: Ketahanan Sistem (Resilience Hardening), Fail-Closed Safety Gates & Homogenitas Statistik.*
+- **Unique `.tmp` + Auto `.bak` & JSON Corruption Recovery (`atomic_write_text`, `save_json`, `load_json`):** Menggunakan nama file temporer unik per proses & thread (`pid.tid.tmp`) agar bebas *race condition* antar jadwal scan/monitor, otomatis membuat snapshot `.bak` valid sebelum menimpa `watchlist_state.json` & `paper_wallet.json`, serta memulihkan otomatis dari `.bak` apabila file utama terkorupsi.
+- **Dual-Host Binance Fallback & Fail-Closed Microstructure Gate (`fetch_orderbook_metrics`, `fetch_4h_entry_confirmation`, `fetch_vpin_metrics`, `apply_microstructure_hard_gate`):** Seluruh *endpoint* mikrostruktur Binance kini otomatis *fallback* antara `data-api.binance.vision` dan `api.binance.com`; apabila Orderbook dan `4H` sama-sama tidak tersedia, gerbang mikrostruktur kini bersifat *fail-closed* (menolak entry buta).
+- **Stale Cache (`>24h`) Guard, `open_time` Cache Persistence & Missing-BTC Fail-Safe (`fetch_binance_klines`, `analyze_asset`, `evaluate_macro_regime`):** Menyimpan `open_time` pada baris cache (kompatibel penuh dengan cache lama 6 elemen), menandai cache `>24 jam` sebagai `local_cache_stale` (`data_stale=True` + `[STALE CACHE WARNING >24h]`), serta mengaktifkan `btc_risk_off=True` (Stand-Aside defensif) apabila telemetri benchmark BTC tidak tersedia.
+- **Blokir `data_degraded` & `data_stale` (`evaluate_trade_eligibility`):** Aset dengan histori `<200` candle `1D` atau data cache usang `>24 jam` kini otomatis ditolak sebelum masuk finalis.
+- **Strict Pure-Spot Cash Guard (`_maybe_fill_paper_dca`, `auto_register_daily_paper_picks`):** Memastikan simulasi 100% Pure Spot bebas *overflow*/margin virtual dengan membatasi DCA T2/T3 sesuai sisa kas tunai (`min $25`) dan mewajibkan kas cukup sebelum membuka posisi baru (`Auto-Sim Quant Science v11.2`).
+- **Homogenitas Horizon `7–21` Hari pada `Spearman Rank IC` (`calc_spearman_rank_ic_and_weights`):** Membatasi *fallback* harga live hanya pada snapshot berusia `7–21` hari agar korelasi peringkat tidak tercampur lintas horizon ekstrem.
 
 ---
 

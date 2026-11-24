@@ -47,11 +47,12 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-USER_AGENT = "DailyCryptoSpotAnalyst/11.0"
+USER_AGENT = "DailyCryptoSpotAnalyst/11.2"
 _CACHE_LOCK = threading.Lock()
+_CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.1.0",
+    "version": "11.2.0",
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
     "max_active_paper_positions": 5,
@@ -455,25 +456,48 @@ UNIVERSE: list[dict[str, Any]] = [
 
 
 def atomic_write_text(path: Path, content: str) -> None:
-    """Write text atomically via a temporary file and os.replace."""
+    """Write text atomically via a process/thread-unique temporary file and os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    os.replace(tmp_path, path)
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
 
 
 def load_json(path: Path, default: Any) -> Any:
-    """Safely load JSON file or return default."""
-    if not path.exists():
-        return default
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return default
+    """Safely load JSON file with automatic .bak corruption recovery before returning default."""
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    bak_path = path.with_suffix(path.suffix + ".bak")
+    if bak_path.exists():
+        try:
+            return json.loads(bak_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return default
 
 
-def save_json(path: Path, data: Any) -> None:
-    """Write formatted JSON atomically."""
+def save_json(path: Path, data: Any, backup: bool | None = None) -> None:
+    """Write formatted JSON atomically, preserving a .bak snapshot for critical state files."""
+    should_backup = backup if backup is not None else (path.name in _CRITICAL_STATE_FILES)
+    if should_backup and path.exists():
+        try:
+            existing_text = path.read_text(encoding="utf-8")
+            # Only update .bak if the existing primary file is valid JSON
+            json.loads(existing_text)
+            atomic_write_text(path.with_suffix(path.suffix + ".bak"), existing_text)
+        except Exception:
+            pass
     atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -834,6 +858,7 @@ def fetch_binance_klines(
         if candles:
             compact_cache = [
                 [
+                    c["open_time"],
                     c["open"],
                     c["high"],
                     c["low"],
@@ -880,24 +905,48 @@ def fetch_binance_klines(
     with _CACHE_LOCK:
         cached = cache_store.get(f"klines_{symbol}_{interval}")
     if isinstance(cached, dict) and cached.get("data"):
-        warnings.append(f"[CACHE FALLBACK] {symbol} ({interval}) memakai cache lokal.")
-        unpacked = [
-            {
-                "open_time": 0.0,
-                "open": float(r[0]),
-                "high": float(r[1]),
-                "low": float(r[2]),
-                "close": float(r[3]),
-                "volume": 0.0,
-                "quote_volume": float(r[4]),
-                "num_trades": 0.0,
-                "taker_buy_base": 0.0,
-                "taker_buy_quote": float(r[5]),
-            }
-            if isinstance(r, list) and len(r) >= 6
-            else r
-            for r in cached["data"]
-        ]
+        cache_ts = cached.get("timestamp")
+        age_hrs = ((time.time() - float(cache_ts)) / 3600.0) if cache_ts else 999.0
+        unpacked: list[dict[str, float]] = []
+        for r in cached["data"]:
+            if isinstance(r, list) and len(r) >= 7:
+                unpacked.append(
+                    {
+                        "open_time": float(r[0]),
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": 0.0,
+                        "quote_volume": float(r[5]),
+                        "num_trades": 0.0,
+                        "taker_buy_base": 0.0,
+                        "taker_buy_quote": float(r[6]),
+                    }
+                )
+            elif isinstance(r, list) and len(r) >= 6:
+                unpacked.append(
+                    {
+                        "open_time": 0.0,
+                        "open": float(r[0]),
+                        "high": float(r[1]),
+                        "low": float(r[2]),
+                        "close": float(r[3]),
+                        "volume": 0.0,
+                        "quote_volume": float(r[4]),
+                        "num_trades": 0.0,
+                        "taker_buy_base": 0.0,
+                        "taker_buy_quote": float(r[5]),
+                    }
+                )
+            elif isinstance(r, dict):
+                unpacked.append(r)
+        if age_hrs > 24.0:
+            warnings.append(
+                f"[STALE CACHE WARNING >24h] {symbol} ({interval}) memakai cache usang ({age_hrs:.1f} jam) — ditandai data_stale."
+            )
+            return unpacked, "local_cache_stale"
+        warnings.append(f"[CACHE FALLBACK] {symbol} ({interval}) memakai cache lokal ({age_hrs:.1f} jam).")
         return unpacked, "local_cache"
 
     warnings.append(f"[DATA MISSING] Tidak ada data candle untuk {symbol} ({interval}).")
@@ -3312,11 +3361,15 @@ def calc_spearman_rank_ic_and_weights(
                 fwd_prices = {sym: float(v["price"]) for sym, v in f_map.items() if v.get("price")}
                 break
         if not fwd_prices:
-            fwd_prices = {
-                sym: float(a["price"])
-                for sym, a in assets_by_sym.items()
-                if a.get("price") and float(a["price"]) > 0.0
-            }
+            age_days = (today - s_date).days
+            if 7 <= age_days <= 21:
+                fwd_prices = {
+                    sym: float(a["price"])
+                    for sym, a in assets_by_sym.items()
+                    if a.get("price") and float(a["price"]) > 0.0
+                }
+            else:
+                continue
 
         common = [
             sym
@@ -4235,6 +4288,10 @@ def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, An
     alloc_pct = float(asset.get("max_position_size_pct") or 0.0)
     if alloc_pct <= 0.0:
         reasons.append("Alokasi Quarter-Kelly / Sisa Heat 0.0%")
+    if asset.get("data_degraded"):
+        reasons.append("Data historis 1D terdegradasi (<200 candle) — blokir entry")
+    if asset.get("data_stale"):
+        reasons.append("Data harga dari cache usang (>24 jam) — blokir entry")
     if asset.get("sector_cap_exceeded"):
         reasons.append("Sector Cap penuh untuk sektor ini (maks 2 posisi aktif)")
     if asset.get("microstructure_gate_reject"):
@@ -4473,6 +4530,7 @@ def analyze_asset(
     k1w, _ = fetch_binance_klines(bsym, "1w", 80, cache_store, warnings)
 
     data_degraded = len(k1d) < 200
+    data_stale = k1d_src == "local_cache_stale"
     if data_degraded:
         warnings.append(f"[DATA DEGRADED] {meta['symbol']} hanya memiliki {len(k1d)} candle 1D (<200).")
 
@@ -4643,6 +4701,7 @@ def analyze_asset(
         "github_repo": meta.get("github_repo", ""),
         "kline_source": k1d_src,
         "data_degraded": data_degraded,
+        "data_stale": data_stale,
         "price": live_price,
         "closed_1d_close": closed_1d_close,
         "low_24h": low_24h,
@@ -4720,8 +4779,13 @@ def analyze_asset(
 
 def fetch_orderbook_metrics(binance_symbol: str) -> dict[str, Any]:
     """Fetch Binance Spot orderbook spread, +/-2% liquidity depth, and distance-decayed L2 OBI (anti-spoofing)."""
-    url = f"https://data-api.binance.vision/api/v3/depth?symbol={binance_symbol}&limit=100"
-    data = http_get_json_resilient(url, timeout=8, max_retries=2)
+    data = None
+    for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+        url = f"{host}/api/v3/depth?symbol={binance_symbol}&limit=100"
+        res = http_get_json_resilient(url, timeout=8, max_retries=2)
+        if isinstance(res, dict) and res.get("bids") and res.get("asks"):
+            data = res
+            break
     if not isinstance(data, dict) or not data.get("bids") or not data.get("asks"):
         return {
             "spread_bps": None,
@@ -4849,8 +4913,13 @@ def fetch_chain_tvl_trend(chain_names: list[str], price_change_30d_pct: float | 
 
 def fetch_4h_entry_confirmation(binance_symbol: str) -> dict[str, Any]:
     """Inspect closed 4H candles to detect intraday waterfall sell-offs, 4H Bullish BOS, and 4H taker-buy flow."""
-    url = f"https://data-api.binance.vision/api/v3/klines?symbol={binance_symbol}&interval=4h&limit=24"
-    raw = http_get_json_resilient(url, timeout=8, max_retries=2)
+    raw = None
+    for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+        url = f"{host}/api/v3/klines?symbol={binance_symbol}&interval=4h&limit=24"
+        res = http_get_json_resilient(url, timeout=8, max_retries=2)
+        if isinstance(res, list) and len(res) >= 6:
+            raw = res
+            break
     if not isinstance(raw, list) or len(raw) < 6:
         return {
             "rsi_4h": None,
@@ -5026,29 +5095,31 @@ def fetch_vpin_metrics(
     config: dict[str, Any] | None = None,
     cache_store: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Fetch 96 recent 1H Binance klines and compute VPIN order-flow toxicity."""
+    """Fetch 96 recent 1H Binance klines (dual-host fallback) and compute VPIN order-flow toxicity."""
     cfg = config or DEFAULT_CONFIG
     max_sell_tox = float(cfg.get("max_vpin_sell_toxicity", 0.48))
-    url = f"https://api.binance.com/api/v3/klines?symbol={binance_symbol}&interval=1h&limit=96"
-    try:
-        raw = http_get_json_resilient(
-            url,
-            cache_key=f"binance_1h_vpin_{binance_symbol}",
-            timeout=10,
-            max_retries=2,
-            cache_store=cache_store,
-        )
-    except Exception as exc:
-        return {
-            "vpin_score": None,
-            "vpin_sell_toxicity": None,
-            "taker_buy_ratio": None,
-            "n_buckets": 0,
-            "vpin_status": "UNAVAILABLE",
-            "error": str(exc)[:100],
-        }
+    raw = None
+    last_err = ""
+    for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+        url = f"{host}/api/v3/klines?symbol={binance_symbol}&interval=1h&limit=96"
+        try:
+            res = http_get_json_resilient(
+                url,
+                cache_key=f"binance_1h_vpin_{binance_symbol}",
+                timeout=10,
+                max_retries=2,
+                cache_store=cache_store,
+            )
+            if isinstance(res, list) and len(res) >= 12:
+                raw = res
+                break
+        except Exception as exc:
+            last_err = str(exc)[:100]
     if not isinstance(raw, list) or len(raw) < 12:
-        return calc_vpin_toxicity([], max_sell_toxicity=max_sell_tox)
+        out = calc_vpin_toxicity([], max_sell_toxicity=max_sell_tox)
+        if last_err:
+            out["error"] = last_err
+        return out
     closed = raw[:-1] if len(raw) > 30 else raw
     return calc_vpin_toxicity(closed, n_buckets=30, max_sell_toxicity=max_sell_tox)
 
@@ -5065,18 +5136,20 @@ def fetch_multi_exchange_dispersion(
     max_disp_bps = float(cfg.get("max_cross_exchange_disp_bps", 75.0))
     bn_p = float(binance_price) if binance_price and binance_price > 0 else None
     if bn_p is None:
-        try:
-            bn_raw = http_get_json_resilient(
-                f"https://api.binance.com/api/v3/ticker/price?symbol={binance_symbol}",
-                cache_key=f"bn_px_{binance_symbol}",
-                timeout=6,
-                max_retries=1,
-                cache_store=cache_store,
-            )
-            if isinstance(bn_raw, dict) and bn_raw.get("price"):
-                bn_p = float(bn_raw["price"])
-        except Exception:
-            bn_p = None
+        for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+            try:
+                bn_raw = http_get_json_resilient(
+                    f"{host}/api/v3/ticker/price?symbol={binance_symbol}",
+                    cache_key=f"bn_px_{binance_symbol}",
+                    timeout=6,
+                    max_retries=1,
+                    cache_store=cache_store,
+                )
+                if isinstance(bn_raw, dict) and bn_raw.get("price"):
+                    bn_p = float(bn_raw["price"])
+                    break
+            except Exception:
+                bn_p = None
 
     bybit_p: float | None = None
     try:
@@ -5161,6 +5234,9 @@ def apply_microstructure_hard_gate(
     reasons: list[str] = []
     spread = ob.get("spread_bps")
     depth = ob.get("bid_depth_2pct_usd")
+    e4h_status = e4h.get("entry_4h_status")
+    if spread is None and e4h_status in (None, "UNAVAILABLE"):
+        reasons.append("Data mikrostruktur (Orderbook & 4H) tidak tersedia (fail-closed)")
     if spread is not None and float(spread) > max_spread:
         reasons.append(f"Orderbook spread terlalu lebar ({spread} bps > {max_spread} bps)")
     if depth is not None and float(depth) < min_depth:
@@ -5257,7 +5333,10 @@ def evaluate_macro_regime(
     btc_risk_off = False
     market_overheated = False
     btc_notes: list[str] = []
-    if btc:
+    if not btc or btc.get("price") is None:
+        btc_risk_off = True
+        btc_notes.append("Data benchmark BTC tidak tersedia — mode defensif Stand-Aside aktif")
+    else:
         btc_chg = btc.get("change_24h_pct")
         btc_price = btc.get("price")
         btc_s1 = btc.get("s1_support")
@@ -5662,7 +5741,13 @@ def _maybe_fill_paper_dca(
             else:
                 fill_px = round(max(lo, min(hi, float(intraday_low))), 4)
                 fill_mode = "intraday-limit"
-            t_usd = round(budget_usd * weight, 2)
+            avail_cash = max(0.0, float(wallet.get("cash_balance_usd") or 0.0))
+            t_usd = round(min(budget_usd * weight, avail_cash), 2)
+            if t_usd < 25.0:
+                pos_alerts.append(
+                    f"[CASH GUARD - {sym}] DCA Tranche {idx} dilewati (kas tersisa ${avail_cash:.2f} < $25.00; anti-overflow Pure Spot)."
+                )
+                continue
             t_qty = (t_usd / fill_px) if fill_px > 0.0 else 0.0
             _debit_virtual_cash(wallet, t_usd)
 
@@ -7695,11 +7780,21 @@ def auto_register_daily_paper_picks(
         if not cand.get("alg_tp1_price") or not cand.get("alg_cut_loss"):
             continue
 
+        alloc_pct = float(cand.get("max_position_size_pct") or 5.0)
+        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        req_t1_usd = round(base_cap * (alloc_pct / 100.0) * 0.40, 2)
+        avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
+        if avail_cash < max(25.0, req_t1_usd):
+            radar_alerts.append(
+                f"[CASH GUARD - {sym}] Auto-Paper dilewati (kas ${avail_cash:.2f} < T1 dibutuhkan ${req_t1_usd:.2f}; anti-margin Pure Spot)."
+            )
+            continue
+
         pos_id = f"{today_str}-{sym}"
         unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
         rel_report = f"reports/{today_str}_{sym}_AUTO.md"
         thesis = (
-            f"Auto-Sim Quant Science v10.0 pick: {cand.get('confidence_tier')} | "
+            f"Auto-Sim Quant Science v11.2 pick: {cand.get('confidence_tier')} | "
             f"Conv {cand.get('conviction_index')} | Score {cand.get('scores', {}).get('total')}/100 | PostWin {cand.get('posterior_win_prob_pct')}% | "
             f"FF3 {cand.get('ff3_alpha_annual_pct')}% | DSR {cand.get('bt_dsr_prob')} | "
             f"{cand.get('shariah_tier')}"
@@ -7735,7 +7830,7 @@ def auto_register_daily_paper_picks(
         report_md = "\n".join([
             f"# Auto-Paper Spot Note — {cand.get('name', sym)} ({sym})",
             "",
-            f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v10.0)",
+            f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v11.2)",
             f"- **Skor & Consensus:** `{cand.get('scores', {}).get('total')}/100` | `{cand.get('confidence_tier')}` | PostWin `{cand.get('posterior_win_prob_pct')}%` | DSR `{cand.get('bt_dsr_prob')}` | FF3 `{cand.get('ff3_alpha_annual_pct')}%/yr`",
             f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
             f"- **Execution Plan:** Entry `{fmt_price(price)}` | DCA1 `{cand.get('alg_dca1')}` | DCA2 `{cand.get('alg_dca2')}` | DCA3 `{cand.get('alg_dca3')}` | SL `{fmt_price(cand.get('alg_cut_loss'))}` | Estimasi OU ~`{alg_hold}d` (Time-Stop Auto-Sell OFF; exit via SL/TP1/TP2/Trailing) | TP1 `{fmt_price(cand.get('alg_tp1_price'))}` ({new_pos['tp1_exit_pct']:.0f}%) | TP2 `{fmt_price(cand.get('alg_tp2_price'))}`",
@@ -8388,7 +8483,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.1.0",
+            "version": "11.2.0",
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,

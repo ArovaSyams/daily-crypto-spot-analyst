@@ -1,8 +1,13 @@
-# Daily Crypto Spot Analyst — Quant Science v11.0
+# Daily Crypto Spot Analyst — Quant Science v11.2
 
 Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$10,000` real-life simulation engine (`Python stdlib` only, zero external runtime dependencies).
 
-## Core Capabilities (`v11.0.0`)
+## Core Capabilities (`v11.2.0`)
+
+- **Resilience Hardening & Fail-Closed Safety Gates (`v11.2`):**
+  - *Process/Thread-Unique Atomic Writes & `.bak` Corruption Recovery:* Eliminates concurrent `.tmp` collisions across scheduled jobs and automatically restores `watchlist_state.json` / `paper_wallet.json` from `.bak` if a primary file is truncated or corrupted.
+  - *Dual-Host Binance Fallback & Fail-Closed Microstructure / Missing-BTC Guards:* Automatic failover across `data-api.binance.vision` and `api.binance.com` for Orderbook, `4H`, and VPIN feeds; rejects entries fail-closed when both Orderbook and `4H` are unavailable or when BTC benchmark telemetry is missing.
+  - *Stale Cache (`>24h`) & Degraded Data Blocking + Strict Pure-Spot Cash Guard:* Blocks `<200`-bar degraded histories and `>24h` stale cache fallbacks, enforces strict cash-only spot accounting (`$0` virtual overflow debt), and enforces a homogeneous `7–21` day horizon in `Spearman Rank IC`.
 
 - **Priority-1 Institutional Risk & Microstructure Engines (`v11.0`):**
   - *Garman–Klass Range Volatility & Intraday Stress Sizing (`calc_garman_klass_volatility`):* 14D range-based volatility estimator (`7.4x` statistical efficiency vs close-to-close) and Intraday Stress Ratio (`ISR = sigma_GK / sigma_CC`); applies a defensive `0.80x` sizing haircut when `ISR > 1.30`, reducing 1500D portfolio MaxDD from `-26.00%` to **`-23.11%`** while lifting `Calmar 0.44`, `Sharpe 0.60`, `Sortino 0.55`, `Profit Factor 1.33`, and `Win Rate 53.3%`.
@@ -34,7 +39,7 @@ daily-crypto-spot-analyst/
 ├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
 ├── discover_candidates.py             # Monthly Top-100 external discovery radar
 ├── DASHBOARD.md                       # Latest live Quant Science dashboard
-├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.1.0)
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.2.0)
 ├── README.md                          # Project overview & quick setup
 ├── config/
 │   ├── scanner_config.example.json    # Public template configuration
@@ -55,7 +60,7 @@ daily-crypto-spot-analyst/
 │   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
 ├── tests/
 │   ├── __init__.py
-│   └── test_scanner.py                # 74 deterministic stdlib unit tests
+│   └── test_scanner.py                # 78 deterministic stdlib unit tests
 └── cache/                             # Local API resilience cache (gitignored)
 ```
 

@@ -4,6 +4,8 @@ scanner_config.json
 
 # Runtime caches & IDE artifacts
 cache/
+*.tmp
+*.bak
 __pycache__/
 *.py[cod]
 *$py.class
