@@ -902,7 +902,7 @@ class TestQuantScienceV6Robustness(unittest.TestCase):
             "initial_balance_usd": 10000.0,
             "equity_curve": [
                 {"date": "2026-11-19", "equity_usd": 10000.0, "roi_pct": 0.0},
-                {"date": "2026-11-20", "equity_usd": 9450.0, "roi_pct": -5.5},
+                {"date": "2026-11-20", "equity_usd": 8950.0, "roi_pct": -10.5},
             ],
         }
         assets = [
@@ -939,7 +939,8 @@ class TestQuantScienceV6Robustness(unittest.TestCase):
         ]
         heat = ms.apply_portfolio_correlation_and_heat(assets, wl, paper_wallet=wallet_dd)
         self.assertTrue(heat["circuit_breaker_active"])
-        self.assertAlmostEqual(heat["circuit_breaker_drawdown_pct"], -5.5, places=2)
+        self.assertAlmostEqual(heat["circuit_breaker_drawdown_pct"], -10.5, places=2)
+        self.assertEqual(heat["circuit_breaker_window_days"], 90)
         self.assertEqual(heat["sector_counts"].get("L1_HIGH_PERF"), 2)
 
         avax, qnt = assets[0], assets[1]
@@ -3397,6 +3398,66 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertEqual(cpcv["embargo_bars"], 20)
         self.assertEqual(cpcv["status"], "OK")
         self.assertEqual(cpcv["n_combinations"], 15)
+
+    def test_rolling_90d_circuit_breaker_resets_after_window_and_entry_regime_autopsy(self):
+        # 1. Stale ATH >90d ago ($12,000) does NOT trap Rolling-90D CB when recent 90d curve stabilized at $10,200 -> $9,800 (-3.9%)
+        wl = {"positions": []}
+        wallet_stale_ath = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-05-01", "equity_usd": 12000.0},  # >90d old ATH (should roll off!)
+                {"date": "2026-09-15", "equity_usd": 10200.0},
+                {"date": "2026-11-26", "equity_usd": 9800.0},   # -3.92% vs 90d peak (>-10% threshold)
+            ],
+        }
+        assets_clean = [
+            {"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 8.0, "_log_returns_60d": []}
+        ]
+        heat_ok = ms.apply_portfolio_correlation_and_heat(assets_clean, wl, paper_wallet=wallet_stale_ath, config=ms.DEFAULT_CONFIG)
+        self.assertFalse(heat_ok["circuit_breaker_active"])
+        self.assertAlmostEqual(heat_ok["circuit_breaker_drawdown_pct"], -3.92, places=2)
+        self.assertAlmostEqual(assets_clean[0]["max_position_size_pct"], 8.0, places=1)
+
+        # 2. Recent crash within 90d ($11,000 -> $9,790 = -11.0% <= -10.0%) triggers Rolling-90D CB (0.5x)
+        wallet_crash = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-10-15", "equity_usd": 11000.0},
+                {"date": "2026-11-26", "equity_usd": 9790.0},
+            ],
+        }
+        assets_crash = [
+            {"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 8.0, "_log_returns_60d": []}
+        ]
+        heat_cb = ms.apply_portfolio_correlation_and_heat(assets_crash, wl, paper_wallet=wallet_crash, config=ms.DEFAULT_CONFIG)
+        self.assertTrue(heat_cb["circuit_breaker_active"])
+        self.assertAlmostEqual(heat_cb["circuit_breaker_drawdown_pct"], -11.0, places=2)
+        self.assertAlmostEqual(assets_crash[0]["max_position_size_pct"], 4.0, places=1)
+
+        # 3. Backtest populates entry_regime_breakdown and labels Rolling-90D DD CB
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 260):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * (1.0 + 0.15 * math.sin(t * 0.2 + ph)) * 0.997, 4),
+                    "high": round(px * (1.0 + 0.15 * math.sin(t * 0.2 + ph)) * 1.035, 4),
+                    "low": round(px * (1.0 + 0.15 * math.sin(t * 0.2 + ph)) * 0.965, 4),
+                    "close": round(px * (1.0 + 0.15 * math.sin(t * 0.2 + ph)), 4),
+                    "quote_volume": 40_000_000.0,
+                    "taker_buy_quote": 21_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        bt = ms.run_portfolio_walk_forward_backtest(
+            {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.5)},
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertIn("Rolling-90D DD CB -10.0%", bt["execution_model"])
+        self.assertIsInstance(bt.get("entry_regime_breakdown"), dict)
+        self.assertGreater(len(bt["entry_regime_breakdown"]), 0)
 
 
 if __name__ == "__main__":

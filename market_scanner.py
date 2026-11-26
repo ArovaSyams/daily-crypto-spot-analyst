@@ -52,7 +52,7 @@ _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.3.0",
+    "version": "11.3.1",
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
     "max_active_paper_positions": 8,
@@ -64,7 +64,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "deduct_fees_from_cash": False,
     "trailing_stop_activation_progress": 0.50,
     "trailing_stop_atr_mult": 1.5,
-    "drawdown_circuit_breaker_pct": -5.0,
+    "drawdown_circuit_breaker_pct": -10.0,
+    "drawdown_circuit_breaker_window_days": 90,
     "drawdown_alloc_multiplier": 0.50,
     "turbulence_percentile_threshold": 92.0,
     "turbulence_alloc_multiplier": 0.70,
@@ -3988,7 +3989,8 @@ def apply_portfolio_correlation_and_heat(
     """Enforce real-life risk guards (heat, sector caps, tail corr, turbulence, HMM stress, HRP, CVaR95, DD breaker) across 100% virtual positions."""
     cfg = config or DEFAULT_CONFIG
     max_per_sec = int(cfg.get("max_positions_per_sector", cfg.get("max_paper_per_sector", cfg.get("max_owned_per_sector", 2))))
-    cb_threshold = float(cfg.get("drawdown_circuit_breaker_pct", -5.0))
+    cb_threshold = float(cfg.get("drawdown_circuit_breaker_pct", -10.0))
+    cb_window_days = int(cfg.get("drawdown_circuit_breaker_window_days", 90))
     cb_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
     tail_thresh = float(cfg.get("tail_corr_threshold", 0.85))
     turb_pct_thresh = float(cfg.get("turbulence_percentile_threshold", 92.0))
@@ -4051,14 +4053,37 @@ def apply_portfolio_correlation_and_heat(
         div_factor = math.sqrt((1.0 / n_pos) + ((n_pos - 1.0) / n_pos) * max(0.0, min(1.0, rho_bar)))
         portfolio_cvar_95_pct = round(avg_cvar * div_factor, 2)
 
-    # Account Equity Drawdown Circuit Breaker
+    # Account Equity Drawdown Circuit Breaker (Rolling N-day peak avoids forever-ATH recovery trap)
     current_dd_pct = 0.0
     if paper_wallet:
         init_bal = float(paper_wallet.get("initial_balance_usd", 10000.0))
         curve = paper_wallet.get("equity_curve") or []
         if curve:
-            eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve]
-            peak_eq = max(init_bal, max(eq_vals))
+            window_pts = curve
+            if cb_window_days > 0:
+                latest_dt: date | None = None
+                try:
+                    if curve[-1].get("date"):
+                        latest_dt = date.fromisoformat(str(curve[-1]["date"])[:10])
+                except Exception:
+                    latest_dt = None
+                if latest_dt is not None:
+                    cutoff_dt = latest_dt - timedelta(days=cb_window_days)
+                    filtered = []
+                    for pt in curve:
+                        try:
+                            pt_dt = date.fromisoformat(str(pt.get("date", ""))[:10])
+                            if pt_dt >= cutoff_dt:
+                                filtered.append(pt)
+                        except Exception:
+                            filtered.append(pt)
+                    window_pts = filtered or curve[-cb_window_days:]
+                else:
+                    window_pts = curve[-cb_window_days:]
+            eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in window_pts]
+            peak_eq = max(eq_vals)
+            if cb_window_days <= 0 or len(curve) <= 1:
+                peak_eq = max(init_bal, peak_eq)
             latest_eq = eq_vals[-1]
             if peak_eq > 0.0:
                 current_dd_pct = min(0.0, ((latest_eq - peak_eq) / peak_eq) * 100.0)
@@ -4182,6 +4207,7 @@ def apply_portfolio_correlation_and_heat(
         "portfolio_cvar_95_pct": portfolio_cvar_95_pct,
         "circuit_breaker_active": circuit_breaker_active,
         "circuit_breaker_drawdown_pct": round(current_dd_pct, 2),
+        "circuit_breaker_window_days": cb_window_days,
         "hrp_weights": hrp_weights,
         "hmm_regime": hmm,
         **turb_info,
@@ -8487,7 +8513,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.3.0",
+            "version": "11.3.1",
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
@@ -8658,6 +8684,15 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
             cur_ema = closes[k] * mult + cur_ema * (1.0 - mult)
             ema50[k] = cur_ema
 
+    ema200: list[float | None] = [None] * n
+    if n >= 200:
+        cur_ema2 = sum(closes[:200]) / 200.0
+        ema200[199] = cur_ema2
+        mult2 = 2.0 / 201.0
+        for k in range(200, n):
+            cur_ema2 = closes[k] * mult2 + cur_ema2 * (1.0 - mult2)
+            ema200[k] = cur_ema2
+
     log_rets = [
         math.log(closes[k] / closes[k - 1]) if closes[k - 1] > 0.0 and closes[k] > 0.0 else 0.0
         for k in range(1, n)
@@ -8744,6 +8779,7 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "atr": atr,
         "low20": low20,
         "ema50": ema50,
+        "ema200": ema200,
         "rv14": rv14,
         "cmf20": cmf20,
         "amihud30": amihud30,
@@ -8775,6 +8811,7 @@ def _align_klines_chronologically(
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
             "ema50": pre["ema50"][idx],
+            "ema200": pre["ema200"][idx],
             "rv14": pre["rv14"][idx],
             "cmf20": pre["cmf20"][idx],
             "amihud30": pre["amihud30"][idx],
@@ -8927,7 +8964,8 @@ def run_portfolio_walk_forward_backtest(
     sl_slip = sl_slip_bps / 10000.0
     trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
     trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
-    cb_thresh_pct = float(cfg.get("drawdown_circuit_breaker_pct", -5.0))
+    cb_thresh_pct = float(cfg.get("drawdown_circuit_breaker_pct", -10.0))
+    cb_window_days = int(cfg.get("drawdown_circuit_breaker_window_days", 90))
     cb_alloc_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
     gk_isr_thresh = float(cfg.get("gk_isr_threshold", 1.30))
     gk_isr_mult = float(cfg.get("gk_isr_alloc_multiplier", 0.80))
@@ -8956,11 +8994,12 @@ def run_portfolio_walk_forward_backtest(
     fees_paid = 0.0
     slippage_paid = 0.0
     open_pos: dict[str, dict[str, Any]] = {}
-    pending_entries: list[tuple[str, dict[str, Any], float, float]] = []
+    pending_entries: list[tuple[str, dict[str, Any], float, float, str]] = []
     cooldown_until: dict[str, int] = {}
     last_close: dict[str, float] = {}
 
     closed_pnls: list[float] = []
+    entry_regime_trades: dict[str, list[tuple[float, float]]] = {}
     hold_days_list: list[int] = []
     sector_trade_counts: dict[str, int] = {}
     symbol_pnl: dict[str, float] = {}
@@ -8978,12 +9017,16 @@ def run_portfolio_walk_forward_backtest(
         closed_pnls.append(pnl_c)
         hold_days_list.append(max(1, hold_d))
         symbol_pnl[sym_c] = round(symbol_pnl.get(sym_c, 0.0) + pnl_c, 2)
-        sym_trade_rets.setdefault(sym_c, []).append(pnl_c / max(1.0, float(pos_c.get("max_invested", 1.0))))
+        tr_ret = pnl_c / max(1.0, float(pos_c.get("max_invested", 1.0)))
+        sym_trade_rets.setdefault(sym_c, []).append(tr_ret)
+        e_reg = str(pos_c.get("entry_regime") or "UNKNOWN")
+        entry_regime_trades.setdefault(e_reg, []).append((pnl_c, tr_ret))
 
     peak_eq = float(initial_capital)
     max_dd_pct = 0.0
     dd_sq_sum = 0.0
     equity_curve: list[dict[str, Any]] = []
+    eq_hist: list[float] = [float(initial_capital)]
     daily_rets: list[float] = []
     daily_dates: list[str] = []
     daily_eqs: list[float] = []
@@ -9005,7 +9048,7 @@ def run_portfolio_walk_forward_backtest(
                     cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
             rem_heat_open = max(0.0, max_heat_pct - cur_heat_open)
 
-            for sym, sig_bar, btc_stress_mult, cb_mult_sig in pending_entries:
+            for sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig in pending_entries:
                 if sym in open_pos or len(open_pos) >= max_pos or rem_heat_open < 0.5:
                     continue
                 sec = _sector_for_symbol(sym)
@@ -9037,6 +9080,7 @@ def run_portfolio_walk_forward_backtest(
                 last_close[sym] = exec_px
                 open_pos[sym] = {
                     "entry_bar": t,
+                    "entry_regime": entry_reg_sig,
                     "budget_usd": budget,
                     "shares": shares,
                     "cost_rem": t1_usd + t1_fee,
@@ -9173,6 +9217,7 @@ def run_portfolio_walk_forward_backtest(
                 last_close[sym] = px
             open_val += p["shares"] * px
         eq_t = cash + open_val
+        eq_hist.append(eq_t)
         if eq_t > peak_eq:
             peak_eq = eq_t
         dd = ((eq_t - peak_eq) / peak_eq) * 100.0 if peak_eq > 0.0 else 0.0
@@ -9188,8 +9233,10 @@ def run_portfolio_walk_forward_backtest(
         if t == start_bar or t == n_bars - 1 or t % 30 == 0:
             equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
 
-        # Live-parity Drawdown Circuit Breaker (-5.0% -> 0.50x new sizing)
-        cb_mult = cb_alloc_mult if dd <= cb_thresh_pct else 1.0
+        # Live-parity Rolling N-Day Drawdown Circuit Breaker (-10.0% over 90d -> 0.50x new sizing)
+        ref_pk = peak_eq if cb_window_days <= 0 else max(eq_hist[-cb_window_days:])
+        cb_dd = ((eq_t - ref_pk) / ref_pk) * 100.0 if ref_pk > 0.0 else 0.0
+        cb_mult = cb_alloc_mult if cb_dd <= cb_thresh_pct else 1.0
         if cb_mult < 1.0:
             circuit_breaker_days += 1
 
@@ -9198,6 +9245,7 @@ def run_portfolio_walk_forward_backtest(
         macro_blocked = False
         btc_stress_mult = 1.0
         btc_ret = 0.0
+        entry_reg_t = "UNKNOWN"
         if btc_bar is not None:
             btc_prev_c = float(btc_bar["prev_close"])
             btc_c = float(btc_bar["close"])
@@ -9205,12 +9253,18 @@ def run_portfolio_walk_forward_backtest(
             btc_s1 = btc_bar.get("prev_low20")
             btc_rsi = btc_bar.get("rsi")
             btc_ema50 = btc_bar.get("ema50")
+            btc_ema200 = btc_bar.get("ema200")
             btc_rv14 = btc_bar.get("rv14")
             if btc_ema50 is not None:
                 if btc_c > float(btc_ema50):
                     bull_rets.append(day_ret)
+                    entry_reg_t = "BULL_ABOVE_EMA50"
                 else:
                     bear_rets.append(day_ret)
+                    if btc_ema200 is not None and btc_c <= float(btc_ema200):
+                        entry_reg_t = "FULL_BEAR_BELOW_EMA200"
+                    else:
+                        entry_reg_t = "PULLBACK_EMA200_TO_EMA50"
             if btc_ret <= -0.05 or (btc_s1 and btc_c < float(btc_s1)) or (btc_rsi and float(btc_rsi) >= 72.0):
                 macro_blocked = True
             if btc_ema50 and btc_rv14 is not None and btc_c < float(btc_ema50) and float(btc_rv14) >= 55.0:
@@ -9258,7 +9312,7 @@ def run_portfolio_walk_forward_backtest(
                 cands.append((prio, sym, bar))
 
         cands.sort(reverse=True)
-        pending_entries = [(sym, bar, btc_stress_mult, cb_mult) for _, sym, bar in cands]
+        pending_entries = [(sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in cands]
 
     # Liquidate any open positions cleanly at final bar for end-of-sample accounting
     for sym in list(open_pos.keys()):
@@ -9269,9 +9323,7 @@ def run_portfolio_walk_forward_backtest(
         cash += gross - fee
         fees_paid += fee
         pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-        closed_pnls.append(pnl)
-        hold_days_list.append(max(1, (n_bars - 1) - p["entry_bar"]))
-        symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
+        _record_closed_trade(sym, p, pnl, (n_bars - 1) - p["entry_bar"])
     open_pos.clear()
 
     final_eq = round(cash, 2)
@@ -9379,9 +9431,26 @@ def run_portfolio_walk_forward_backtest(
     bull_cum, bull_sh = _reg_stats(bull_rets)
     bear_cum, bear_sh = _reg_stats(bear_rets)
 
+    entry_regime_breakdown: dict[str, dict[str, Any]] = {}
+    for e_reg in ("BULL_ABOVE_EMA50", "PULLBACK_EMA200_TO_EMA50", "FULL_BEAR_BELOW_EMA200"):
+        trs = entry_regime_trades.get(e_reg) or []
+        if not trs:
+            continue
+        w_e = [p_v for p_v, _ in trs if p_v > 0.0]
+        l_e = [abs(p_v) for p_v, _ in trs if p_v <= 0.0]
+        pf_e = round(sum(w_e) / sum(l_e), 2) if sum(l_e) > 0.0 else (99.0 if w_e else None)
+        entry_regime_breakdown[e_reg] = {
+            "trades": len(trs),
+            "win_rate_pct": round(len(w_e) / float(len(trs)) * 100.0, 1),
+            "avg_ret_pct": round(statistics.mean([r_v * 100.0 for _, r_v in trs]), 2),
+            "profit_factor": pf_e,
+            "total_pnl_usd": round(sum(p_v for p_v, _ in trs), 2),
+        }
+
+    cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | DD Circuit Breaker {cb_thresh_pct:.1f}%",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
@@ -9423,6 +9492,7 @@ def run_portfolio_walk_forward_backtest(
             "bear_cum_ret_pct": bear_cum,
             "bear_sharpe": bear_sh,
         },
+        "entry_regime_breakdown": entry_regime_breakdown,
         "sector_trade_counts": sector_trade_counts,
         "top_contributors": [{"symbol": s, "net_pnl_usd": v} for s, v in top_contrib],
         "equity_curve_sample": equity_curve[-24:],
@@ -9737,10 +9807,24 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         f"| Equal-Weight {res.get('assets_tested')} Altcoins (Buy & Hold) | {_f_pct(ew_bm.get('roi_pct'))} | {_f_pct(ew_bm.get('cagr_pct'))} | {_f_pct(ew_bm.get('max_dd_pct'))} | {_f_num(ew_bm.get('calmar_ratio'))} | {_f_num(ew_bm.get('sharpe_ratio'))} |",
         f"| Bitcoin (BTC Buy & Hold) | {_f_pct(btc_bm.get('roi_pct'))} | {_f_pct(btc_bm.get('cagr_pct'))} | {_f_pct(btc_bm.get('max_dd_pct'))} | {_f_num(btc_bm.get('calmar_ratio'))} | {_f_num(btc_bm.get('sharpe_ratio'))} |",
         "",
-        "## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50`)",
+        "## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50` / `EMA200`)",
         f"- **Yearly Net ROI:** " + (" | ".join(f"`{yr}`: **`{val:+.2f}%`**" for yr, val in yr_map.items()) if yr_map else "N/A"),
-        f"- **Rezim Bull (`BTC > EMA50`, `{reg.get('bull_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bull_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bull_sharpe'))}`",
-        f"- **Rezim Bear (`BTC <= EMA50`, `{reg.get('bear_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bear_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bear_sharpe'))}`",
+        f"- **Daily MTM Rezim Bull (`BTC > EMA50`, `{reg.get('bull_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bull_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bull_sharpe'))}`",
+        f"- **Daily MTM Rezim Bear (`BTC <= EMA50`, `{reg.get('bear_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bear_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bear_sharpe'))}`",
+    ]
+    e_reg_map = res.get("entry_regime_breakdown") or {}
+    if e_reg_map:
+        md_lines.extend([
+            "",
+            "### 🎯 Autopsi Trade Berdasarkan Rezim BTC Pada Hari ENTRY (Contrarian Edge Proof)",
+            "| Rezim BTC Saat Entry | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |",
+            "| :--- | :---: | :---: | :---: | :---: | ---: |",
+        ])
+        for r_key, rv in e_reg_map.items():
+            md_lines.append(
+                f"| `{r_key}` | `{rv.get('trades', 0)}` | `{rv.get('win_rate_pct')}%` | `{_f_pct(rv.get('avg_ret_pct'))}` | `{rv.get('profit_factor')}` | `${rv.get('total_pnl_usd', 0.0):+,.2f}` |"
+            )
+    md_lines.extend([
         "",
         "## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit",
         "",
@@ -9752,7 +9836,7 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         "## ⚠️ Catatan Metodologi & Transparansi Bias",
         "- **Survivorship Bias:** Daftar `UNIVERSE` mencerminkan konstituen altcoin syariah yang bertahan di Top-100 saat ini (bukan *point-in-time* 2022); koin lama yang *delisted* tidak tercakup dalam data publik gratis.",
         "- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.",
-    ]
+    ])
     md_text = "\n".join(md_lines) + "\n"
     if not dry_run:
         save_json(PORTFOLIO_BACKTEST_JSON_PATH, res)

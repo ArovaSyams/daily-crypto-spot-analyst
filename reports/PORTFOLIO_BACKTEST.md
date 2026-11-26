@@ -1,25 +1,32 @@
 # 📈 Quant Science v11.3 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)
 
 - **Periode:** `2022-12-08` → `2026-11-25` (`1449` hari, `25` aset) | **Time-Stop:** `OFF (Pure Spot — keluar hanya via SL 1D-Close / TP1 / TP2 / ATR Trailing)`
-- **Model Eksekusi Realistis:** `Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | DD Circuit Breaker -5.0%`
-- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`$10,000.00`** → **`$12,426.57`** (`+24.27%`, CAGR `+5.63%`)
-- **Risk-Adjusted & Signifikansi:** `MaxDD -20.29%` | `Ulcer 11.48` | `Calmar 0.28` | `Sharpe 0.40` (`t=0.80`, `PSR 78.8%`) | `True Sortino 0.59` | `Profit Factor 1.19`
-- **Statistik Trade & Biaya:** `192` trade selesai | `Win Rate 52.1%` | `Avg Hold 19.4d` | `Avg Capital Deployed 17.5%` | Fee `$440.28` • Slippage `$342.77` | Disaring Causal EV<0 (`n≥3`): `13436` • DD Circuit Breaker aktif: `1109` hari
+- **Model Eksekusi Realistis:** `Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | Rolling-90D DD CB -10.0%`
+- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`$10,000.00`** → **`$14,469.70`** (`+44.70%`, CAGR `+9.75%`)
+- **Risk-Adjusted & Signifikansi:** `MaxDD -23.19%` | `Ulcer 11.39` | `Calmar 0.42` | `Sharpe 0.56` (`t=1.11`, `PSR 86.8%`) | `True Sortino 0.83` | `Profit Factor 1.27`
+- **Statistik Trade & Biaya:** `192` trade selesai | `Win Rate 52.1%` | `Avg Hold 19.4d` | `Avg Capital Deployed 21.3%` | Fee `$606.62` • Slippage `$463.13` | Disaring Causal EV<0 (`n≥3`): `13128` • DD Circuit Breaker aktif: `365` hari
 - **Breakdown Exit:** `TP1 Parsial 100` • `TP2 Penuh 47` • `Trailing Profit 35` • `Breakeven 18` • `Stop-Loss 90` • `Time-Stop 0`
-- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ -33.81% , +142.56% ]` | Sharpe `[ -0.51 , 1.35 ]` | Tail 95% MaxDD `-45.80%`
-- **Kontributor PnL Terbesar:** `TAO` ($+1,470.94), `ZEC` ($+1,048.35), `SOL` ($+799.94), `NEAR` ($+344.56), `AVAX` ($+303.92)
+- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ -35.54% , +262.76% ]` | Sharpe `[ -0.50 , 1.57 ]` | Tail 95% MaxDD `-50.31%`
+- **Kontributor PnL Terbesar:** `TAO` ($+2,332.52), `ZEC` ($+1,220.61), `NEAR` ($+1,175.84), `BCH` ($+601.56), `XRP` ($+534.29)
 
 ## 📊 Perbandingan Benchmark (Periode Identik)
 | Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Quant Science v11.3 (Net Fee+Slippage)** | **+24.27%** | **+5.63%** | **-20.29%** | **0.28** | **0.40** |
+| **Quant Science v11.3 (Net Fee+Slippage)** | **+44.70%** | **+9.75%** | **-23.19%** | **0.42** | **0.56** |
 | Equal-Weight 25 Altcoins (Buy & Hold) | +47.94% | +10.36% | -71.60% | 0.14 | 0.48 |
 | Bitcoin (BTC Buy & Hold) | +251.01% | +37.20% | -52.97% | 0.70 | 0.92 |
 
-## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50`)
-- **Yearly Net ROI:** `2022`: **`-5.72%`** | `2023`: **`+24.14%`** | `2024`: **`+10.92%`** | `2025`: **`-1.12%`** | `2026`: **`-3.18%`**
-- **Rezim Bull (`BTC > EMA50`, `818` hari):** Cum Return `+111.72%` | Sharpe `2.12`
-- **Rezim Bear (`BTC <= EMA50`, `631` hari):** Cum Return `-41.30%` | Sharpe `-1.56`
+## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50` / `EMA200`)
+- **Yearly Net ROI:** `2022`: **`-5.65%`** | `2023`: **`+27.91%`** | `2024`: **`+23.32%`** | `2025`: **`+1.75%`** | `2026`: **`-4.43%`**
+- **Daily MTM Rezim Bull (`BTC > EMA50`, `818` hari):** Cum Return `+179.13%` | Sharpe `2.43`
+- **Daily MTM Rezim Bear (`BTC <= EMA50`, `631` hari):** Cum Return `-48.16%` | Sharpe `-1.67`
+
+### 🎯 Autopsi Trade Berdasarkan Rezim BTC Pada Hari ENTRY (Contrarian Edge Proof)
+| Rezim BTC Saat Entry | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |
+| :--- | :---: | :---: | :---: | :---: | ---: |
+| `BULL_ABOVE_EMA50` | `53` | `47.2%` | `+0.45%` | `1.14` | `$+852.94` |
+| `PULLBACK_EMA200_TO_EMA50` | `74` | `51.4%` | `+2.31%` | `1.34` | `$+1,918.25` |
+| `FULL_BEAR_BELOW_EMA200` | `65` | `56.9%` | `+6.40%` | `1.33` | `$+1,698.52` |
 
 ## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit
 

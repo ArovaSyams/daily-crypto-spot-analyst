@@ -2,11 +2,12 @@
 
 Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$10,000` real-life simulation engine (`Python stdlib` only, zero external runtime dependencies).
 
-## Core Capabilities (`v11.3.0`)
+## Core Capabilities (`v11.3.1`)
 
-- **Institutional Backtest Realism & Statistical Validation (`v11.3.0`):**
-  - *Next-Bar `Open[t+1]` Execution, Asymmetric Slippage & Pessimistic Intra-Bar Ordering:* Eliminates same-bar close bias and optimistic same-candle `DCA -> TP1` / `TP1 -> TP2` fills, adds `10 bps` market entry / `25 bps` stop-loss slippage, and syncs the live Drawdown Circuit Breaker.
-  - *True Sortino, PSR, Block Bootstrap 95% CI & Benchmarks:* Adds Bailey & López de Prado Probabilistic Sharpe Ratio (`PSR %`), `Sharpe t-stat`, `Ulcer Index`, deterministic Circular Block Bootstrap 95% CI (`400x`, `20d` blocks), BTC & Equal-Weight Altcoin benchmarks, yearly/regime (`BTC >/< EMA50`) breakdowns, and hold-aligned `20`-bar embargo CPCV/PBO (`PBO 13.3%`, `LOW_OVERFIT_RISK`).
+- **Institutional Backtest Realism, Rolling-90D Circuit Breaker & Statistical Validation (`v11.3.1`):**
+  - *Rolling-90D Drawdown Circuit Breaker (`-10.0%`, `0.50x`):* Replaces the forever-ATH `-5.0%` trap across both live scanner and backtest, boosting realistic `Open[t+1]` + slippage 1500D Net ROI from `+24.27%` to **`+44.70%`** (`CAGR +9.75%`, `Calmar 0.42`, `Sharpe 0.56`, `PSR 86.8%`, `True Sortino 0.83`, `PF 1.27`, `MaxDD -23.19%`, `Ulcer 11.39`) while cutting CB lock time from `76.5%` to `25.2%`.
+  - *Next-Bar `Open[t+1]` Execution, Asymmetric Slippage & Pessimistic Intra-Bar Ordering:* Eliminates same-bar close bias and optimistic same-candle `DCA -> TP1` / `TP1 -> TP2` fills, adds `10 bps` market entry / `25 bps` stop-loss slippage, and adds Entry-Regime Trade Autopsy (`BULL_ABOVE_EMA50` / `PULLBACK_EMA200_TO_EMA50` / `FULL_BEAR_BELOW_EMA200`).
+  - *True Sortino, PSR, Block Bootstrap 95% CI & Benchmarks:* Adds Bailey & López de Prado Probabilistic Sharpe Ratio (`PSR %`), `Sharpe t-stat`, `Ulcer Index`, deterministic Circular Block Bootstrap 95% CI (`400x`, `20d` blocks), BTC & Equal-Weight Altcoin benchmarks, yearly/regime breakdowns, and hold-aligned `20`-bar embargo CPCV/PBO (`PBO 13.3%`, `LOW_OVERFIT_RISK`).
 - **Resilience Hardening & Optimal Portfolio Capacity (`v11.2.1`):**
   - *Empirically Calibrated Portfolio Capacity (`8` slots / `10.0%` Portfolio Heat / `2` per sector):* Unhardcoded `max_portfolio_heat_pct` across live scanner, intraday monitor, and walk-forward backtester, lifting 1500D Net ROI from `+40.63%` to **`+59.26%`** (`CAGR 12.44%`, `Calmar 0.48`, `Sharpe 0.62`, `Sortino 0.59`, `PF 1.31`, `MaxDD -26.04%`, `CPCV PBO 26.7%` with `80%` positive OOS splits) while keeping strict `2`-per-sector left-tail correlation discipline.
   - *Process/Thread-Unique Atomic Writes & `.bak` Corruption Recovery:* Eliminates concurrent `.tmp` collisions across scheduled jobs and automatically restores `watchlist_state.json` / `paper_wallet.json` from `.bak` if a primary file is truncated or corrupted.
@@ -43,7 +44,7 @@ daily-crypto-spot-analyst/
 ├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
 ├── discover_candidates.py             # Monthly Top-100 external discovery radar
 ├── DASHBOARD.md                       # Latest live Quant Science dashboard
-├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.3.0)
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.3.1)
 ├── README.md                          # Project overview & quick setup
 ├── config/
 │   ├── scanner_config.example.json    # Public template configuration
@@ -64,7 +65,7 @@ daily-crypto-spot-analyst/
 │   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
 ├── tests/
 │   ├── __init__.py
-│   └── test_scanner.py                # 80 deterministic stdlib unit tests
+│   └── test_scanner.py                # 81 deterministic stdlib unit tests
 └── cache/                             # Local API resilience cache (gitignored)
 ```
 

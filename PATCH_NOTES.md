@@ -1,6 +1,13 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.3.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.3.1`).
+
+---
+
+## `v11.3.1` (Minor — `2026-11-26`)
+*Fokus: Kalibrasi Rolling-90D Drawdown Circuit Breaker (`-10.0%`, `0.50x`) & Autopsi Trade Berbasis Rezim Entry.*
+- **Rolling-90D Peak Circuit Breaker (`drawdown_circuit_breaker_pct = -10.0`, `drawdown_circuit_breaker_window_days = 90`):** Menggantikan perhitungan *forever-ATH `-5.0%`* yang sebelumnya menjebak portofolio di ukuran setengah selama `76.5%` hari (`1.109/1.449` hari) di kedua mesin *live* (`apply_portfolio_correlation_and_heat`) & *backtest* (`run_portfolio_walk_forward_backtest`). Hasil uji realistis 1500D (`Open[t+1]` + `10/25 bps` slippage): Net ROI melonjak **`+24.27%` → `+44.70%`**, CAGR **`+5.63%` → `+9.75%`**, Calmar **`0.28` → `0.42`**, Sharpe **`0.40` → `0.56`** (`PSR 86.8%`, `True Sortino 0.83`), PF **`1.19` → `1.27`**, Ulcer **`11.39`**, MaxDD **`-23.19%`**, dan waktu CB aktif turun drastis ke **`25.2%`** (`365` hari).
+- **Autopsi Trade Berbasis Rezim Entry (`entry_regime_breakdown`):** Menambahkan tabel rincian performa trade menurut rezim BTC saat entry (`BULL_ABOVE_EMA50`, `PULLBACK_EMA200_TO_EMA50`, `FULL_BEAR_BELOW_EMA200`) pada `PORTFOLIO_BACKTEST.md` — membuktikan secara empiris bahwa entry *contrarian* di bawah `EMA50/EMA200` menghasilkan `~81%` total PnL (`PF 1.33–1.34`, `WR 51.4%–56.9%`) sehingga filter *hard-block* `BTC <= EMA50` ditolak secara ilmiah.
 
 ---
 

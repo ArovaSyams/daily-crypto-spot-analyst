@@ -1,5 +1,5 @@
 {
-  "version": "11.3.0",
+  "version": "11.3.1",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 1,
   "max_active_paper_positions": 8,
@@ -11,7 +11,8 @@
   "deduct_fees_from_cash": false,
   "trailing_stop_activation_progress": 0.5,
   "trailing_stop_atr_mult": 1.5,
-  "drawdown_circuit_breaker_pct": -5.0,
+  "drawdown_circuit_breaker_pct": -10.0,
+  "drawdown_circuit_breaker_window_days": 90,
   "drawdown_alloc_multiplier": 0.5,
   "turbulence_percentile_threshold": 92.0,
   "turbulence_alloc_multiplier": 0.7,
