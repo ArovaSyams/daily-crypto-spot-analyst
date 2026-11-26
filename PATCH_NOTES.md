@@ -1,6 +1,13 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.3.1`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.4.0`).
+
+---
+
+## `v11.4.0` (Minor — `2026-11-26`)
+*Fokus: Penyeragaman Penuh Backtest Harian (`Per-Aset` + `Discovery` + `Auto-Sync Portofolio 1500D`) dengan Realisme `v11.3`.*
+- **Paritas Realisme Backtest Per-Aset & Discovery (`_simulate_3tranche_trade`, `run_walk_forward_backtest`, `analyze_asset`, `discover_candidates.py`):** Menyamakan mesin backtest 1500 hari per koin yang berjalan setiap scan harian dan screening bulanan dengan standar realistis `v11.3`: eksekusi **Next-Bar `Open[t+1]`**, *slippage* asimetris (`backtest_entry_slippage_bps = 10.0`, `backtest_sl_slippage_bps = 25.0`), urutan intra-bar pesimis (melarang pengisian `DCA -> TP1` dan `TP1 -> TP2` dalam satu candle yang sama), serta penyesuaian biaya *round-trip* pada *null bootstrap*.
+- **Auto-Sync `PORTFOLIO_BACKTEST.md` di Setiap Scan Harian (`generate_portfolio_backtest_artifacts`, `auto_portfolio_backtest_in_scan = true`):** Setiap eksekusi harian `run_scan()` kini otomatis menjalankan ulang `run_portfolio_walk_forward_backtest` + `run_cpcv_pbo_audit` menggunakan candle 1500D yang sudah ditarik (**0 request API tambahan**), memperbarui `reports/PORTFOLIO_BACKTEST.md` & `data/portfolio_backtest_latest.json`, menyimpan ringkasan ke `latest_scan.json`, serta menampilkan ringkasannya di konsol (tersedia flag `--no-portfolio-backtest` jika ingin dilewati).
 
 ---
 

@@ -1,4 +1,4 @@
-# 📈 Quant Science v11.3 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)
+# 📈 Quant Science v11.4 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)
 
 - **Periode:** `2022-12-08` → `2026-11-25` (`1449` hari, `25` aset) | **Time-Stop:** `OFF (Pure Spot — keluar hanya via SL 1D-Close / TP1 / TP2 / ATR Trailing)`
 - **Model Eksekusi Realistis:** `Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | Rolling-90D DD CB -10.0%`
@@ -12,7 +12,7 @@
 ## 📊 Perbandingan Benchmark (Periode Identik)
 | Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Quant Science v11.3 (Net Fee+Slippage)** | **+44.70%** | **+9.75%** | **-23.19%** | **0.42** | **0.56** |
+| **Quant Science v11.4 (Net Fee+Slippage)** | **+44.70%** | **+9.75%** | **-23.19%** | **0.42** | **0.56** |
 | Equal-Weight 25 Altcoins (Buy & Hold) | +47.94% | +10.36% | -71.60% | 0.14 | 0.48 |
 | Bitcoin (BTC Buy & Hold) | +251.01% | +37.20% | -52.97% | 0.70 | 0.92 |
 
@@ -37,4 +37,4 @@
 
 ## ⚠️ Catatan Metodologi & Transparansi Bias
 - **Survivorship Bias:** Daftar `UNIVERSE` mencerminkan konstituen altcoin syariah yang bertahan di Top-100 saat ini (bukan *point-in-time* 2022); koin lama yang *delisted* tidak tercakup dalam data publik gratis.
-- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.
+- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + Rolling-90D DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.

@@ -1,9 +1,12 @@
-# Daily Crypto Spot Analyst — Quant Science v11.3
+# Daily Crypto Spot Analyst — Quant Science v11.4
 
 Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$10,000` real-life simulation engine (`Python stdlib` only, zero external runtime dependencies).
 
-## Core Capabilities (`v11.3.1`)
+## Core Capabilities (`v11.4.0`)
 
+- **Unified Daily Backtest Parity & Auto-Synced Portfolio Audit (`v11.4.0`):**
+  - *Per-Asset & Discovery Backtest Parity:* `_simulate_3tranche_trade` and `run_walk_forward_backtest` (called inside every daily `analyze_asset` and monthly `discover_candidates.py` run) now enforce the exact `v11.3` realism model (`Next-Bar Open[t+1]` execution, `10/25 bps` entry/SL slippage, and pessimistic intra-bar ordering).
+  - *Auto-Synced Daily Portfolio Backtest:* Every daily `run_scan()` automatically refreshes `reports/PORTFOLIO_BACKTEST.md` and `data/portfolio_backtest_latest.json` (`auto_portfolio_backtest_in_scan: true`) using the already-fetched 1500D klines with zero extra API requests (`--no-portfolio-backtest` to skip).
 - **Institutional Backtest Realism, Rolling-90D Circuit Breaker & Statistical Validation (`v11.3.1`):**
   - *Rolling-90D Drawdown Circuit Breaker (`-10.0%`, `0.50x`):* Replaces the forever-ATH `-5.0%` trap across both live scanner and backtest, boosting realistic `Open[t+1]` + slippage 1500D Net ROI from `+24.27%` to **`+44.70%`** (`CAGR +9.75%`, `Calmar 0.42`, `Sharpe 0.56`, `PSR 86.8%`, `True Sortino 0.83`, `PF 1.27`, `MaxDD -23.19%`, `Ulcer 11.39`) while cutting CB lock time from `76.5%` to `25.2%`.
   - *Next-Bar `Open[t+1]` Execution, Asymmetric Slippage & Pessimistic Intra-Bar Ordering:* Eliminates same-bar close bias and optimistic same-candle `DCA -> TP1` / `TP1 -> TP2` fills, adds `10 bps` market entry / `25 bps` stop-loss slippage, and adds Entry-Regime Trade Autopsy (`BULL_ABOVE_EMA50` / `PULLBACK_EMA200_TO_EMA50` / `FULL_BEAR_BELOW_EMA200`).
@@ -44,7 +47,7 @@ daily-crypto-spot-analyst/
 ├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
 ├── discover_candidates.py             # Monthly Top-100 external discovery radar
 ├── DASHBOARD.md                       # Latest live Quant Science dashboard
-├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.3.1)
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.4.0)
 ├── README.md                          # Project overview & quick setup
 ├── config/
 │   ├── scanner_config.example.json    # Public template configuration
@@ -65,7 +68,7 @@ daily-crypto-spot-analyst/
 │   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
 ├── tests/
 │   ├── __init__.py
-│   └── test_scanner.py                # 81 deterministic stdlib unit tests
+│   └── test_scanner.py                # 82 deterministic stdlib unit tests
 └── cache/                             # Local API resilience cache (gitignored)
 ```
 

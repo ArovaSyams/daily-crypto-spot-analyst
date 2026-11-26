@@ -3459,6 +3459,71 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIsInstance(bt.get("entry_regime_breakdown"), dict)
         self.assertGreater(len(bt["entry_regime_breakdown"]), 0)
 
+    def test_per_asset_backtest_realism_parity_and_auto_portfolio_sync(self):
+        # 1. Per-asset _simulate_3tranche_trade uses Next-Bar Open[t+1] (not close[t]), slippage, & no same-bar TP1+TP2
+        # Bar 0 close=100, Bar 1 open=110 (gap up), huge high=160 -> TP2 hit disallowed on same bar as TP1; must exit Bar 2
+        opens = [100.0, 110.0, 115.0, 115.0]
+        highs = [101.0, 160.0, 160.0, 160.0]
+        lows = [99.0, 90.0, 112.0, 112.0]  # Bar 1 low=90 would trigger DCA if optimistic, must NOT trigger DCA when TP1 hit same bar!
+        closes = [100.0, 120.0, 140.0, 140.0]
+        ret_pess, exit_bar = ms._simulate_3tranche_trade(
+            highs, lows, closes, 0, atr_t=5.0, end_k=3, fee_side=0.00125,
+            opens=opens, entry_slip_bps=10.0, sl_slip_bps=25.0,
+        )
+        # Because Bar 1 cannot do TP1+TP2 on the same bar, exit must be >= Bar 2
+        self.assertGreaterEqual(exit_bar, 2)
+        # Compute exact expected return: entry1 = 110 * 1.001 = 110.11; tp1 = 120.11; tp2 = 129.11
+        # Since no DCA allowed after TP1 hit at bar 1, 50% sold @ tp1 (120.11) on Bar 1, 50% sold @ tp2 (129.11) on Bar 2
+        e1 = 110.0 * 1.001
+        tp1_ex = e1 + 10.0
+        tp2_ex = e1 + 19.0
+        exp_cash_out = (0.5 * (0.40 / e1) * tp1_ex + 0.5 * (0.40 / e1) * tp2_ex) * (1.0 - 0.00125)
+        exp_cash_in = 0.40 * (1.0 + 0.00125)
+        exp_ret = ((exp_cash_out - exp_cash_in) / exp_cash_in) * 100.0
+        self.assertAlmostEqual(ret_pess, exp_ret, places=4)
+
+        # 2. Stop-loss applies adverse SL slippage (sl_slip_bps=25 -> lower return than 0 slippage)
+        o_sl = [100.0, 100.0, 80.0, 80.0]
+        h_sl = [101.0, 101.0, 81.0, 81.0]
+        l_sl = [99.0, 99.0, 79.0, 79.0]
+        c_sl = [100.0, 99.0, 80.0, 80.0]
+        ret_sl_0, _ = ms._simulate_3tranche_trade(h_sl, l_sl, c_sl, 0, atr_t=5.0, end_k=3, opens=o_sl, entry_slip_bps=0.0, sl_slip_bps=0.0)
+        ret_sl_25, ex_sl = ms._simulate_3tranche_trade(h_sl, l_sl, c_sl, 0, atr_t=5.0, end_k=3, opens=o_sl, entry_slip_bps=10.0, sl_slip_bps=25.0)
+        self.assertEqual(ex_sl, 2)
+        self.assertLess(ret_sl_25, ret_sl_0 - 0.20)
+
+        # 3. Auto-portfolio backtest helper writes synchronized PORTFOLIO_BACKTEST.md & JSON cleanly
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 240):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.996, 4),
+                    "high": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 1.036, 4),
+                    "low": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.964, 4),
+                    "close": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)), 4),
+                    "quote_volume": 45_000_000.0,
+                    "taker_buy_quote": 23_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        kmap = {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.4)}
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            orig_md, orig_js = ms.PORTFOLIO_BACKTEST_MD_PATH, ms.PORTFOLIO_BACKTEST_JSON_PATH
+            try:
+                ms.PORTFOLIO_BACKTEST_MD_PATH = tpath / "PORTFOLIO_BACKTEST.md"
+                ms.PORTFOLIO_BACKTEST_JSON_PATH = tpath / "portfolio_backtest_latest.json"
+                res = ms.generate_portfolio_backtest_artifacts(kmap, config=ms.DEFAULT_CONFIG, dry_run=False, quiet=True)
+                self.assertTrue(ms.PORTFOLIO_BACKTEST_MD_PATH.exists())
+                self.assertTrue(ms.PORTFOLIO_BACKTEST_JSON_PATH.exists())
+                self.assertIn("Quant Science v11.4", ms.PORTFOLIO_BACKTEST_MD_PATH.read_text(encoding="utf-8"))
+                self.assertIsNotNone(res.get("cpcv_pbo_audit"))
+            finally:
+                ms.PORTFOLIO_BACKTEST_MD_PATH, ms.PORTFOLIO_BACKTEST_JSON_PATH = orig_md, orig_js
+
 
 if __name__ == "__main__":
     unittest.main()

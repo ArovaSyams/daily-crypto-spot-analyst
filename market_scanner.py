@@ -47,14 +47,15 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-USER_AGENT = "DailyCryptoSpotAnalyst/11.3"
+USER_AGENT = "DailyCryptoSpotAnalyst/11.4"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.3.1",
+    "version": "11.4.0",
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
+    "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
     "max_portfolio_heat_pct": 10.0,
@@ -2209,9 +2210,19 @@ def _simulate_3tranche_trade(
     atr_t: float,
     end_k: int,
     fee_side: float = 0.00125,
+    opens: list[float] | None = None,
+    entry_slip_bps: float = 10.0,
+    sl_slip_bps: float = 25.0,
 ) -> tuple[float, int]:
-    """Simulate 3-tranche DCA (40/35/25), 50% partial TP1, breakeven shift, TP2, & fees."""
-    entry1 = closes[t]
+    """Simulate realistic Next-Bar Open[t+1] 3-tranche DCA (40/35/25) with asymmetric slippage & pessimistic intra-bar ordering."""
+    if t + 1 >= len(closes) or t + 1 > end_k:
+        return 0.0, t
+    entry_slip = max(0.0, float(entry_slip_bps)) / 10000.0
+    sl_slip = max(0.0, float(sl_slip_bps)) / 10000.0
+    raw_entry = opens[t + 1] if (opens is not None and t + 1 < len(opens) and opens[t + 1] > 0.0) else closes[t + 1]
+    if raw_entry <= 0.0:
+        raw_entry = closes[t]
+    entry1 = raw_entry * (1.0 + entry_slip)
     dca2 = entry1 - 0.65 * atr_t
     dca3 = entry1 - 1.15 * atr_t
     tp1 = entry1 + 2.0 * atr_t
@@ -2227,15 +2238,24 @@ def _simulate_3tranche_trade(
     exit_bar = end_k
 
     for k in range(t + 1, end_k + 1):
-        # 1. Stop check on confirmed daily close (or breakeven stop after TP1)
+        # 1. Stop check on confirmed daily close (with adverse SL slippage)
         if closes[k] <= active_sl:
-            cash_received += shares * closes[k] * (1.0 - fee_side)
+            exit_px = closes[k] * (1.0 - sl_slip)
+            cash_received += shares * exit_px * (1.0 - fee_side)
             shares = 0.0
             exit_bar = k
             break
 
-        # 2. Auto-fill DCA Tranche 2 & Tranche 3 before TP1 triggers
-        if not tp1_hit:
+        # 2. Pessimistic Intra-Bar: check TP1 BEFORE DCA so a single bar cannot fill low DCA then sell high TP1
+        tp1_just_hit = False
+        if not tp1_hit and highs[k] >= tp1:
+            sell_shares = shares * 0.50
+            cash_received += sell_shares * tp1 * (1.0 - fee_side)
+            shares -= sell_shares
+            tp1_hit = True
+            tp1_just_hit = True
+            active_sl = cash_spent / (shares * 2.0)  # net breakeven including fees
+        elif not tp1_hit:
             if not t2_filled and dca2 > active_sl and lows[k] <= dca2:
                 shares += 0.35 / dca2
                 cash_spent += 0.35 * (1.0 + fee_side)
@@ -2245,24 +2265,16 @@ def _simulate_3tranche_trade(
                 cash_spent += 0.25 * (1.0 + fee_side)
                 t3_filled = True
 
-        # 3. Partial TP1 exit (50%) & move SL to breakeven cost
-        if not tp1_hit and highs[k] >= tp1:
-            sell_shares = shares * 0.50
-            cash_received += sell_shares * tp1 * (1.0 - fee_side)
-            shares -= sell_shares
-            tp1_hit = True
-            active_sl = cash_spent / (shares * 2.0)  # net breakeven including fees
-
-        # 4. Final TP2 runner exit
-        if tp1_hit and highs[k] >= tp2 and shares > 0.0:
+        # 3. Final TP2 runner exit (disallow same-bar TP1+TP2 fill under pessimistic ordering)
+        if tp1_hit and (not tp1_just_hit) and highs[k] >= tp2 and shares > 0.0:
             cash_received += shares * tp2 * (1.0 - fee_side)
             shares = 0.0
             exit_bar = k
             break
 
-        # 5. Vertical time-stop exit
+        # 4. Vertical time-stop exit (market exit with entry-grade slippage)
         if k == end_k and shares > 0.0:
-            cash_received += shares * closes[k] * (1.0 - fee_side)
+            cash_received += shares * (closes[k] * (1.0 - entry_slip)) * (1.0 - fee_side)
             shares = 0.0
             exit_bar = k
 
@@ -2352,9 +2364,15 @@ def calc_deflated_sharpe_ratio(
 
 
 def run_walk_forward_backtest(
-    highs: list[float], lows: list[float], closes: list[float]
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    opens: list[float] | None = None,
+    entry_slip_bps: float = 10.0,
+    sl_slip_bps: float = 25.0,
+    fee_bps: float = 12.5,
 ) -> dict[str, Any]:
-    """Run purged 3-tranche walk-forward backtest with DSR, exposure-matched bootstrap & regime split."""
+    """Run purged Next-Bar Open[t+1] 3-tranche walk-forward backtest with slippage, pessimistic intra-bar ordering, DSR, block bootstrap & regime split."""
     empty = {
         "bt_signals": 0,
         "bt_win_rate_pct": None,
@@ -2422,7 +2440,18 @@ def run_walk_forward_backtest(
 
         step_h = 45 if n >= 400 else 25
         end_k = min(t + step_h, n - 1)
-        trade_ret, exit_bar = _simulate_3tranche_trade(highs, lows, closes, t, atr_t, end_k, fee_side=0.00125)
+        trade_ret, exit_bar = _simulate_3tranche_trade(
+            highs,
+            lows,
+            closes,
+            t,
+            atr_t,
+            end_k,
+            fee_side=float(fee_bps) / 10000.0,
+            opens=opens,
+            entry_slip_bps=entry_slip_bps,
+            sl_slip_bps=sl_slip_bps,
+        )
         returns.append(trade_ret)
         trade_durations.append(max(1, exit_bar - t))
         if n >= 200 and t >= 200:
@@ -2488,8 +2517,9 @@ def run_walk_forward_backtest(
     if n >= 200:
         null_horizon = max(5, min(step_cap, int(round(avg_hold_days or 14.0))))
         block_len = max(3, min(10, null_horizon // 3))
+        round_trip_cost_pct = (2.0 * float(fee_bps) + 2.0 * float(entry_slip_bps)) / 100.0
         all_horiz_rets = [
-            ((closes[i + null_horizon] - closes[i]) / closes[i] * 100.0) - 0.25
+            ((closes[i + null_horizon] - closes[i]) / closes[i] * 100.0) - round_trip_cost_pct
             for i in range(50, n - null_horizon)
             if closes[i] > 0
         ]
@@ -4547,6 +4577,7 @@ def analyze_asset(
     cache_store: dict[str, Any],
     warnings: list[str],
     prefetched_k1d: tuple[list[dict[str, float]], str] | None = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fetch 1500D candles and compute full Quant Science v10.0 orthogonal 4-pillar snapshot for one asset."""
     gid = meta["coingecko_id"]
@@ -4565,6 +4596,7 @@ def analyze_asset(
         warnings.append(f"[DATA DEGRADED] {meta['symbol']} hanya memiliki {len(k1d)} candle 1D (<200).")
 
     closed_k1d = k1d[:-1] if len(k1d) > 35 else k1d
+    opens_closed = [float(c.get("open") or c["close"]) for c in closed_k1d]
     closes_closed = [c["close"] for c in closed_k1d]
     highs_closed = [c["high"] for c in closed_k1d]
     lows_closed = [c["low"] for c in closed_k1d]
@@ -4602,7 +4634,16 @@ def analyze_asset(
     ewma_metrics = calc_ewma_vol_clustering(closes_closed)
     vol_cone_metrics = calc_realized_vol_cone(closes_closed)
     conformal_metrics = calc_conformal_price_intervals(highs_closed, lows_closed, closes_closed)
-    bt_metrics = run_walk_forward_backtest(highs_closed, lows_closed, closes_closed)
+    cfg = config or DEFAULT_CONFIG
+    bt_metrics = run_walk_forward_backtest(
+        highs_closed,
+        lows_closed,
+        closes_closed,
+        opens=opens_closed,
+        entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
+        sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
+        fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
+    )
 
     live_price = closes_live[-1] if closes_live else cg.get("current_price")
     closed_1d_close = closes_closed[-1] if closes_closed else live_price
@@ -4785,6 +4826,7 @@ def analyze_asset(
         "_log_returns_60d": log_rets_60d,
         "_log_returns_180d": log_rets_180d,
         "_log_closes_90d": log_closes_90d,
+        "_k1d_bars": k1d,
         **cvd_metrics,
         **sfp_metrics,
         **cmf_amihud,
@@ -7286,6 +7328,7 @@ def print_digest(
     ic_audit: dict[str, Any] | None = None,
     decision_audit: dict[str, Any] | None = None,
     discovery_status: dict[str, Any] | None = None,
+    portfolio_bt_summary: dict[str, Any] | None = None,
 ) -> None:
     """Print deterministic Quant Science v10.0 Digest to stdout."""
     print(f"# QUANT SCIENCE MARKET DIGEST v11.0 ({now_str})")
@@ -7363,6 +7406,14 @@ def print_digest(
         f"(Z: `{portfolio_heat.get('absorption_ratio_zscore')}`, Fragility: `{portfolio_heat.get('absorption_fragility_alert')}`, "
         f"LW δ: `{portfolio_heat.get('absorption_lw_delta')}`, Assets: `{portfolio_heat.get('absorption_assets_used')}`)"
     )
+    if portfolio_bt_summary:
+        print(
+            f"- **1500D Portfolio Backtest (Auto-Synced, Open[t+1]+Slip):** "
+            f"ROI `{portfolio_bt_summary.get('net_roi_pct'):+.2f}%` (CAGR `{portfolio_bt_summary.get('cagr_pct'):+.2f}%`) | "
+            f"MaxDD `{portfolio_bt_summary.get('max_drawdown_pct'):+.2f}%` | Calmar `{portfolio_bt_summary.get('calmar_ratio')}` | "
+            f"Sharpe `{portfolio_bt_summary.get('sharpe_ratio')}` (PSR `{portfolio_bt_summary.get('probabilistic_sharpe_pct')}%`) | "
+            f"CPCV PBO `{portfolio_bt_summary.get('pbo_pct')}%` (`{portfolio_bt_summary.get('overfit_verdict')}`)"
+        )
     if portfolio_heat.get("hrp_weights"):
         hrp_items = ", ".join(f"{s} `{w}%`" for s, w in list((portfolio_heat.get("hrp_weights") or {}).items())[:8])
         print(f"- **HRP Risk-Parity Portfolio Weights (Top Pool):** {hrp_items}")
@@ -8149,8 +8200,9 @@ def run_scan(
     auto_paper_override: bool | None = None,
     trigger_discovery: bool = False,
     auto_discovery_override: bool | None = None,
+    portfolio_backtest_override: bool | None = None,
 ) -> None:
-    """Execute Quant Science v10.0 scan, auto-bootstrap discovery, calibration, guards, auto-paper logging, and archiver."""
+    """Execute Quant Science v11.4 scan, synchronized 1500D backtest/CPCV, calibration, guards, auto-paper logging, and archiver."""
     if not dry_run:
         REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         HISTORY_DIR.mkdir(parents=True, exist_ok=True)
@@ -8210,10 +8262,19 @@ def run_scan(
                     cache_store,
                     warnings,
                     prefetched,
+                    config,
                 )
             )
         for fut in concurrent.futures.as_completed(futures):
             assets.append(fut.result())
+
+    klines_map_bt = {
+        a["symbol"]: a["_k1d_bars"]
+        for a in assets
+        if a.get("symbol") and isinstance(a.get("_k1d_bars"), list) and a.get("_k1d_bars")
+    }
+    for a in assets:
+        a.pop("_k1d_bars", None)
 
     # Cross-asset Benjamini-Hochberg FDR, Sector Cointegration, Crypto 3-Factor Alpha, Spearman Rank IC, Self-Calibrated Bayes, Vol-Scaled MC & Kelly
     apply_benjamini_hochberg_fdr(assets)
@@ -8505,6 +8566,36 @@ def run_scan(
         discovery_status=discovery_status,
     )
 
+    use_port_bt = (
+        bool(config.get("auto_portfolio_backtest_in_scan", True))
+        if portfolio_backtest_override is None
+        else portfolio_backtest_override
+    )
+    portfolio_bt_summary: dict[str, Any] | None = None
+    if use_port_bt and len(klines_map_bt) >= 2:
+        try:
+            bt_port = generate_portfolio_backtest_artifacts(
+                klines_map_bt, config=config, dry_run=dry_run, quiet=True
+            )
+            cpcv_p = bt_port.get("cpcv_pbo_audit") or {}
+            if bt_port.get("net_roi_pct") is not None:
+                portfolio_bt_summary = {
+                    "period_start": bt_port.get("period_start"),
+                    "period_end": bt_port.get("period_end"),
+                    "net_roi_pct": bt_port.get("net_roi_pct"),
+                    "cagr_pct": bt_port.get("cagr_pct"),
+                    "max_drawdown_pct": bt_port.get("max_drawdown_pct"),
+                    "calmar_ratio": bt_port.get("calmar_ratio"),
+                    "sharpe_ratio": bt_port.get("sharpe_ratio"),
+                    "sortino_ratio": bt_port.get("sortino_ratio"),
+                    "probabilistic_sharpe_pct": bt_port.get("probabilistic_sharpe_pct"),
+                    "profit_factor": bt_port.get("profit_factor"),
+                    "pbo_pct": cpcv_p.get("pbo_pct"),
+                    "overfit_verdict": cpcv_p.get("overfit_verdict"),
+                }
+        except Exception as exc:
+            warnings.append(f"[PORTFOLIO BACKTEST WARNING] Gagal sinkronisasi backtest portofolio harian: {exc}")
+
     now_str = now.isoformat(timespec="seconds")
     if not dry_run:
         watchlist["last_updated"] = now_str
@@ -8513,7 +8604,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.3.1",
+            "version": "11.4.0",
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
@@ -8521,6 +8612,7 @@ def run_scan(
             "ic_audit": ic_audit,
             "discovery_status": discovery_status,
             "decision_audit": decision_audit,
+            "portfolio_backtest_summary": portfolio_bt_summary,
             "stand_aside": stand_aside_info,
             "telemetry": telemetry,
             "paper_summary": paper_summary,
@@ -8637,6 +8729,7 @@ def run_scan(
         ic_audit=ic_audit,
         decision_audit=decision_audit,
         discovery_status=discovery_status,
+        portfolio_bt_summary=portfolio_bt_summary,
     )
 
 
@@ -9750,27 +9843,9 @@ def run_cpcv_pbo_audit(
     }
 
 
-def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
-    """Fetch 1500D klines across UNIVERSE and run full portfolio walk-forward + CPCV PBO audit."""
-    config = load_scanner_config()
-    cache_store = load_json(CACHE_PATH, {})
-    warnings: list[str] = []
-    klines_map: dict[str, list[dict[str, Any]]] = {}
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {
-            meta["symbol"]: pool.submit(fetch_binance_klines, meta["binance_symbol"], "1d", 1500, cache_store, warnings)
-            for meta in UNIVERSE
-        }
-        for sym, fut in futs.items():
-            candles, _ = fut.result()
-            if candles:
-                klines_map[sym] = candles
-
-    res = run_portfolio_walk_forward_backtest(klines_map, config=config, initial_capital=10000.0)
-    cpcv = run_cpcv_pbo_audit(klines_map, config=config, n_groups=6, k_test=2, embargo_bars=20)
-    res["cpcv_pbo_audit"] = cpcv
-
+def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, Any]) -> str:
+    """Format institutional 1500D portfolio walk-forward + CPCV/PBO audit report as Markdown."""
+    cpcv = res.get("cpcv_pbo_audit") or {}
     contrib_str = ", ".join(
         f"`{x['symbol']}` (${x['net_pnl_usd']:+,.2f})" for x in res.get("top_contributors", [])
     ) or "N/A"
@@ -9789,7 +9864,7 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         return f"{float(val):.2f}" if val is not None else "N/A"
 
     md_lines = [
-        "# 📈 Quant Science v11.3 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
+        "# 📈 Quant Science v11.4 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
         "",
         f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset) | **Time-Stop:** `{ts_policy}`",
         f"- **Model Eksekusi Realistis:** `{res.get('execution_model')}`",
@@ -9803,7 +9878,7 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         "## 📊 Perbandingan Benchmark (Periode Identik)",
         "| Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |",
         "| :--- | :---: | :---: | :---: | :---: | :---: |",
-        f"| **Quant Science v11.3 (Net Fee+Slippage)** | **{_f_pct(res.get('net_roi_pct'))}** | **{_f_pct(res.get('cagr_pct'))}** | **{_f_pct(res.get('max_drawdown_pct'))}** | **{_f_num(res.get('calmar_ratio'))}** | **{_f_num(res.get('sharpe_ratio'))}** |",
+        f"| **Quant Science v11.4 (Net Fee+Slippage)** | **{_f_pct(res.get('net_roi_pct'))}** | **{_f_pct(res.get('cagr_pct'))}** | **{_f_pct(res.get('max_drawdown_pct'))}** | **{_f_num(res.get('calmar_ratio'))}** | **{_f_num(res.get('sharpe_ratio'))}** |",
         f"| Equal-Weight {res.get('assets_tested')} Altcoins (Buy & Hold) | {_f_pct(ew_bm.get('roi_pct'))} | {_f_pct(ew_bm.get('cagr_pct'))} | {_f_pct(ew_bm.get('max_dd_pct'))} | {_f_num(ew_bm.get('calmar_ratio'))} | {_f_num(ew_bm.get('sharpe_ratio'))} |",
         f"| Bitcoin (BTC Buy & Hold) | {_f_pct(btc_bm.get('roi_pct'))} | {_f_pct(btc_bm.get('cagr_pct'))} | {_f_pct(btc_bm.get('max_dd_pct'))} | {_f_num(btc_bm.get('calmar_ratio'))} | {_f_num(btc_bm.get('sharpe_ratio'))} |",
         "",
@@ -9835,14 +9910,51 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
         "",
         "## ⚠️ Catatan Metodologi & Transparansi Bias",
         "- **Survivorship Bias:** Daftar `UNIVERSE` mencerminkan konstituen altcoin syariah yang bertahan di Top-100 saat ini (bukan *point-in-time* 2022); koin lama yang *delisted* tidak tercakup dalam data publik gratis.",
-        "- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.",
+        "- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + Rolling-90D DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.",
     ])
-    md_text = "\n".join(md_lines) + "\n"
+    return "\n".join(md_lines) + "\n"
+
+
+def generate_portfolio_backtest_artifacts(
+    klines_map: dict[str, list[dict[str, Any]]],
+    config: dict[str, Any] | None = None,
+    dry_run: bool = False,
+    quiet: bool = False,
+) -> dict[str, Any]:
+    """Run portfolio walk-forward + CPCV/PBO audit on provided klines and persist Markdown/JSON artifacts."""
+    cfg = config or DEFAULT_CONFIG
+    res = run_portfolio_walk_forward_backtest(klines_map, config=cfg, initial_capital=10000.0)
+    cpcv = run_cpcv_pbo_audit(klines_map, config=cfg, n_groups=6, k_test=2, embargo_bars=20)
+    res["cpcv_pbo_audit"] = cpcv
+    md_text = format_portfolio_backtest_markdown(res, cfg)
     if not dry_run:
         save_json(PORTFOLIO_BACKTEST_JSON_PATH, res)
         atomic_write_text(PORTFOLIO_BACKTEST_MD_PATH, md_text)
+    if not quiet:
+        print(md_text)
+    return res
+
+
+def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
+    """Fetch 1500D klines across UNIVERSE and run full portfolio walk-forward + CPCV PBO audit."""
+    config = load_scanner_config()
+    cache_store = load_json(CACHE_PATH, {})
+    warnings: list[str] = []
+    klines_map: dict[str, list[dict[str, Any]]] = {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {
+            meta["symbol"]: pool.submit(fetch_binance_klines, meta["binance_symbol"], "1d", 1500, cache_store, warnings)
+            for meta in UNIVERSE
+        }
+        for sym, fut in futs.items():
+            candles, _ = fut.result()
+            if candles:
+                klines_map[sym] = candles
+
+    res = generate_portfolio_backtest_artifacts(klines_map, config=config, dry_run=dry_run, quiet=False)
+    if not dry_run:
         save_cache_json(CACHE_PATH, cache_store)
-    print(md_text)
     return res
 
 
@@ -10173,6 +10285,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-auto-paper", action="store_true", help="Disable automatic daily virtual pick logging for this run")
     parser.add_argument("--trigger-discovery", action="store_true", help="Force-run Monthly Discovery Radar (discover_candidates.py) during this scan")
     parser.add_argument("--no-auto-discovery", action="store_true", help="Disable automatic bootstrap/monthly discovery execution for this run")
+    parser.add_argument("--no-portfolio-backtest", action="store_true", help="Skip auto-refreshing 1500D PORTFOLIO_BACKTEST.md during daily scan")
     parser.add_argument("--monitor-positions", action="store_true", help="Lightweight check of open virtual positions only (DCA/TP1/SL/Trailing)")
     parser.add_argument("--backtest-portfolio", action="store_true", help="Run 1500-day multi-asset portfolio walk-forward backtest across UNIVERSE")
     parser.add_argument("--register-pick", action="store_true", help="Register a new virtual simulation spot pick in watchlist_state.json")
@@ -10216,6 +10329,7 @@ def main() -> int:
         auto_paper_override=(False if args.no_auto_paper else None),
         trigger_discovery=args.trigger_discovery,
         auto_discovery_override=(False if args.no_auto_discovery else None),
+        portfolio_backtest_override=(False if args.no_portfolio_backtest else None),
     )
     return 0
 

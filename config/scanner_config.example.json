@@ -1,7 +1,8 @@
 {
-  "version": "11.3.1",
+  "version": "11.4.0",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 1,
+  "auto_portfolio_backtest_in_scan": true,
   "max_active_paper_positions": 8,
   "max_positions_per_sector": 2,
   "max_portfolio_heat_pct": 10.0,

@@ -178,6 +178,7 @@ def evaluate_external_candidate(coin: dict[str, Any], binance_symbols: set[str])
         return None
 
     closed = candles[:-1] if len(candles) > 35 else candles
+    opens = [float(c.get("open") or c["close"]) for c in closed]
     highs = [c["high"] for c in closed]
     lows = [c["low"] for c in closed]
     closes = [c["close"] for c in closed]
@@ -186,7 +187,7 @@ def evaluate_external_candidate(coin: dict[str, Any], binance_symbols: set[str])
     rsi_1d = rsi_series[-1] if rsi_series else None
     zh = ms.calc_zscore_and_hurst(closes)
     adx_bbw = ms.calc_adx_and_bbw(highs, lows, closes)
-    bt = ms.run_walk_forward_backtest(highs, lows, closes)
+    bt = ms.run_walk_forward_backtest(highs, lows, closes, opens=opens)
 
     # Compute Discovery Fitness Score (0..100)
     emp_pts = 0.0
