@@ -2,9 +2,10 @@
 
 Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$10,000` real-life simulation engine (`Python stdlib` only, zero external runtime dependencies).
 
-## Core Capabilities (`v11.2.0`)
+## Core Capabilities (`v11.2.1`)
 
-- **Resilience Hardening & Fail-Closed Safety Gates (`v11.2`):**
+- **Resilience Hardening & Optimal Portfolio Capacity (`v11.2.1`):**
+  - *Empirically Calibrated Portfolio Capacity (`8` slots / `10.0%` Portfolio Heat / `2` per sector):* Unhardcoded `max_portfolio_heat_pct` across live scanner, intraday monitor, and walk-forward backtester, lifting 1500D Net ROI from `+40.63%` to **`+59.26%`** (`CAGR 12.44%`, `Calmar 0.48`, `Sharpe 0.62`, `Sortino 0.59`, `PF 1.31`, `MaxDD -26.04%`, `CPCV PBO 26.7%` with `80%` positive OOS splits) while keeping strict `2`-per-sector left-tail correlation discipline.
   - *Process/Thread-Unique Atomic Writes & `.bak` Corruption Recovery:* Eliminates concurrent `.tmp` collisions across scheduled jobs and automatically restores `watchlist_state.json` / `paper_wallet.json` from `.bak` if a primary file is truncated or corrupted.
   - *Dual-Host Binance Fallback & Fail-Closed Microstructure / Missing-BTC Guards:* Automatic failover across `data-api.binance.vision` and `api.binance.com` for Orderbook, `4H`, and VPIN feeds; rejects entries fail-closed when both Orderbook and `4H` are unavailable or when BTC benchmark telemetry is missing.
   - *Stale Cache (`>24h`) & Degraded Data Blocking + Strict Pure-Spot Cash Guard:* Blocks `<200`-bar degraded histories and `>24h` stale cache fallbacks, enforces strict cash-only spot accounting (`$0` virtual overflow debt), and enforces a homogeneous `7–21` day horizon in `Spearman Rank IC`.
@@ -28,7 +29,7 @@ Shariah-compliant Spot-only quantitative crypto market analyst & 100% virtual `$
   - *Statistics:* `45D` Pure Spot walk-forward horizon with Politis-Romano Circular Block Bootstrap, & 4-Bucket Orthogonal Bayesian probability aggregation ($\rho=0.25$ intra-bucket damping).
 - **Microstructure & Liquidity Hard Gates:** Equal-volume `1H` Binance **VPIN Sell Toxicity** (`calc_vpin_toxicity`), **Binance vs Bybit/OKX Cross-Exchange Dispersion** (`fetch_multi_exchange_dispersion`), live orderbook spread/depth, organic DeFiLlama TVL flow, & `4H` waterfall guard.
 - **Probabilistic Regime & Volatility Term Structure:** **2-State Gaussian BTC HMM** (`calc_btc_hmm_regime` via Baum-Welch EM), **Realized Vol Cone** (`5D/14D/30D/90D` + `1Y` percentile), & **Causal Out-of-Sample Mahalanobis Turbulence Index**.
-- **Institutional Portfolio Risk & Targets:** **López de Prado HRP Risk-Parity** weights (`calc_hrp_portfolio_weights`), **Distribution-Free Conformal TP1/SL Intervals**, **True Quarter-Kelly** sizing, **Left-Tail Crash Correlation**, live dollar-at-risk **Portfolio Heat (`6.0% max`)**, & sector caps.
+- **Institutional Portfolio Risk & Targets:** **López de Prado HRP Risk-Parity** weights (`calc_hrp_portfolio_weights`), **Distribution-Free Conformal TP1/SL Intervals**, **True Quarter-Kelly** sizing, **Left-Tail Crash Correlation**, live dollar-at-risk **Portfolio Heat (`10.0% max`)**, & sector caps (`2/sector`, `8` max active positions).
 - **Statistical & Anti-Overfitting Validation:** **Crypto 3-Factor OLS Alpha** (leave-one-out + t-stat), **Benjamini-Hochberg FDR**, **Cross-Sectional Deflated Sharpe Ratio (DSR)**, dynamic OU half-life hold horizon, **Spearman Rank IC** adaptive pillar weights, & **CPCV / PBO** (`C(6,2)=15` purged/embargoed splits).
 - **100% Virtual `$10,000` Real-Life Simulation:** Pure Spot exits (`SL 1D-Close`, `TP1`, `TP2`, `ATR Trailing Stop`; Time-Stop auto-sell OFF), realistic `12.5 bps` per-side fees, Day-1+ intraday low limit DCA fills, Bayesian self-calibration, and Telegram reporting.
 
@@ -39,7 +40,7 @@ daily-crypto-spot-analyst/
 ├── market_scanner.py                  # Main CLI scanner & virtual simulation engine
 ├── discover_candidates.py             # Monthly Top-100 external discovery radar
 ├── DASHBOARD.md                       # Latest live Quant Science dashboard
-├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.2.0)
+├── PATCH_NOTES.md                     # Version history changelog (v1.0 -> v11.2.1)
 ├── README.md                          # Project overview & quick setup
 ├── config/
 │   ├── scanner_config.example.json    # Public template configuration
@@ -60,7 +61,7 @@ daily-crypto-spot-analyst/
 │   └── YYYY-MM-DD_*.md                # Daily research notes & auto-paper pick summaries
 ├── tests/
 │   ├── __init__.py
-│   └── test_scanner.py                # 78 deterministic stdlib unit tests
+│   └── test_scanner.py                # 79 deterministic stdlib unit tests
 └── cache/                             # Local API resilience cache (gitignored)
 ```
 

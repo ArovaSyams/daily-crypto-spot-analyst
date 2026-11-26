@@ -1,7 +1,55 @@
 {
   "cooldown_days": 5,
-  "last_updated": "2026-11-24T21:41:34+03:00",
+  "last_updated": "2026-11-26T23:07:36+03:00",
   "positions": [
+    {
+      "id": "2026-11-25-XRP",
+      "date_added": "2026-11-25",
+      "coingecko_id": "ripple",
+      "symbol": "XRP",
+      "binance_symbol": "XRPUSDT",
+      "name": "XRP",
+      "status": "PAPER_TRACKED",
+      "reference_spot_price": 0.9203,
+      "blended_dca_target": 0.8747,
+      "dca_tranche_1": [
+        0.8982,
+        0.9249
+      ],
+      "dca_tranche_2": [
+        0.854,
+        0.885
+      ],
+      "dca_tranche_3": [
+        0.8054,
+        0.8408
+      ],
+      "cut_loss": 0.7732,
+      "tp1": 1.2001,
+      "tp2": 1.4377,
+      "tp1_exit_pct": 55.0,
+      "sim_alloc_pct": 6.3,
+      "predicted_win_prob": 0.737,
+      "max_hold_days": 30,
+      "next_unlock_date": "2026-12-01",
+      "next_unlock_note": "Circulating 63.52% (63.52B/100B); jadwal rilis escrow Ripple 1 miliar XRP pada 1 Des 2026 (historis ~700M di-re-escrow & ~300M net masuk sirkulasi).",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v11.0): XRP | HIGH_CONVICTION (3/4) | Conv 75.45 | Score 65.9/100 | PostWin 73.7% | DSR 0.837 (Stat-Sig True) | EV +8.26% (PF 4.63) | Bullish 1D RSI Div + Spread 1.09 bps + Bid $2.02M + Org TVL +3.91% | SRB Bahrain Shariah-Compliant TIER_1_PURE_HALAL_UTILITY (Spot-Only).",
+      "report_path": "reports/2026-11-25_XRP.md",
+      "auto_registered": true,
+      "sim_initialized": true,
+      "sim_budget_usd": 630.0,
+      "tranches_filled": [
+        1
+      ],
+      "invested_usd": 252.0,
+      "cost_basis_remaining_usd": 252.0,
+      "total_qty_bought": 273.823753,
+      "remaining_qty": 273.823753,
+      "avg_entry_price": 0.9203,
+      "realized_pnl_usd": 0.0,
+      "tp1_partial_executed": false,
+      "runner_status": "OPEN"
+    },
     {
       "id": "2026-11-24-SOL",
       "date_added": "2026-11-24",
@@ -39,13 +87,14 @@
       "sim_initialized": true,
       "sim_budget_usd": 460.0,
       "tranches_filled": [
-        1
+        1,
+        2
       ],
-      "invested_usd": 184.0,
-      "cost_basis_remaining_usd": 184.0,
-      "total_qty_bought": 2.571988,
-      "remaining_qty": 2.571988,
-      "avg_entry_price": 71.54,
+      "invested_usd": 345.0,
+      "cost_basis_remaining_usd": 345.0,
+      "total_qty_bought": 4.922353,
+      "remaining_qty": 4.922353,
+      "avg_entry_price": 70.0884,
       "realized_pnl_usd": 0.0,
       "tp1_partial_executed": false,
       "runner_status": "OPEN"
@@ -137,13 +186,14 @@
       "sim_initialized": true,
       "sim_budget_usd": 590.0,
       "tranches_filled": [
-        1
+        1,
+        2
       ],
-      "invested_usd": 236.0,
-      "cost_basis_remaining_usd": 236.0,
-      "total_qty_bought": 179.878049,
-      "remaining_qty": 179.878049,
-      "avg_entry_price": 1.312,
+      "invested_usd": 442.5,
+      "cost_basis_remaining_usd": 442.5,
+      "total_qty_bought": 345.342793,
+      "remaining_qty": 345.342793,
+      "avg_entry_price": 1.2813,
       "realized_pnl_usd": 0.0,
       "tp1_partial_executed": false,
       "runner_status": "OPEN"

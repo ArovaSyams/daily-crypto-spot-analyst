@@ -3288,6 +3288,50 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertEqual(pw_low["overflow_capital_deployed_usd"], 0.0)
         self.assertTrue(any("CASH GUARD" in a for a in r_alerts))
 
+    def test_configurable_portfolio_heat_and_optimal_8_slot_capacity(self):
+        # Verify Optimal defaults (8 slots, 10% heat, 2 per sector) & configurable override
+        self.assertEqual(ms.DEFAULT_CONFIG["max_active_paper_positions"], 8)
+        self.assertEqual(ms.DEFAULT_CONFIG["max_positions_per_sector"], 2)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["max_portfolio_heat_pct"], 10.0, places=2)
+
+        wl = {
+            "positions": [
+                {
+                    "id": f"2026-11-20-{sym}",
+                    "symbol": sym,
+                    "status": "PAPER_TRACKED",
+                    "sim_alloc_pct": 6.0,
+                    "reference_spot_price": 100.0,
+                    "cut_loss": 85.0,  # 0.90% heat each -> 5 * 0.90 = 4.50%
+                }
+                for sym in ("SOL", "TRX", "XRP", "ZEC", "RENDER")
+            ]
+        }
+        assets = [{"symbol": "LINK", "benchmark": False, "btc_r2_30d": 0.5, "scores": {"total": 78.0}, "max_position_size_pct": 8.0, "_log_returns_60d": []}]
+        heat_def = ms.apply_portfolio_correlation_and_heat(assets, wl, config=ms.DEFAULT_CONFIG)
+        self.assertAlmostEqual(heat_def["max_heat_pct"], 10.0, places=2)
+        self.assertAlmostEqual(heat_def["current_heat_pct"], 4.5, places=2)
+        self.assertAlmostEqual(heat_def["remaining_heat_pct"], 5.5, places=2)
+        self.assertFalse(heat_def["heat_capped"])
+
+        # Custom config override (e.g. 8.0% heat) propagates cleanly to monitor report too
+        heat_custom = ms.apply_portfolio_correlation_and_heat(
+            assets, wl, config={**ms.DEFAULT_CONFIG, "max_portfolio_heat_pct": 8.0}
+        )
+        self.assertAlmostEqual(heat_custom["max_heat_pct"], 8.0, places=2)
+        self.assertAlmostEqual(heat_custom["remaining_heat_pct"], 3.5, places=2)
+        rep = ms._format_position_monitor_report(
+            "2026-11-26T23:00:00+03:00",
+            ms.summarize_paper_wallet(date(2026, 11, 26), ms.default_paper_wallet(), []),
+            heat_custom,
+            [],
+            [],
+            False,
+            [],
+            "SKIPPED",
+        )
+        self.assertIn("4.50% / 8.0% max", rep)
+
 
 if __name__ == "__main__":
     unittest.main()

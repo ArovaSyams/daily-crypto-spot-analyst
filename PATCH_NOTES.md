@@ -1,6 +1,13 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.2.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.2.1`).
+
+---
+
+## `v11.2.1` (Minor — `2026-11-26`)
+*Fokus: Kalibrasi Empiris Kapasitas Portofolio Optimal (`8` Posisi / `10.0%` Portfolio Heat / `2` per Sektor) & Unhardcode Konfigurasi Heat.*
+- **Kalibrasi Sweet Spot 1500 Hari (`max_active_paper_positions = 8`, `max_portfolio_heat_pct = 10.0%`, `max_positions_per_sector = 2`):** Berdasarkan *grid search* `126` kombinasi *walk-forward* 1500 hari pada 25 altcoin syariah, konfigurasi ini meraih puncak global terbaik pada ROI (`+40.63%` → **`+59.26%`**), CAGR (`+8.97%` → **`+12.44%`**), Calmar (`0.398` → **`0.48`**), Sharpe (`0.536` → **`0.62`**), Sortino (`0.488` → **`0.59`**), dan Profit Factor (`1.27` → **`1.31`**) dengan MaxDD terkendali (`-26.04%`), `0` sinyal terblokir slot, dan CPCV/PBO `26.7%` (`80.0%` OOS positif).
+- **Unhardcode `max_portfolio_heat_pct` Menyeluruh:** Menambahkan `max_portfolio_heat_pct` ke `DEFAULT_CONFIG`, `scanner_config.example.json`, dan `scanner_config.json`, serta menyatukan pembacaan dinamisnya pada `apply_portfolio_correlation_and_heat`, `_compute_active_heat_and_sectors`, `run_position_monitor`, `_format_position_monitor_report`, dan `run_portfolio_walk_forward_backtest`.
 
 ---
 

@@ -52,11 +52,12 @@ _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.2.0",
+    "version": "11.2.1",
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
-    "max_active_paper_positions": 5,
+    "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
+    "max_portfolio_heat_pct": 10.0,
     "paper_fee_bps": 12.5,
     "deduct_fees_from_cash": False,
     "trailing_stop_activation_progress": 0.50,
@@ -3930,7 +3931,7 @@ def calc_hrp_portfolio_weights(assets: list[dict[str, Any]]) -> dict[str, float]
 def _compute_active_heat_and_sectors(
     watchlist: dict[str, Any],
     init_cap: float = 10000.0,
-    max_heat: float = 6.0,
+    max_heat: float = 10.0,
 ) -> dict[str, Any]:
     """Compute live dollar-at-risk portfolio heat, sector counts, and active symbols for open virtual positions."""
     active_positions = [
@@ -3969,6 +3970,7 @@ def _compute_active_heat_and_sectors(
         "active_symbols": active_syms,
         "sector_counts": sector_counts,
         "current_heat_pct": round(heat_used, 2),
+        "max_heat_pct": round(float(max_heat), 2),
         "remaining_heat_pct": round(remaining_heat, 2),
         "heat_capped": bool(remaining_heat <= 0.0),
     }
@@ -3998,7 +4000,7 @@ def apply_portfolio_correlation_and_heat(
     hmm = hmm_info or {}
 
     init_cap = float((paper_wallet or {}).get("initial_balance_usd", 10000.0))
-    max_heat = 6.0
+    max_heat = float(cfg.get("max_portfolio_heat_pct", 10.0))
     heat_snap = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat)
     active_positions = heat_snap["active_positions"]
     sector_counts = heat_snap["sector_counts"]
@@ -6928,7 +6930,7 @@ def write_dashboard(
     wr = f"{telemetry['win_rate_pct']}%" if telemetry["win_rate_pct"] is not None else "Pending"
     bs = f"{telemetry['brier_score']}" if telemetry["brier_score"] is not None else "Pending"
     heat_used = float(portfolio_heat.get("current_heat_pct", 0.0))
-    heat_max = float(portfolio_heat.get("max_heat_pct", 6.0))
+    heat_max = float(portfolio_heat.get("max_heat_pct", 10.0))
     heat_pct_bar = (heat_used / heat_max * 100.0) if heat_max > 0 else 0.0
     cb_flag = "🔴 AKTIF (Alokasi 50%)" if portfolio_heat.get("circuit_breaker_active") else "🟢 Normal"
     cal_str = (
@@ -7688,7 +7690,7 @@ def register_pick(args: argparse.Namespace) -> None:
 
     if latest:
         telemetry = compute_portfolio_telemetry(audited)
-        heat = latest.get("portfolio_heat", {"current_heat_pct": 0.0, "max_heat_pct": 6.0, "remaining_heat_pct": 6.0})
+        heat = latest.get("portfolio_heat", {"current_heat_pct": 0.0, "max_heat_pct": 10.0, "remaining_heat_pct": 10.0})
         write_dashboard(
             watchlist["last_updated"],
             latest.get("fng", {}),
@@ -7741,7 +7743,7 @@ def auto_register_daily_paper_picks(
         return 0
 
     top_n = max(1, int(config.get("auto_paper_top_n", 1)))
-    max_active_pos = max(1, int(config.get("max_active_paper_positions", 5)))
+    max_active_pos = max(1, int(config.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(config.get("max_positions_per_sector", config.get("max_paper_per_sector", 2))))
     cooldown_set = {s.upper() for s in (cooldown_symbols or set())}
 
@@ -8446,7 +8448,7 @@ def run_scan(
             post_heat = _compute_active_heat_and_sectors(
                 watchlist,
                 init_cap=float(paper_wallet.get("initial_balance_usd", 10000.0)),
-                max_heat=float(portfolio_heat.get("max_heat_pct", 6.0)),
+                max_heat=float(portfolio_heat.get("max_heat_pct", config.get("max_portfolio_heat_pct", 10.0))),
             )
             portfolio_heat["sector_counts"] = post_heat["sector_counts"]
             portfolio_heat["current_heat_pct"] = post_heat["current_heat_pct"]
@@ -8483,7 +8485,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.2.0",
+            "version": "11.2.1",
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
@@ -8825,9 +8827,9 @@ def run_portfolio_walk_forward_backtest(
 ) -> dict[str, Any]:
     """Simulate full Quant Science v10.0 portfolio rotation over historical 1D bars with CMF/Amihud/CLV/Resilience Ranking, Heat, Sector Cap & Fees."""
     cfg = config or DEFAULT_CONFIG
-    max_pos = max(1, int(cfg.get("max_active_paper_positions", 5)))
+    max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(cfg.get("max_positions_per_sector", 2)))
-    max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 6.0))
+    max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 10.0))
     fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
     trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
     trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
@@ -9199,7 +9201,7 @@ def run_cpcv_pbo_audit(
     """
     cfg = config or DEFAULT_CONFIG
     fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
-    max_pos = max(1, int(cfg.get("max_active_paper_positions", 5)))
+    max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
     n_bars = len(timeline)
@@ -9516,8 +9518,9 @@ def _format_position_monitor_report(
     btc_closed = btc_live.get("closed_1d_close") if isinstance(btc_live, dict) else None
     btc_str = f"{fmt_price(btc_px)} (1D Close: {fmt_price(btc_closed)})" if btc_px is not None else "N/A"
     heat_cur = float(heat_info.get("current_heat_pct", 0.0))
-    heat_rem = float(heat_info.get("remaining_heat_pct", 6.0))
-    sector_str = _fmt_sector_badges(heat_info.get("sector_counts") or {}, 2)
+    heat_max = float(heat_info.get("max_heat_pct", 10.0))
+    heat_rem = float(heat_info.get("remaining_heat_pct", max(0.0, heat_max - heat_cur)))
+    sector_str = _fmt_sector_badges(heat_info.get("sector_counts") or {}, int(heat_info.get("max_per_sector", 2)))
 
     def _s_usd(val: float) -> str:
         v = round(float(val), 2)
@@ -9539,7 +9542,7 @@ def _format_position_monitor_report(
         f"| **Waktu Pemantauan** | `{now_str}` |",
         f"| **BTC Referensi** | {btc_str} |",
         f"| **Posisi Virtual Aktif** | `{len(active_pos)}` posisi |",
-        f"| **Portfolio Heat & Sektor** | `{heat_cur:.2f}% / 6.0% max` (Sisa `{heat_rem:.2f}%`) • {sector_str} |",
+        f"| **Portfolio Heat & Sektor** | `{heat_cur:.2f}% / {heat_max:.1f}% max` (Sisa `{heat_rem:.2f}%`) • {sector_str} |",
         f"| **StateChanged / Alert Kritis** | `{state_changed}` / `{len(important_alerts)}` alert |",
         f"| **Status Telegram** | `{tg_status}` |",
         "| **Kebijakan Exit** | Pure Spot (Time-Stop Auto-Sell `OFF`; exit hanya via `SL 1D-Close`, `TP1`, `TP2`, atau `ATR Trailing Stop`) |",
@@ -9649,7 +9652,10 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     ]
     init_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
     cash_bal = float(paper_wallet.get("cash_balance_usd", init_cap))
-    heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=6.0)
+    max_heat_cfg = float(config.get("max_portfolio_heat_pct", 10.0))
+    max_sec_cfg = int(config.get("max_positions_per_sector", 2))
+    heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat_cfg)
+    heat_info["max_per_sector"] = max_sec_cfg
     if not open_positions:
         empty_summary = summarize_paper_wallet(today, paper_wallet, [])
         tg_status = "SKIPPED (0 posisi aktif)"
@@ -9712,7 +9718,8 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
     )
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
-    heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=6.0)
+    heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat_cfg)
+    heat_info["max_per_sector"] = max_sec_cfg
 
     important = [
         a

@@ -1,9 +1,10 @@
 {
-  "version": "11.2.0",
+  "version": "11.2.1",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 1,
-  "max_active_paper_positions": 5,
+  "max_active_paper_positions": 8,
   "max_positions_per_sector": 2,
+  "max_portfolio_heat_pct": 10.0,
   "paper_fee_bps": 12.5,
   "deduct_fees_from_cash": false,
   "trailing_stop_activation_progress": 0.5,

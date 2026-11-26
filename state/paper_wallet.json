@@ -1,10 +1,10 @@
 {
   "initial_balance_usd": 10000.0,
-  "cash_balance_usd": 8906.0,
+  "cash_balance_usd": 8286.5,
   "overflow_capital_deployed_usd": 0.0,
   "paper_fee_bps": 12.5,
   "deduct_fees_from_cash": false,
-  "total_fees_paid_usd": 1.37,
+  "total_fees_paid_usd": 2.15,
   "realized_profit_usd": 0.0,
   "realized_loss_usd": 0.0,
   "net_realized_pnl_usd": 0.0,
@@ -39,6 +39,16 @@
       "date": "2026-11-24",
       "equity_usd": 9983.8,
       "roi_pct": -0.16
+    },
+    {
+      "date": "2026-11-25",
+      "equity_usd": 9974.84,
+      "roi_pct": -0.25
+    },
+    {
+      "date": "2026-11-26",
+      "equity_usd": 10018.62,
+      "roi_pct": 0.19
     }
   ],
   "trade_history": [
@@ -119,8 +129,47 @@
       "slippage_bps": 0.0,
       "slippage_usd": 0.0,
       "note": "Auto-DCA (intraday-limit) zone $668.3738-$705.6372; new avg 750.3838"
+    },
+    {
+      "trade_id": "2026-11-24-SOL:BUY_T2",
+      "date": "2026-11-25",
+      "symbol": "SOL",
+      "action": "BUY_TRANCHE_2",
+      "price": 68.5,
+      "qty": 2.350365,
+      "usd_amount": 161.0,
+      "fee_usd": 0.2,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $65.8526-$68.5067; new avg 70.0884"
+    },
+    {
+      "trade_id": "2026-11-25-XRP:BUY_T1",
+      "date": "2026-11-25",
+      "symbol": "XRP",
+      "action": "BUY_TRANCHE_1",
+      "price": 0.9203,
+      "qty": 273.823753,
+      "usd_amount": 252.0,
+      "fee_usd": 0.32,
+      "slippage_bps": 0.55,
+      "slippage_usd": 0.01,
+      "note": "Alloc 6.3% ($630.00 budget), Alg TP1 Exit 55.0%"
+    },
+    {
+      "trade_id": "2026-11-22-RENDER:BUY_T2",
+      "date": "2026-11-25",
+      "symbol": "RENDER",
+      "action": "BUY_TRANCHE_2",
+      "price": 1.248,
+      "qty": 165.464744,
+      "usd_amount": 206.5,
+      "fee_usd": 0.26,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $1.1998-$1.2522; new avg 1.2813"
     }
   ],
-  "last_updated": "2026-11-24",
-  "total_slippage_usd": 0.25
+  "last_updated": "2026-11-26",
+  "total_slippage_usd": 0.26
 }
