@@ -1,6 +1,15 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.2.1`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.3.0`).
+
+---
+
+## `v11.3.0` (Minor — `2026-11-26`)
+*Fokus: Institutional-Grade Backtest Realism (`Next-Bar Open[t+1]`, Slippage Asimetris, Urutan Intra-Bar Pesimis) & Audit Statistik Lengkap.*
+- **Eksekusi Backtest Realistis (`run_portfolio_walk_forward_backtest`):** Menghapus bias *same-bar close execution* dengan antrean eksekusi `Open[t+1]`, menambahkan slippage asimetris (`backtest_entry_slippage_bps = 10.0`, `backtest_sl_slippage_bps = 25.0`), urutan intra-bar pesimis (melarang pengisian `DCA -> TP1` maupun `TP1 -> TP2` di satu candle yang sama), serta sinkronisasi *Drawdown Circuit Breaker* (`-5.0% -> 0.50x`).
+- **Koreksi `True Sortino` & Metrik Signifikansi Institusi:** Memperbaiki pembagi *downside semi-deviation* Sortino ke seluruh observasi `N`, menambahkan `Sharpe t-stat`, **Probabilistic Sharpe Ratio (`PSR %`, Bailey & López de Prado 2012)**, `Ulcer Index`, `Avg Hold Days`, `Avg Capital Deployed %`, dan **Circular Block Bootstrap 95% CI** (`400x`, blok `20` hari).
+- **Benchmark, Yearly & Regime Breakdown + Transparansi Bias (`PORTFOLIO_BACKTEST.md`):** Menambahkan perbandingan periode identik terhadap **BTC Buy & Hold** dan **Equal-Weight 25 Altcoins**, rincian ROI per tahun (`2022–2026`), pemisahan rezim **Bull (`BTC > EMA50`) vs Bear (`BTC <= EMA50`)**, serta catatan eksplisit *survivorship bias* dan *model fidelity*.
+- **CPCV/PBO Hold-Aligned Embargo (`run_cpcv_pbo_audit`):** Meningkatkan embargo bawaan dari `5` bar menjadi **`20` bar** (selaras rata-rata durasi hold `~19.4d`) dengan eksekusi `Open[t+1]` + slippage (`PBO 13.3%`, `LOW_OVERFIT_RISK`).
 
 ---
 

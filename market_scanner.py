@@ -47,18 +47,20 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-USER_AGENT = "DailyCryptoSpotAnalyst/11.2"
+USER_AGENT = "DailyCryptoSpotAnalyst/11.3"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.2.1",
+    "version": "11.3.0",
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
     "max_portfolio_heat_pct": 10.0,
     "paper_fee_bps": 12.5,
+    "backtest_entry_slippage_bps": 10.0,
+    "backtest_sl_slippage_bps": 25.0,
     "deduct_fees_from_cash": False,
     "trailing_stop_activation_progress": 0.50,
     "trailing_stop_atr_mult": 1.5,
@@ -8485,7 +8487,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.2.1",
+            "version": "11.3.0",
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
@@ -8734,6 +8736,7 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
                 isr14[k] = min(3.0, sgk / scc)
 
     return {
+        "opens": opens,
         "highs": highs,
         "lows": lows,
         "closes": closes,
@@ -8762,6 +8765,7 @@ def _align_klines_chronologically(
     def _make_bar(pre: dict[str, Any], idx: int) -> dict[str, Any]:
         return {
             "open_idx": idx,
+            "open": pre["opens"][idx],
             "high": pre["highs"][idx],
             "low": pre["lows"][idx],
             "close": pre["closes"][idx],
@@ -8820,19 +8824,111 @@ def _align_klines_chronologically(
     return timeline, aligned, precomp
 
 
+def _calc_probabilistic_sharpe_ratio(daily_rets: list[float], benchmark_sr_daily: float = 0.0) -> float | None:
+    """Compute Bailey & Lopez de Prado (2012) Probabilistic Sharpe Ratio (PSR %) adjusting for skewness & kurtosis."""
+    n = len(daily_rets)
+    if n < 20:
+        return None
+    mu = statistics.mean(daily_rets)
+    sd = statistics.stdev(daily_rets)
+    if sd <= 1e-12:
+        return None
+    sr = mu / sd
+    m3 = sum(((r - mu) / sd) ** 3 for r in daily_rets) / float(n)
+    m4 = sum(((r - mu) / sd) ** 4 for r in daily_rets) / float(n)
+    denom_sq = 1.0 - m3 * sr + ((m4 - 1.0) / 4.0) * (sr * sr)
+    if denom_sq <= 1e-9:
+        denom_sq = 1e-9
+    z = ((sr - benchmark_sr_daily) * math.sqrt(float(n - 1))) / math.sqrt(denom_sq)
+    psr = 0.5 * (1.0 + math.erf(z / math.sqrt(2.0))) * 100.0
+    return round(max(0.0, min(100.0, psr)), 1)
+
+
+def _calc_block_bootstrap_portfolio_ci(
+    daily_rets: list[float],
+    n_boot: int = 400,
+    block_len: int = 20,
+    seed: int = 42,
+) -> dict[str, float | None]:
+    """Deterministic Politis-Romano Circular Block Bootstrap 95% CI for cumulative ROI, Sharpe, and tail MaxDD."""
+    n = len(daily_rets)
+    if n < 40:
+        return {
+            "roi_lo_pct": None,
+            "roi_hi_pct": None,
+            "sharpe_lo": None,
+            "sharpe_hi": None,
+            "max_dd_worst_95_pct": None,
+        }
+    rng = random.Random(seed)
+    blk = max(5, min(block_len, n // 4))
+    rois: list[float] = []
+    sharpes: list[float] = []
+    dds: list[float] = []
+    for _ in range(n_boot):
+        sample: list[float] = []
+        while len(sample) < n:
+            start = rng.randrange(n)
+            for j in range(blk):
+                if len(sample) >= n:
+                    break
+                sample.append(daily_rets[(start + j) % n])
+        eq = 1.0
+        pk = 1.0
+        mdd = 0.0
+        for r in sample:
+            eq *= max(0.01, 1.0 + r)
+            if eq > pk:
+                pk = eq
+            dd = (eq / pk - 1.0) * 100.0
+            if dd < mdd:
+                mdd = dd
+        rois.append((eq - 1.0) * 100.0)
+        dds.append(mdd)
+        mu = sum(sample) / float(n)
+        var = sum((r - mu) ** 2 for r in sample) / float(max(1, n - 1))
+        sd = math.sqrt(max(0.0, var))
+        sharpes.append(((mu / sd) * math.sqrt(365.0)) if sd > 1e-12 else 0.0)
+    rois.sort()
+    sharpes.sort()
+    dds.sort()
+    lo_idx = max(0, int(0.025 * len(rois)))
+    hi_idx = min(len(rois) - 1, int(0.975 * len(rois)))
+    dd_idx = max(0, int(0.05 * len(dds)))
+    return {
+        "roi_lo_pct": round(rois[lo_idx], 2),
+        "roi_hi_pct": round(rois[hi_idx], 2),
+        "sharpe_lo": round(sharpes[lo_idx], 2),
+        "sharpe_hi": round(sharpes[hi_idx], 2),
+        "max_dd_worst_95_pct": round(dds[dd_idx], 2),
+    }
+
+
 def run_portfolio_walk_forward_backtest(
     klines_by_symbol: dict[str, list[dict[str, Any]]],
     config: dict[str, Any] | None = None,
     initial_capital: float = 10000.0,
 ) -> dict[str, Any]:
-    """Simulate full Quant Science v10.0 portfolio rotation over historical 1D bars with CMF/Amihud/CLV/Resilience Ranking, Heat, Sector Cap & Fees."""
+    """Simulate realistic Quant Science v11.3 portfolio rotation over historical 1D bars.
+
+    Features Next-Bar Open[t+1] execution, asymmetric market/SL slippage, pessimistic intra-bar ordering
+    (no same-bar DCA->TP1 or TP1->TP2 fills), live-parity Drawdown Circuit Breaker, True Sortino,
+    Probabilistic Sharpe Ratio (PSR), Circular Block Bootstrap 95% CI, BTC/Altcoin benchmarks,
+    and yearly/regime breakdowns.
+    """
     cfg = config or DEFAULT_CONFIG
     max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(cfg.get("max_positions_per_sector", 2)))
     max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 10.0))
     fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
+    entry_slip_bps = max(0.0, float(cfg.get("backtest_entry_slippage_bps", 10.0)))
+    sl_slip_bps = max(0.0, float(cfg.get("backtest_sl_slippage_bps", 25.0)))
+    entry_slip = entry_slip_bps / 10000.0
+    sl_slip = sl_slip_bps / 10000.0
     trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
     trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
+    cb_thresh_pct = float(cfg.get("drawdown_circuit_breaker_pct", -5.0))
+    cb_alloc_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
     gk_isr_thresh = float(cfg.get("gk_isr_threshold", 1.30))
     gk_isr_mult = float(cfg.get("gk_isr_alloc_multiplier", 0.80))
     cd_bars = 5
@@ -8858,15 +8954,19 @@ def run_portfolio_walk_forward_backtest(
 
     cash = float(initial_capital)
     fees_paid = 0.0
+    slippage_paid = 0.0
     open_pos: dict[str, dict[str, Any]] = {}
+    pending_entries: list[tuple[str, dict[str, Any], float, float]] = []
     cooldown_until: dict[str, int] = {}
     last_close: dict[str, float] = {}
 
     closed_pnls: list[float] = []
+    hold_days_list: list[int] = []
     sector_trade_counts: dict[str, int] = {}
     symbol_pnl: dict[str, float] = {}
     sym_trade_rets: dict[str, list[float]] = {s: [] for s in tradable_syms}
     causal_ev_blocked = 0
+    circuit_breaker_days = 0
     tp1_hits = 0
     tp2_hits = 0
     trailing_exits = 0
@@ -8874,20 +8974,92 @@ def run_portfolio_walk_forward_backtest(
     stop_exits = 0
     time_exits = 0
 
-    def _record_closed_trade(sym_c: str, pos_c: dict[str, Any], pnl_c: float) -> None:
+    def _record_closed_trade(sym_c: str, pos_c: dict[str, Any], pnl_c: float, hold_d: int) -> None:
         closed_pnls.append(pnl_c)
+        hold_days_list.append(max(1, hold_d))
         symbol_pnl[sym_c] = round(symbol_pnl.get(sym_c, 0.0) + pnl_c, 2)
         sym_trade_rets.setdefault(sym_c, []).append(pnl_c / max(1.0, float(pos_c.get("max_invested", 1.0))))
 
     peak_eq = float(initial_capital)
     max_dd_pct = 0.0
+    dd_sq_sum = 0.0
     equity_curve: list[dict[str, Any]] = []
     daily_rets: list[float] = []
+    daily_dates: list[str] = []
+    daily_eqs: list[float] = []
+    deployed_pcts: list[float] = []
+    bull_rets: list[float] = []
+    bear_rets: list[float] = []
     prev_eq = float(initial_capital)
     start_bar = 50
 
     for t in range(start_bar, n_bars):
-        # 1. Manage existing open positions first
+        # 0. Execute queued Next-Bar Open[t] signals generated on prior bar close[t-1]
+        if pending_entries:
+            cur_heat_open = 0.0
+            sec_counts_open: dict[str, int] = {}
+            for sym_o, po in open_pos.items():
+                sec_o = _sector_for_symbol(sym_o)
+                sec_counts_open[sec_o] = sec_counts_open.get(sec_o, 0) + 1
+                if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
+                    cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
+            rem_heat_open = max(0.0, max_heat_pct - cur_heat_open)
+
+            for sym, sig_bar, btc_stress_mult, cb_mult_sig in pending_entries:
+                if sym in open_pos or len(open_pos) >= max_pos or rem_heat_open < 0.5:
+                    continue
+                sec = _sector_for_symbol(sym)
+                if sec != "UNCLASSIFIED" and sec_counts_open.get(sec, 0) >= max_per_sec:
+                    continue
+                bar_now = aligned[sym][t]
+                if bar_now is None:
+                    continue
+                raw_open = float(bar_now.get("open") or bar_now["close"])
+                if raw_open <= 0.0:
+                    continue
+                exec_px = raw_open * (1.0 + entry_slip)
+                atr_t = float(sig_bar["atr"])
+                sl_px = max(0.0001, exec_px - 1.8 * atr_t)
+                stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
+                isr_t = sig_bar.get("isr14")
+                gk_mult = gk_isr_mult if (isr_t is not None and float(isr_t) > gk_isr_thresh) else 1.0
+                allowed_pct = min(20.0, (rem_heat_open / stop_dist_pct) * 100.0) * btc_stress_mult * gk_mult * cb_mult_sig
+                budget = round(initial_capital * (allowed_pct / 100.0), 2)
+                t1_usd = round(budget * 0.40, 2)
+                t1_fee = t1_usd * fee_side
+                if budget < 150.0 or cash < (t1_usd + t1_fee):
+                    continue
+
+                cash -= t1_usd + t1_fee
+                fees_paid += t1_fee
+                slippage_paid += t1_usd * entry_slip
+                shares = t1_usd / exec_px
+                last_close[sym] = exec_px
+                open_pos[sym] = {
+                    "entry_bar": t,
+                    "budget_usd": budget,
+                    "shares": shares,
+                    "cost_rem": t1_usd + t1_fee,
+                    "max_invested": t1_usd + t1_fee,
+                    "avg_entry": (t1_usd + t1_fee) / shares,
+                    "dca2": round(exec_px - 0.65 * atr_t, 6),
+                    "dca3": round(exec_px - 1.15 * atr_t, 6),
+                    "tp1": round(exec_px + 2.0 * atr_t, 6),
+                    "tp2": round(exec_px + 3.8 * atr_t, 6),
+                    "active_sl": sl_px,
+                    "atr_entry": atr_t,
+                    "filled": [1],
+                    "tp1_hit": False,
+                    "trailing_active": False,
+                    "realized_partial": 0.0,
+                }
+                rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                if sec != "UNCLASSIFIED":
+                    sec_counts_open[sec] = sec_counts_open.get(sec, 0) + 1
+                sector_trade_counts[sec] = sector_trade_counts.get(sec, 0) + 1
+            pending_entries = []
+
+        # 1. Manage existing open positions (Pessimistic Intra-Bar Ordering)
         for sym in list(open_pos.keys()):
             bar = aligned[sym][t]
             if bar is None:
@@ -8898,14 +9070,16 @@ def run_portfolio_walk_forward_backtest(
             low_t = float(bar["low"])
             last_close[sym] = close_t
 
-            # A. Stop / breakeven / trailing check on confirmed daily close
+            # A. Stop / breakeven / trailing check on confirmed daily close (with adverse SL slippage)
             if close_t <= p["active_sl"]:
-                gross = p["shares"] * close_t
+                exit_px = close_t * (1.0 - sl_slip)
+                gross = p["shares"] * exit_px
+                slippage_paid += p["shares"] * close_t * sl_slip
                 fee = gross * fee_side
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                _record_closed_trade(sym, p, pnl)
+                _record_closed_trade(sym, p, pnl, t - p["entry_bar"])
                 if p["tp1_hit"]:
                     if p["trailing_active"] and p["active_sl"] > p["avg_entry"]:
                         trailing_exits += 1
@@ -8917,8 +9091,24 @@ def run_portfolio_walk_forward_backtest(
                 cooldown_until[sym] = t + cd_bars
                 continue
 
-            # B. Intraday DCA T2 / T3 limit fills before TP1
-            if not p["tp1_hit"]:
+            # B. Pessimistic Intra-Bar: check TP1 BEFORE DCA so a single bar cannot fill low DCA then sell high TP1
+            tp1_just_hit = False
+            if not p["tp1_hit"] and high_t >= p["tp1"]:
+                sell_sh = p["shares"] * 0.50
+                gross = sell_sh * p["tp1"]
+                fee = gross * fee_side
+                cash += gross - fee
+                fees_paid += fee
+                cost_sold = p["cost_rem"] * 0.50
+                p["realized_partial"] += (gross - fee) - cost_sold
+                p["shares"] -= sell_sh
+                p["cost_rem"] -= cost_sold
+                p["tp1_hit"] = True
+                p["active_sl"] = max(p["active_sl"], p["avg_entry"] * (1.0 + 2.0 * fee_side))
+                tp1_hits += 1
+                tp1_just_hit = True
+            elif not p["tp1_hit"]:
+                # C. Intraday DCA T2 / T3 limit fills before TP1 (0 slippage on resting limit bids)
                 for idx_t, lvl, frac in ((2, p["dca2"], 0.35), (3, p["dca3"], 0.25)):
                     if idx_t not in p["filled"] and lvl > p["active_sl"] and low_t <= lvl:
                         t_usd = p["budget_usd"] * frac
@@ -8933,29 +9123,14 @@ def run_portfolio_walk_forward_backtest(
                             p["avg_entry"] = p["cost_rem"] / p["shares"]
                             p["filled"].append(idx_t)
 
-            # C. Partial TP1 exit & breakeven move
-            if not p["tp1_hit"] and high_t >= p["tp1"]:
-                sell_sh = p["shares"] * 0.50
-                gross = sell_sh * p["tp1"]
-                fee = gross * fee_side
-                cash += gross - fee
-                fees_paid += fee
-                cost_sold = p["cost_rem"] * 0.50
-                p["realized_partial"] += (gross - fee) - cost_sold
-                p["shares"] -= sell_sh
-                p["cost_rem"] -= cost_sold
-                p["tp1_hit"] = True
-                p["active_sl"] = max(p["active_sl"], p["avg_entry"] * (1.0 + 2.0 * fee_side))
-                tp1_hits += 1
-
-            # D. Final TP2 runner exit
-            if p["tp1_hit"] and high_t >= p["tp2"] and p["shares"] > 0.0:
+            # D. Final TP2 runner exit (disallow same-bar TP1+TP2 fill under pessimistic ordering)
+            if p["tp1_hit"] and (not tp1_just_hit) and high_t >= p["tp2"] and p["shares"] > 0.0:
                 gross = p["shares"] * p["tp2"]
                 fee = gross * fee_side
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                _record_closed_trade(sym, p, pnl)
+                _record_closed_trade(sym, p, pnl, t - p["entry_bar"])
                 tp2_hits += 1
                 del open_pos[sym]
                 cooldown_until[sym] = t + cd_bars
@@ -8977,12 +9152,14 @@ def run_portfolio_walk_forward_backtest(
 
             # F. Optional vertical time-stop (OFF by default under Pure Spot rules)
             if use_time_stop and not p["tp1_hit"] and (t - p["entry_bar"]) >= max_hold:
-                gross = p["shares"] * close_t
+                exit_px = close_t * (1.0 - entry_slip)
+                gross = p["shares"] * exit_px
+                slippage_paid += p["shares"] * close_t * entry_slip
                 fee = gross * fee_side
                 cash += gross - fee
                 fees_paid += fee
                 pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
-                _record_closed_trade(sym, p, pnl)
+                _record_closed_trade(sym, p, pnl, t - p["entry_bar"])
                 time_exits += 1
                 del open_pos[sym]
                 cooldown_until[sym] = t + cd_bars
@@ -8998,17 +9175,25 @@ def run_portfolio_walk_forward_backtest(
         eq_t = cash + open_val
         if eq_t > peak_eq:
             peak_eq = eq_t
-        if peak_eq > 0.0:
-            dd = ((eq_t - peak_eq) / peak_eq) * 100.0
-            if dd < max_dd_pct:
-                max_dd_pct = dd
-        if prev_eq > 0.0:
-            daily_rets.append((eq_t - prev_eq) / prev_eq)
+        dd = ((eq_t - peak_eq) / peak_eq) * 100.0 if peak_eq > 0.0 else 0.0
+        if dd < max_dd_pct:
+            max_dd_pct = dd
+        dd_sq_sum += dd * dd
+        day_ret = ((eq_t - prev_eq) / prev_eq) if prev_eq > 0.0 else 0.0
+        daily_rets.append(day_ret)
+        daily_dates.append(timeline[t])
+        daily_eqs.append(eq_t)
+        deployed_pcts.append((open_val / eq_t * 100.0) if eq_t > 0.0 else 0.0)
         prev_eq = eq_t
         if t == start_bar or t == n_bars - 1 or t % 30 == 0:
             equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
 
-        # 3. BTC Macro Filter & Causal Stress Haircut before opening new entries
+        # Live-parity Drawdown Circuit Breaker (-5.0% -> 0.50x new sizing)
+        cb_mult = cb_alloc_mult if dd <= cb_thresh_pct else 1.0
+        if cb_mult < 1.0:
+            circuit_breaker_days += 1
+
+        # 3. BTC Macro Filter & Regime Tracking before queuing next-bar entries
         btc_bar = aligned.get("BTC", [None] * n_bars)[t]
         macro_blocked = False
         btc_stress_mult = 1.0
@@ -9021,25 +9206,25 @@ def run_portfolio_walk_forward_backtest(
             btc_rsi = btc_bar.get("rsi")
             btc_ema50 = btc_bar.get("ema50")
             btc_rv14 = btc_bar.get("rv14")
+            if btc_ema50 is not None:
+                if btc_c > float(btc_ema50):
+                    bull_rets.append(day_ret)
+                else:
+                    bear_rets.append(day_ret)
             if btc_ret <= -0.05 or (btc_s1 and btc_c < float(btc_s1)) or (btc_rsi and float(btc_rsi) >= 72.0):
                 macro_blocked = True
             if btc_ema50 and btc_rv14 is not None and btc_c < float(btc_ema50) and float(btc_rv14) >= 55.0:
                 btc_stress_mult = 0.55
 
-        # 4. Scan new entries respecting Sector Cap & Heat Budget
+        # 4. Scan end-of-day signals and queue for Next-Bar Open[t+1] execution
         if macro_blocked or len(open_pos) >= max_pos or t >= n_bars - 2:
             continue
 
         cur_heat = 0.0
-        sec_counts: dict[str, int] = {}
         for sym_o, po in open_pos.items():
-            sec_o = _sector_for_symbol(sym_o)
-            sec_counts[sec_o] = sec_counts.get(sec_o, 0) + 1
             if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                 cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
-
-        rem_heat = max(0.0, max_heat_pct - cur_heat)
-        if rem_heat < 0.5:
+        if (max_heat_pct - cur_heat) < 0.5:
             continue
 
         cands: list[tuple[float, str, dict[str, Any]]] = []
@@ -9066,58 +9251,14 @@ def run_portfolio_walk_forward_backtest(
                 cmf_t = float(bar.get("cmf20") or 0.0)
                 am_t = float(bar.get("amihud30") or 0.0)
                 clv_t = float(bar.get("clv") or 0.0)
-                has_vol = float(bar.get("cmf20") or 0.0) != 0.0 or float(bar.get("amihud30") or 0.0) != 0.0
+                has_vol = cmf_t != 0.0 or am_t != 0.0
                 rel_res = ((float(bar.get("ret1d") or 0.0) - btc_ret) * 100.0) if btc_bar is not None else 0.0
                 reclaim_bonus = (2.5 * clv_t + max(-2.0, min(3.0, rel_res * 0.4))) if has_vol else 0.0
                 prio = (38.0 - float(rsi_t)) + 6.0 * cmf_t - min(2.5, am_t * 1.5) + reclaim_bonus
                 cands.append((prio, sym, bar))
 
         cands.sort(reverse=True)
-        for _, sym, bar in cands:
-            if len(open_pos) >= max_pos or rem_heat < 0.5:
-                break
-            sec = _sector_for_symbol(sym)
-            if sec != "UNCLASSIFIED" and sec_counts.get(sec, 0) >= max_per_sec:
-                continue
-            close_t = float(bar["close"])
-            atr_t = float(bar["atr"])
-            sl_px = max(0.0001, close_t - 1.8 * atr_t)
-            stop_dist_pct = max(2.0, (close_t - sl_px) / close_t * 100.0)
-            isr_t = bar.get("isr14")
-            gk_mult = gk_isr_mult if (isr_t is not None and float(isr_t) > gk_isr_thresh) else 1.0
-            allowed_pct = min(20.0, (rem_heat / stop_dist_pct) * 100.0) * btc_stress_mult * gk_mult
-            budget = round(initial_capital * (allowed_pct / 100.0), 2)
-            t1_usd = round(budget * 0.40, 2)
-            t1_fee = t1_usd * fee_side
-            if budget < 150.0 or cash < (t1_usd + t1_fee):
-                continue
-
-            cash -= t1_usd + t1_fee
-            fees_paid += t1_fee
-            shares = t1_usd / close_t
-            last_close[sym] = close_t
-            open_pos[sym] = {
-                "entry_bar": t,
-                "budget_usd": budget,
-                "shares": shares,
-                "cost_rem": t1_usd + t1_fee,
-                "max_invested": t1_usd + t1_fee,
-                "avg_entry": (t1_usd + t1_fee) / shares,
-                "dca2": round(close_t - 0.65 * atr_t, 6),
-                "dca3": round(close_t - 1.15 * atr_t, 6),
-                "tp1": round(close_t + 2.0 * atr_t, 6),
-                "tp2": round(close_t + 3.8 * atr_t, 6),
-                "active_sl": sl_px,
-                "atr_entry": atr_t,
-                "filled": [1],
-                "tp1_hit": False,
-                "trailing_active": False,
-                "realized_partial": 0.0,
-            }
-            rem_heat = max(0.0, rem_heat - (stop_dist_pct * (t1_usd / initial_capital)))
-            if sec != "UNCLASSIFIED":
-                sec_counts[sec] = sec_counts.get(sec, 0) + 1
-            sector_trade_counts[sec] = sector_trade_counts.get(sec, 0) + 1
+        pending_entries = [(sym, bar, btc_stress_mult, cb_mult) for _, sym, bar in cands]
 
     # Liquidate any open positions cleanly at final bar for end-of-sample accounting
     for sym in list(open_pos.keys()):
@@ -9129,6 +9270,7 @@ def run_portfolio_walk_forward_backtest(
         fees_paid += fee
         pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
         closed_pnls.append(pnl)
+        hold_days_list.append(max(1, (n_bars - 1) - p["entry_bar"]))
         symbol_pnl[sym] = round(symbol_pnl.get(sym, 0.0) + pnl, 2)
     open_pos.clear()
 
@@ -9141,22 +9283,105 @@ def run_portfolio_walk_forward_backtest(
     win_rate = round((len(wins) / len(closed_pnls)) * 100.0, 1) if closed_pnls else None
     profit_factor = round(sum(wins) / sum(losses), 2) if sum(losses) > 0.0 else (99.0 if wins else None)
     calmar = round(cagr / abs(max_dd_pct), 2) if max_dd_pct < 0.0 else None
+    ulcer_index = round(math.sqrt(dd_sq_sum / float(max(1, len(daily_rets)))), 2)
+    avg_hold_days = round(statistics.mean(hold_days_list), 1) if hold_days_list else None
+    avg_deployed_pct = round(statistics.mean(deployed_pcts), 1) if deployed_pcts else 0.0
 
     sharpe = None
     sortino = None
+    sharpe_t_stat = None
     if len(daily_rets) >= 20:
         mean_r = statistics.mean(daily_rets)
         std_r = statistics.stdev(daily_rets)
         if std_r > 0.0:
-            sharpe = round((mean_r / std_r) * math.sqrt(365.0), 2)
-        down_r = [r for r in daily_rets if r < 0.0]
-        if len(down_r) >= 2:
-            down_std = math.sqrt(sum(r * r for r in down_r) / len(down_r))
+            sh_raw = (mean_r / std_r) * math.sqrt(365.0)
+            sharpe = round(sh_raw, 2)
+            sharpe_t_stat = round(sh_raw * math.sqrt(years), 2)
+        # Standard Sortino: full-sample downside semi-deviation divided by N (not len(down_r))
+        down_sq = sum(r * r for r in daily_rets if r < 0.0)
+        if down_sq > 0.0:
+            down_std = math.sqrt(down_sq / float(len(daily_rets)))
             if down_std > 0.0:
                 sortino = round((mean_r / down_std) * math.sqrt(365.0), 2)
 
+    psr_pct = _calc_probabilistic_sharpe_ratio(daily_rets)
+    boot_ci = _calc_block_bootstrap_portfolio_ci(daily_rets, n_boot=400, block_len=20, seed=42)
+
+    # Benchmarks over exact same [start_bar .. n_bars - 1] window
+    def _summarize_bench(b_rets: list[float], b_eqs: list[float]) -> dict[str, Any]:
+        if len(b_eqs) < 2 or b_eqs[0] <= 0.0:
+            return {"roi_pct": None, "cagr_pct": None, "max_dd_pct": None, "calmar_ratio": None, "sharpe_ratio": None}
+        b_roi = ((b_eqs[-1] / b_eqs[0]) - 1.0) * 100.0
+        b_yrs = max(0.25, len(b_eqs) / 365.0)
+        b_cagr = (((max(1e-6, b_eqs[-1]) / b_eqs[0]) ** (1.0 / b_yrs)) - 1.0) * 100.0
+        pk = b_eqs[0]
+        mdd = 0.0
+        for v in b_eqs:
+            if v > pk:
+                pk = v
+            d = (v / pk - 1.0) * 100.0
+            if d < mdd:
+                mdd = d
+        b_sh = None
+        if len(b_rets) >= 20:
+            sd_b = statistics.stdev(b_rets)
+            if sd_b > 0.0:
+                b_sh = round((statistics.mean(b_rets) / sd_b) * math.sqrt(365.0), 2)
+        return {
+            "roi_pct": round(b_roi, 2),
+            "cagr_pct": round(b_cagr, 2),
+            "max_dd_pct": round(mdd, 2),
+            "calmar_ratio": round(b_cagr / abs(mdd), 2) if mdd < 0.0 else None,
+            "sharpe_ratio": b_sh,
+        }
+
+    btc_eqs = [float(aligned["BTC"][t]["close"]) for t in range(start_bar, n_bars) if "BTC" in aligned and aligned["BTC"][t] is not None]
+    btc_b_rets = [(btc_eqs[i] / btc_eqs[i - 1]) - 1.0 for i in range(1, len(btc_eqs)) if btc_eqs[i - 1] > 0.0]
+    ew_eq = 10000.0
+    ew_eqs = [ew_eq]
+    ew_b_rets: list[float] = []
+    for t in range(start_bar, n_bars):
+        rs = [float(aligned[s][t]["ret1d"]) for s in tradable_syms if aligned[s][t] is not None]
+        r_avg = statistics.mean(rs) if rs else 0.0
+        ew_b_rets.append(r_avg)
+        ew_eq *= max(0.01, 1.0 + r_avg)
+        ew_eqs.append(ew_eq)
+    bench_summary = {
+        "btc_bh": _summarize_bench(btc_b_rets, btc_eqs),
+        "ew_altcoins_bh": _summarize_bench(ew_b_rets, ew_eqs),
+    }
+
+    # Yearly breakdown (only when ISO date timeline is present)
+    yearly_roi: dict[str, float] = {}
+    if daily_dates and len(daily_dates[0]) >= 4 and daily_dates[0][:4].isdigit():
+        by_yr: dict[str, list[float]] = {}
+        for d_iso, eq_v in zip(daily_dates, daily_eqs):
+            by_yr.setdefault(d_iso[:4], []).append(eq_v)
+        prev_yr_end = float(initial_capital)
+        for yr in sorted(by_yr):
+            end_v = by_yr[yr][-1]
+            yearly_roi[yr] = round(((end_v / prev_yr_end) - 1.0) * 100.0, 2) if prev_yr_end > 0.0 else 0.0
+            prev_yr_end = end_v
+
+    def _reg_stats(r_list: list[float]) -> tuple[float, float | None]:
+        if not r_list:
+            return 0.0, None
+        cum = 1.0
+        for r in r_list:
+            cum *= max(0.01, 1.0 + r)
+        sh_r = None
+        if len(r_list) >= 15:
+            sd_r = statistics.stdev(r_list)
+            if sd_r > 0.0:
+                sh_r = round((statistics.mean(r_list) / sd_r) * math.sqrt(365.0), 2)
+        return round((cum - 1.0) * 100.0, 2), sh_r
+
+    bull_cum, bull_sh = _reg_stats(bull_rets)
+    bear_cum, bear_sh = _reg_stats(bear_rets)
+
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     return {
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | DD Circuit Breaker {cb_thresh_pct:.1f}%",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
@@ -9166,12 +9391,17 @@ def run_portfolio_walk_forward_backtest(
         "net_roi_pct": net_roi,
         "cagr_pct": cagr,
         "max_drawdown_pct": round(max_dd_pct, 2),
+        "ulcer_index": ulcer_index,
         "calmar_ratio": calmar,
         "sharpe_ratio": sharpe,
+        "sharpe_t_stat": sharpe_t_stat,
+        "probabilistic_sharpe_pct": psr_pct,
         "sortino_ratio": sortino,
         "profit_factor": profit_factor,
         "total_trades": len(closed_pnls),
         "win_rate_pct": win_rate,
+        "avg_hold_days": avg_hold_days,
+        "avg_deployed_pct": avg_deployed_pct,
         "tp1_partial_hits": tp1_hits,
         "tp2_full_hits": tp2_hits,
         "trailing_profit_exits": trailing_exits,
@@ -9179,7 +9409,20 @@ def run_portfolio_walk_forward_backtest(
         "stopped_out_count": stop_exits,
         "time_stop_exits": time_exits,
         "causal_ev_blocked": causal_ev_blocked,
+        "circuit_breaker_days": circuit_breaker_days,
         "total_fees_paid_usd": round(fees_paid, 2),
+        "total_slippage_paid_usd": round(slippage_paid, 2),
+        "bootstrap_95ci": boot_ci,
+        "benchmarks": bench_summary,
+        "yearly_roi_pct": yearly_roi,
+        "regime_breakdown": {
+            "bull_days": len(bull_rets),
+            "bull_cum_ret_pct": bull_cum,
+            "bull_sharpe": bull_sh,
+            "bear_days": len(bear_rets),
+            "bear_cum_ret_pct": bear_cum,
+            "bear_sharpe": bear_sh,
+        },
         "sector_trade_counts": sector_trade_counts,
         "top_contributors": [{"symbol": s, "net_pnl_usd": v} for s, v in top_contrib],
         "equity_curve_sample": equity_curve[-24:],
@@ -9191,16 +9434,18 @@ def run_cpcv_pbo_audit(
     config: dict[str, Any] | None = None,
     n_groups: int = 6,
     k_test: int = 2,
-    embargo_bars: int = 5,
+    embargo_bars: int = 20,
 ) -> dict[str, Any]:
     """Combinatorial Purged Cross-Validation (CPCV) & Probability of Backtest Overfitting (PBO) audit.
 
     Evaluates C(n_groups, k_test) purged/embargoed out-of-sample splits across N parameterizations
-    of the Spot pullback strategy (Bailey, Borwein, Lopez de Prado & Zhu 2015) to quantify
-    whether in-sample parameter selection degrades out-of-sample.
+    of the Spot pullback strategy (Bailey, Borwein, Lopez de Prado & Zhu 2015) using Next-Bar Open
+    execution, realistic entry/SL slippage, and hold-aligned embargo (20 bars default).
     """
     cfg = config or DEFAULT_CONFIG
     fee_side = float(cfg.get("paper_fee_bps", 12.5)) / 10000.0
+    entry_slip = max(0.0, float(cfg.get("backtest_entry_slippage_bps", 10.0))) / 10000.0
+    sl_slip = max(0.0, float(cfg.get("backtest_sl_slippage_bps", 25.0))) / 10000.0
     max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
@@ -9239,18 +9484,40 @@ def run_cpcv_pbo_audit(
         ("Swing_RSI36_TP2.5", 36.0, 1.05, 2.5, 1.9, 20),
     ]
 
-    # Precompute daily equal-slot portfolio net returns across [start_bar .. n_bars - 1]
+    # Precompute daily equal-slot portfolio net returns across [start_bar .. n_bars - 1] with Next-Bar Open + slippage
     daily_strat_rets: list[list[float]] = []
     btc_arr = aligned.get("BTC", [None] * n_bars)
     for _, rsi_max, low20_mult, tp_mult, sl_mult, hold_lim in strategy_grid:
         cash = 10000.0
         open_p: dict[str, dict[str, Any]] = {}
+        pending_p: list[tuple[str, float]] = []
         cd_until: dict[str, int] = {}
         prev_eq = 10000.0
         rets = [0.0] * n_bars
         slot_budget = 10000.0 / float(max_pos)
 
         for t in range(start_bar, n_bars):
+            if pending_p:
+                for sym, sig_atr in pending_p:
+                    if sym in open_p or len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
+                        continue
+                    b_now = aligned[sym][t]
+                    if b_now is None:
+                        continue
+                    o_px = float(b_now.get("open") or b_now["close"])
+                    if o_px <= 0.0:
+                        continue
+                    ex_px = o_px * (1.0 + entry_slip)
+                    cash -= slot_budget * (1.0 + fee_side)
+                    open_p[sym] = {
+                        "entry_bar": t,
+                        "shares": slot_budget / ex_px,
+                        "sl": max(0.0001, ex_px - sl_mult * sig_atr),
+                        "tp": ex_px + tp_mult * sig_atr,
+                        "last_px": ex_px,
+                    }
+                pending_p = []
+
             for sym in list(open_p.keys()):
                 bar = aligned[sym][t]
                 if bar is None:
@@ -9259,7 +9526,7 @@ def run_cpcv_pbo_audit(
                 high_t = float(bar["high"])
                 po = open_p[sym]
                 if close_t <= po["sl"]:
-                    cash += po["shares"] * close_t * (1.0 - fee_side)
+                    cash += po["shares"] * (close_t * (1.0 - sl_slip)) * (1.0 - fee_side)
                     del open_p[sym]
                     cd_until[sym] = t + 4
                 elif high_t >= po["tp"]:
@@ -9267,7 +9534,7 @@ def run_cpcv_pbo_audit(
                     del open_p[sym]
                     cd_until[sym] = t + 4
                 elif use_time_stop and (t - po["entry_bar"]) >= hold_lim:
-                    cash += po["shares"] * close_t * (1.0 - fee_side)
+                    cash += po["shares"] * (close_t * (1.0 - entry_slip)) * (1.0 - fee_side)
                     del open_p[sym]
                     cd_until[sym] = t + 4
 
@@ -9308,19 +9575,7 @@ def run_cpcv_pbo_audit(
                 if float(rsi_t) <= rsi_max and close_t <= float(low20_t) * low20_mult:
                     cands.append((rsi_max - float(rsi_t), sym, bar))
             cands.sort(reverse=True)
-            for _, sym, bar in cands:
-                if len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
-                    break
-                close_t = float(bar["close"])
-                atr_t = float(bar["atr"])
-                cash -= slot_budget * (1.0 + fee_side)
-                open_p[sym] = {
-                    "entry_bar": t,
-                    "shares": slot_budget / close_t,
-                    "sl": max(0.0001, close_t - sl_mult * atr_t),
-                    "tp": close_t + tp_mult * atr_t,
-                    "last_px": close_t,
-                }
+            pending_p = [(sym, float(bar["atr"])) for _, sym, bar in cands]
         daily_strat_rets.append(rets)
 
     # Partition [start_bar .. n_bars) into n_groups contiguous blocks
@@ -9443,29 +9698,60 @@ def run_portfolio_backtest_cli(dry_run: bool = False) -> dict[str, Any]:
                 klines_map[sym] = candles
 
     res = run_portfolio_walk_forward_backtest(klines_map, config=config, initial_capital=10000.0)
-    cpcv = run_cpcv_pbo_audit(klines_map, config=config, n_groups=6, k_test=2, embargo_bars=5)
+    cpcv = run_cpcv_pbo_audit(klines_map, config=config, n_groups=6, k_test=2, embargo_bars=20)
     res["cpcv_pbo_audit"] = cpcv
 
     contrib_str = ", ".join(
         f"`{x['symbol']}` (${x['net_pnl_usd']:+,.2f})" for x in res.get("top_contributors", [])
     ) or "N/A"
     ts_policy = "ON" if config.get("auto_sell_time_stop_enabled", False) else "OFF (Pure Spot — keluar hanya via SL 1D-Close / TP1 / TP2 / ATR Trailing)"
+    bm = res.get("benchmarks") or {}
+    btc_bm = bm.get("btc_bh") or {}
+    ew_bm = bm.get("ew_altcoins_bh") or {}
+    boot = res.get("bootstrap_95ci") or {}
+    reg = res.get("regime_breakdown") or {}
+    yr_map = res.get("yearly_roi_pct") or {}
+
+    def _f_pct(val: Any) -> str:
+        return f"{float(val):+.2f}%" if val is not None else "N/A"
+
+    def _f_num(val: Any) -> str:
+        return f"{float(val):.2f}" if val is not None else "N/A"
+
     md_lines = [
-        "# 📈 Quant Science v11.0 — Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
+        "# 📈 Quant Science v11.3 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
         "",
         f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset) | **Time-Stop:** `{ts_policy}`",
-        f"- **Modal Awal → Akhir (Net After-Fee `12.5 bps`):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{res.get('net_roi_pct'):+.2f}%`, CAGR `{res.get('cagr_pct')}%`)",
-        f"- **Risk-Adjusted:** `MaxDD {res.get('max_drawdown_pct')}%` | `Calmar {res.get('calmar_ratio')}` | `Sharpe {res.get('sharpe_ratio')}` | `Sortino {res.get('sortino_ratio')}` | `Profit Factor {res.get('profit_factor')}`",
-        f"- **Statistik Trade:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | Total Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` sinyal | BTC Stress Haircut: `0.55x` • GK ISR>1.30 Haircut: `0.80x`",
+        f"- **Model Eksekusi Realistis:** `{res.get('execution_model')}`",
+        f"- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{_f_pct(res.get('net_roi_pct'))}`, CAGR `{_f_pct(res.get('cagr_pct'))}`)",
+        f"- **Risk-Adjusted & Signifikansi:** `MaxDD {_f_pct(res.get('max_drawdown_pct'))}` | `Ulcer {res.get('ulcer_index')}` | `Calmar {_f_num(res.get('calmar_ratio'))}` | `Sharpe {_f_num(res.get('sharpe_ratio'))}` (`t={_f_num(res.get('sharpe_t_stat'))}`, `PSR {res.get('probabilistic_sharpe_pct')}%`) | `True Sortino {_f_num(res.get('sortino_ratio'))}` | `Profit Factor {res.get('profit_factor')}`",
+        f"- **Statistik Trade & Biaya:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | `Avg Hold {res.get('avg_hold_days')}d` | `Avg Capital Deployed {res.get('avg_deployed_pct')}%` | Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` • Slippage `${res.get('total_slippage_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` • DD Circuit Breaker aktif: `{res.get('circuit_breaker_days', 0)}` hari",
         f"- **Breakdown Exit:** `TP1 Parsial {res.get('tp1_partial_hits')}` • `TP2 Penuh {res.get('tp2_full_hits')}` • `Trailing Profit {res.get('trailing_profit_exits')}` • `Breakeven {res.get('breakeven_exits')}` • `Stop-Loss {res.get('stopped_out_count')}` • `Time-Stop {res.get('time_stop_exits')}`",
+        f"- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ {_f_pct(boot.get('roi_lo_pct'))} , {_f_pct(boot.get('roi_hi_pct'))} ]` | Sharpe `[ {_f_num(boot.get('sharpe_lo'))} , {_f_num(boot.get('sharpe_hi'))} ]` | Tail 95% MaxDD `{_f_pct(boot.get('max_dd_worst_95_pct'))}`",
         f"- **Kontributor PnL Terbesar:** {contrib_str}",
+        "",
+        "## 📊 Perbandingan Benchmark (Periode Identik)",
+        "| Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        f"| **Quant Science v11.3 (Net Fee+Slippage)** | **{_f_pct(res.get('net_roi_pct'))}** | **{_f_pct(res.get('cagr_pct'))}** | **{_f_pct(res.get('max_drawdown_pct'))}** | **{_f_num(res.get('calmar_ratio'))}** | **{_f_num(res.get('sharpe_ratio'))}** |",
+        f"| Equal-Weight {res.get('assets_tested')} Altcoins (Buy & Hold) | {_f_pct(ew_bm.get('roi_pct'))} | {_f_pct(ew_bm.get('cagr_pct'))} | {_f_pct(ew_bm.get('max_dd_pct'))} | {_f_num(ew_bm.get('calmar_ratio'))} | {_f_num(ew_bm.get('sharpe_ratio'))} |",
+        f"| Bitcoin (BTC Buy & Hold) | {_f_pct(btc_bm.get('roi_pct'))} | {_f_pct(btc_bm.get('cagr_pct'))} | {_f_pct(btc_bm.get('max_dd_pct'))} | {_f_num(btc_bm.get('calmar_ratio'))} | {_f_num(btc_bm.get('sharpe_ratio'))} |",
+        "",
+        "## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50`)",
+        f"- **Yearly Net ROI:** " + (" | ".join(f"`{yr}`: **`{val:+.2f}%`**" for yr, val in yr_map.items()) if yr_map else "N/A"),
+        f"- **Rezim Bull (`BTC > EMA50`, `{reg.get('bull_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bull_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bull_sharpe'))}`",
+        f"- **Rezim Bear (`BTC <= EMA50`, `{reg.get('bear_days', 0)}` hari):** Cum Return `{_f_pct(reg.get('bear_cum_ret_pct'))}` | Sharpe `{_f_num(reg.get('bear_sharpe'))}`",
         "",
         "## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit",
         "",
-        f"- **Desain CPCV:** `C({cpcv.get('n_groups')}, {cpcv.get('k_test')}) = {cpcv.get('n_combinations')}` kombinasi purged splits | Embargo `{cpcv.get('embargo_bars')}` bars | Strategi kandidat diuji: `{cpcv.get('n_strategies_tested', 0)}`",
+        f"- **Desain CPCV:** `C({cpcv.get('n_groups')}, {cpcv.get('k_test')}) = {cpcv.get('n_combinations')}` kombinasi purged splits | Embargo `{cpcv.get('embargo_bars')}` bars (selaras *avg hold*) | Eksekusi `Open[t+1]` + slippage | Strategi kandidat: `{cpcv.get('n_strategies_tested', 0)}`",
         f"- **Probability of Backtest Overfitting (PBO):** **`{cpcv.get('pbo_pct')}%`** (Verdict: **`{cpcv.get('overfit_verdict')}`**)",
         f"- **IS vs OOS Sharpe Ratio:** Mean IS `{cpcv.get('mean_is_sharpe')}` → Mean OOS `{cpcv.get('mean_oos_sharpe')}` (Degradasi `{cpcv.get('sharpe_degradation_pct')}%`, Split OOS Positif `{cpcv.get('oos_positive_splits_pct')}%`)",
         f"- **Strategi Terpilih Dominan IS:** `{cpcv.get('dominant_selected_strategy', 'N/A')}`",
+        "",
+        "## ⚠️ Catatan Metodologi & Transparansi Bias",
+        "- **Survivorship Bias:** Daftar `UNIVERSE` mencerminkan konstituen altcoin syariah yang bertahan di Top-100 saat ini (bukan *point-in-time* 2022); koin lama yang *delisted* tidak tercakup dalam data publik gratis.",
+        "- **Proxy Model Fidelity:** Backtest 1500 hari mensimulasikan tulang punggung kuantitatif (`RSI/Low20 + CMF20 + Amihud30 + CLV + GK ISR + BTC Stress + DD Circuit Breaker + Heat/Sector Cap`), belum mencakup sinyal mikrostruktur *real-time* (`Orderbook L2 OBI`, `4H BOS`, `VPIN`, `DeFiLlama TVL/Fees`) yang hanya tersedia *live*.",
     ]
     md_text = "\n".join(md_lines) + "\n"
     if not dry_run:

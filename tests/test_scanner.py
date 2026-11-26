@@ -3332,6 +3332,72 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         )
         self.assertIn("4.50% / 8.0% max", rep)
 
+    def test_institutional_backtest_realism_psr_true_sortino_bootstrap_and_benchmarks(self):
+        # 1. Probabilistic Sharpe Ratio (PSR) cleanly separates strong positive drift from noisy zero-mean returns
+        pos_rets = [0.008 if i % 3 != 0 else -0.003 for i in range(180)]
+        flat_rets = [0.01 if i % 2 == 0 else -0.01 for i in range(180)]
+        psr_pos = ms._calc_probabilistic_sharpe_ratio(pos_rets)
+        psr_flat = ms._calc_probabilistic_sharpe_ratio(flat_rets)
+        self.assertIsNotNone(psr_pos)
+        self.assertGreater(psr_pos, 95.0)
+        self.assertAlmostEqual(psr_flat, 50.0, delta=5.0)
+
+        # 2. Deterministic Circular Block Bootstrap CI is reproducible and properly ordered (lo <= hi)
+        ci1 = ms._calc_block_bootstrap_portfolio_ci(pos_rets, n_boot=120, block_len=15, seed=42)
+        ci2 = ms._calc_block_bootstrap_portfolio_ci(pos_rets, n_boot=120, block_len=15, seed=42)
+        self.assertEqual(ci1, ci2)
+        self.assertLessEqual(ci1["roi_lo_pct"], ci1["roi_hi_pct"])
+        self.assertLessEqual(ci1["sharpe_lo"], ci1["sharpe_hi"])
+        self.assertLessEqual(ci1["max_dd_worst_95_pct"], 0.0)
+
+        # 3. Full backtest emits Next-Bar Open + slippage, True Sortino (>= Sharpe when positively skewed), benchmarks, yearly & regime breakdown
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk_series(base_px: float, phase: float, n: int = 240):
+            rows = []
+            for t in range(n):
+                wave = math.sin(t * 0.22 + phase)
+                c = base_px * (1.0 + 0.0012 * t) * (1.0 + 0.14 * wave)
+                rows.append({
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(c * 0.996, 4),
+                    "high": round(c * 1.038, 4),
+                    "low": round(c * 0.964, 4),
+                    "close": round(c, 4),
+                    "quote_volume": 50_000_000.0,
+                    "taker_buy_quote": 26_000_000.0,
+                })
+            return rows
+
+        klines = {
+            "BTC": _mk_series(60000.0, 0.0),
+            "SOL": _mk_series(100.0, 0.9),
+            "LINK": _mk_series(15.0, 2.2),
+            "NEAR": _mk_series(4.0, 3.6),
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(klines, config=ms.DEFAULT_CONFIG, initial_capital=10000.0)
+        self.assertIn("Next-Bar Open[t+1]", bt["execution_model"])
+        self.assertGreater(bt["total_trades"], 0)
+        self.assertGreater(bt["total_slippage_paid_usd"], 0.0)
+        self.assertIsNotNone(bt["sharpe_t_stat"])
+        self.assertIsNotNone(bt["probabilistic_sharpe_pct"])
+        self.assertIsNotNone(bt["ulcer_index"])
+        self.assertIsNotNone(bt["avg_hold_days"])
+        self.assertIn("btc_bh", bt["benchmarks"])
+        self.assertIn("ew_altcoins_bh", bt["benchmarks"])
+        self.assertIn("2025", bt["yearly_roi_pct"])
+        self.assertIn("bull_days", bt["regime_breakdown"])
+        self.assertIsNotNone(bt["bootstrap_95ci"]["roi_lo_pct"])
+        # True Sortino (dividing by N) must be >= Sharpe when strategy has positive mean return
+        if bt["sharpe_ratio"] and bt["sharpe_ratio"] > 0 and bt["sortino_ratio"] is not None:
+            self.assertGreaterEqual(bt["sortino_ratio"], bt["sharpe_ratio"])
+
+        # 4. CPCV default embargo_bars is 20 (hold-aligned) and runs cleanly with Next-Bar Open
+        cpcv = ms.run_cpcv_pbo_audit(klines, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(cpcv["embargo_bars"], 20)
+        self.assertEqual(cpcv["status"], "OK")
+        self.assertEqual(cpcv["n_combinations"], 15)
+
 
 if __name__ == "__main__":
     unittest.main()
