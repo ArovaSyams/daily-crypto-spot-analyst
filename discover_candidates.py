@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,10 +106,22 @@ SHARIAH_EXCLUSION_MAP.pop("IP", None)
 for _dx in ("AERO", "UNI"):
     SHARIAH_EXCLUSION_MAP.pop(_dx, None)
 
-KEYWORD_BLACKLIST: tuple[str, ...] = (
-    "inu", "pepe", "doge", "shib", "meme", "floki", "cat", "wif", "bonk",
-    "trump", "casino", "bet", "perp", "futures", "leveraged", "usd",
+SUBSTRING_KEYWORD_BLACKLIST: tuple[str, ...] = (
+    "inu", "pepe", "doge", "shib", "meme", "floki", "bonk",
+    "trump", "casino", "futures", "leveraged",
 )
+WORD_BOUNDARY_KEYWORD_BLACKLIST: tuple[str, ...] = (
+    "cat", "wif", "bet", "perp", "usd",
+)
+KEYWORD_BLACKLIST: tuple[str, ...] = SUBSTRING_KEYWORD_BLACKLIST + WORD_BOUNDARY_KEYWORD_BLACKLIST
+_WORD_BOUNDARY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kw, re.compile(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])"))
+    for kw in WORD_BOUNDARY_KEYWORD_BLACKLIST
+)
+_KEYWORD_ALLOWLIST_SYMS: set[str] = {
+    "UNI", "XRP", "TRX", "LTC", "BCH", "KAS", "ETC", "VET", "ICP", "GRT",
+    "IMX", "STX", "INJ", "TON", "ADA", "S", "SEI", "APT", "FTM", "STRK", "ZK",
+}
 
 
 def classify_external_pre_screen(coin: dict[str, Any]) -> tuple[bool, str]:
@@ -128,9 +141,13 @@ def classify_external_pre_screen(coin: dict[str, Any]) -> tuple[bool, str]:
         return False, SHARIAH_EXCLUSION_MAP[sym]
 
     combined = f"{sym.lower()} {cid} {name}"
-    for kw in KEYWORD_BLACKLIST:
-        if kw in combined and sym not in {"UNI", "XRP", "TRX", "LTC", "BCH", "KAS", "ETC", "VET", "ICP", "GRT", "IMX", "STX", "INJ", "TON", "ADA", "S", "SEI", "APT", "FTM", "STRK", "ZK"}:
-            return False, f"Keyword risk filter matched ('{kw}')"
+    if sym not in _KEYWORD_ALLOWLIST_SYMS:
+        for kw in SUBSTRING_KEYWORD_BLACKLIST:
+            if kw in combined:
+                return False, f"Keyword risk filter matched ('{kw}')"
+        for kw, pat in _WORD_BOUNDARY_PATTERNS:
+            if pat.search(combined):
+                return False, f"Keyword risk filter matched ('{kw}')"
 
     return True, "Passes initial non-ribawi / non-meme pre-filter (requires Stage-2 Shariah audit)"
 
@@ -152,7 +169,11 @@ def fetch_binance_spot_symbols() -> set[str]:
     return set()
 
 
-def evaluate_external_candidate(coin: dict[str, Any], binance_symbols: set[str]) -> dict[str, Any] | None:
+def evaluate_external_candidate(
+    coin: dict[str, Any],
+    binance_symbols: set[str],
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Fetch >=365D history on Binance Spot and compute 1500D backtest + discovery score."""
     sym = (coin.get("symbol") or "").upper()
     bsym = f"{sym}USDT"
@@ -187,7 +208,16 @@ def evaluate_external_candidate(coin: dict[str, Any], binance_symbols: set[str])
     rsi_1d = rsi_series[-1] if rsi_series else None
     zh = ms.calc_zscore_and_hurst(closes)
     adx_bbw = ms.calc_adx_and_bbw(highs, lows, closes)
-    bt = ms.run_walk_forward_backtest(highs, lows, closes, opens=opens)
+    cfg = config if config is not None else ms.DEFAULT_CONFIG
+    bt = ms.run_walk_forward_backtest(
+        highs,
+        lows,
+        closes,
+        opens=opens,
+        entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
+        sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
+        fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
+    )
 
     # Compute Discovery Fitness Score (0..100)
     emp_pts = 0.0
@@ -298,9 +328,10 @@ def run_discovery() -> dict[str, Any]:
             continue
         pre_screened.append(coin)
 
+    config = ms.load_config()
     evaluated: list[dict[str, Any]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        futs = [pool.submit(evaluate_external_candidate, c, binance_spot) for c in pre_screened]
+        futs = [pool.submit(evaluate_external_candidate, c, binance_spot, config) for c in pre_screened]
         for fut in concurrent.futures.as_completed(futs):
             res = fut.result()
             if res is not None:

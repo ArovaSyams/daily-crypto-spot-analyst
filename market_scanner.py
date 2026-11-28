@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quant Science v11.0 — Orthogonal 4-Pillar Econometric, Conviction & Priority-1 Institutional Risk Scanner:
+"""Quant Science v11.4 — Orthogonal 4-Pillar Econometric, Conviction & Priority-1 Institutional Risk Scanner:
 Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
 Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
@@ -47,12 +47,13 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-USER_AGENT = "DailyCryptoSpotAnalyst/11.4"
+SCANNER_VERSION = "11.4.1"
+USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "version": "11.4.0",
+    "version": SCANNER_VERSION,
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
     "auto_portfolio_backtest_in_scan": True,
@@ -180,7 +181,7 @@ UNIVERSE: list[dict[str, Any]] = [
         "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
         "llama_chain_names": [],
         "llama_fee_slugs": [],
-        "github_repo": "zcash/zcash",
+        "github_repo": "ZcashFoundation/zebra",
         "benchmark": False,
         "shariah_note": "CoinGecko #11. Sharlife/ShariaQuant Stage-2 Halal PoW digital cash; spot compliant dengan catatan fitur privasi.",
     },
@@ -323,7 +324,7 @@ UNIVERSE: list[dict[str, Any]] = [
         "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
         "llama_chain_names": [],
         "llama_fee_slugs": [],
-        "github_repo": "RaoFoundation/bittensor",
+        "github_repo": "RaoFoundation/subtensor",
         "benchmark": False,
         "shariah_note": "CoinGecko #40. Jaringan komputasi AI peer-to-peer terdesentralisasi; Stage-2 utilitas murni halal.",
     },
@@ -4230,6 +4231,7 @@ def apply_portfolio_correlation_and_heat(
         "remaining_heat_pct": round(remaining_heat, 2),
         "heat_capped": heat_snap["heat_capped"],
         "active_symbols": active_syms,
+        "max_active_positions": int(cfg.get("max_active_paper_positions", DEFAULT_CONFIG["max_active_paper_positions"])),
         "systemic_absorption_r2": systemic_r2,
         "high_systemic_coupling": high_systemic_coupling,
         "sector_counts": sector_counts,
@@ -4238,6 +4240,7 @@ def apply_portfolio_correlation_and_heat(
         "circuit_breaker_active": circuit_breaker_active,
         "circuit_breaker_drawdown_pct": round(current_dd_pct, 2),
         "circuit_breaker_window_days": cb_window_days,
+        "circuit_breaker_threshold_pct": float(cfg.get("drawdown_circuit_breaker_pct", DEFAULT_CONFIG["drawdown_circuit_breaker_pct"])),
         "hrp_weights": hrp_weights,
         "hmm_regime": hmm,
         **turb_info,
@@ -6878,8 +6881,9 @@ def write_dashboard(
     decision_audit: dict[str, Any] | None = None,
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
+    portfolio_bt_summary: dict[str, Any] | None = None,
 ) -> None:
-    """Generate rich, beginner-friendly Quant Science v10.0 DASHBOARD.md atomically."""
+    """Generate rich, beginner-friendly Quant Science DASHBOARD.md atomically."""
     regime = macro_status.get("regime", "UNKNOWN")
     is_stand_aside = bool(stand_aside_info and stand_aside_info.get("active"))
     if regime in {"MACRO_EVENT_BLACKOUT", "OVERHEATED_BULL_PEAK", "EXTREME_RISK_OFF"} or is_stand_aside:
@@ -6893,7 +6897,7 @@ def write_dashboard(
         status_badge = "🟢 SIAP PANTAU & DCA SPOT"
 
     lines: list[str] = [
-        "# 📊 Daily Crypto Spot Analyst — Quant Science v11.0",
+        f"# 📊 Daily Crypto Spot Analyst — Quant Science v{SCANNER_VERSION}",
         "",
         f"**Update Terakhir:** `{now_str}` &nbsp;|&nbsp; **Status Hari Ini:** {status_badge}",
         "",
@@ -7017,7 +7021,7 @@ def write_dashboard(
     ar_val = portfolio_heat.get("absorption_ratio")
     ar_z_v = portfolio_heat.get("absorption_ratio_zscore")
     ar_badge = "🚨 FRAGILE (Alloc 65%)" if portfolio_heat.get("absorption_fragility_alert") else "🟢 Normal"
-    ar_str = f"{ar_badge} `AR={ar_val}` (`z={ar_z_v}`, LW `δ={portfolio_heat.get('absorption_lw_delta')}`)" if ar_val is not None else "Standby"
+    ar_str = f"`AR={ar_val}` (`z={ar_z_v}`, LW `δ={portfolio_heat.get('absorption_lw_delta')}`)" if ar_val is not None else "Standby"
     ic_status = (ic_audit or {}).get("status", "Standby")
     ic_mean = (ic_audit or {}).get("mean_total_rank_ic")
     ic_eval = (ic_audit or {}).get("snapshots_evaluated", 0)
@@ -7035,17 +7039,34 @@ def write_dashboard(
     cb_dd_val = float(portfolio_heat.get("circuit_breaker_drawdown_pct") or 0.0)
     if abs(cb_dd_val) < 0.005:
         cb_dd_val = 0.0
+    rem_heat = portfolio_heat.get("remaining_heat_pct")
+    if rem_heat is None:
+        rem_heat = round(max(0.0, heat_max - heat_used), 2)
+    max_slots = int(portfolio_heat.get("max_active_positions", DEFAULT_CONFIG["max_active_paper_positions"]))
+    cb_win = int(portfolio_heat.get("circuit_breaker_window_days", DEFAULT_CONFIG["drawdown_circuit_breaker_window_days"]))
+    cb_thr = float(portfolio_heat.get("circuit_breaker_threshold_pct", DEFAULT_CONFIG["drawdown_circuit_breaker_pct"]))
     lines.extend([
         "| Sabuk Pengaman Risiko (Real-Life Virtual) | Status | Detail |",
         "| :--- | :--- | :--- |",
-        f"| **Portfolio Heat ($10,000 Virtual)** | **`{heat_used}%` / `{heat_max}%` max** | {_progress_bar(heat_pct_bar)} • Sisa kapasitas `{portfolio_heat.get('remaining_heat_pct', 6.0)}%` |",
-        f"| **Posisi Simulasi Terpantau** | Total **{telemetry['total_count']}** (**{telemetry.get('active_count', 0)}** Aktif) | Win Rate `{wr}` • Brier Score `{bs}` • Kalibrasi {cal_str} |",
+        f"| **Portfolio Heat ($10,000 Virtual)** | **`{heat_used}%` / `{heat_max}%` max** | {_progress_bar(heat_pct_bar)} • Sisa kapasitas `{rem_heat}%` |",
+        f"| **Posisi Simulasi Terpantau** | Total **{telemetry['total_count']}** (**{telemetry.get('active_count', 0)} / {max_slots}** Aktif) | Win Rate `{wr}` • Brier Score `{bs}` • Kalibrasi {cal_str} |",
         f"| **Batas Sektor Aktif** | Cap maks `{max_sec}` per sektor | {_fmt_sector_badges(portfolio_heat.get('sector_counts', {}), max_sec)} |",
-        f"| **Risiko Ekor & Circuit Breaker** | {cb_flag} (DD `{cb_dd_val:.2f}%`) | CVaR95 `{portfolio_heat.get('portfolio_cvar_95_pct')}%` • BTC R² `{portfolio_heat.get('systemic_absorption_r2')}` • Turb {turb_str} |",
+        f"| **Risiko Ekor & Circuit Breaker** | {cb_flag} ({cb_win}D DD `{cb_dd_val:.2f}%` / `{cb_thr:.0f}%`) | CVaR95 `{portfolio_heat.get('portfolio_cvar_95_pct')}%` • BTC R² `{portfolio_heat.get('systemic_absorption_r2')}` • Turb {turb_str} |",
         f"| **Spectral Absorption (Ledoit–Wolf)** | {ar_badge} | {ar_str} (`{portfolio_heat.get('absorption_assets_used', 0)}` altcoin PCA) |",
         f"| **Bobot HRP & Regime HMM** | HMM `{hmm_st}` (`{hmm_p}%`) | Top HRP: {hrp_top_str} |",
         f"| **Audit Faktor (Spearman Rank IC)** | `{ic_status}` (`{ic_eval}/{ic_req}` snap) | Mean IC `{ic_mean}` • {ic_w_str} |",
     ])
+    if portfolio_bt_summary and portfolio_bt_summary.get("net_roi_pct") is not None:
+        bt_roi = float(portfolio_bt_summary["net_roi_pct"])
+        bt_dd = float(portfolio_bt_summary.get("max_drawdown_pct") or 0.0)
+        bt_sh = portfolio_bt_summary.get("sharpe_ratio")
+        bt_psr = portfolio_bt_summary.get("probabilistic_sharpe_pct")
+        bt_pbo = portfolio_bt_summary.get("pbo_pct")
+        bt_verd = portfolio_bt_summary.get("overfit_verdict", "N/A")
+        lines.append(
+            f"| **Backtest Portofolio 1500D** | Net ROI **`{bt_roi:+.2f}%`** (MaxDD `{bt_dd:.2f}%`) | "
+            f"Sharpe `{bt_sh}` (PSR `{bt_psr}%`) • CPCV PBO `{bt_pbo}%` (`{bt_verd}`) • [📄 Audit](reports/PORTFOLIO_BACKTEST.md) |"
+        )
 
     if discovery_status and discovery_status.get("triggered"):
         disc_cands = discovery_status.get("top_candidates") or []
@@ -7162,7 +7183,7 @@ def write_dashboard(
         lines.extend(
             _build_quant_details_lines(
                 top3,
-                "🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v11.1 (GK ISR, Spectral AR, L2 OBI, Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)",
+                f"🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v{SCANNER_VERSION} (GK ISR, Spectral AR, L2 OBI, Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)",
             )
         )
     else:
@@ -7295,7 +7316,7 @@ def write_dashboard(
         "- **`DCA T1 / T2 / T3`:** Beli bertahap menjadi 3 cicilan (`40%` / `35%` / `25%` budget) agar rata-rata harga beli lebih aman saat pasar bergejolak.",
         "- **`Cut-Loss (1D Close)`:** Batas rugi maksimal. Sistem menunggu penutupan candle harian (`00:00 UTC`), bukan *wick* sesaat, agar tidak mudah terkena jebakan turun sebentar.",
         "- **`TP1` & `Trailing Stop`:** Begitu harga menyentuh `TP1`, sebagian posisi dicairkan otomatis dan stop-loss sisanya naik ke **impas (breakeven)**. Jika harga naik lagi ≥50% menuju `TP2`, **ATR Trailing Stop** aktif mengunci profit di atas `TP1`.",
-        "- **`Portfolio Heat` & `Sector Cap`:** Rem risiko real-life pada **dompet simulasi virtual `$10,000`** — maksimal `6.0%` risiko paralel dan maksimal `2` koin aktif di sektor yang sama.",
+        f"- **`Portfolio Heat` & `Sector Cap`:** Rem risiko real-life pada **dompet simulasi virtual `$10,000`** — maksimal `{heat_max:.1f}%` risiko paralel, batas `{max_slots}` posisi aktif, dan maksimal `{max_sec}` koin aktif di sektor yang sama.",
         "- **`Tier-1 Pure` vs `Tier-2 Neutral`:** Klasifikasi pra-screening Syariah — `Tier-1` utilitas murni halal, `Tier-2` infrastruktur netral (wajib *hold spot murni*, tanpa staking/lending ribawi).",
         "- **`Wyckoff SFP & TTM Squeeze`:** `SFP` mendeteksi sapuan stop-loss di bawah low 30 hari yang langsung direbut kembali oleh pembeli; `TTM Squeeze` menandai ledakan volatilitas naik setelah fase kompresi sempit (`BB < KC`).",
         "- **`FF3 Alpha, CS-Alpha & DSR`:** `FF3 Alpha` dan `CS-Alpha` mengukur kelebihan performa lintas-koin bebas bias korelasi BTC; `DSR` mencegah overfitting; `Politis-Romano Block Bootstrap` & `Bayes 4-Bucket` meredam inflasi sinyal kembar; `Estimasi OU` (`No Auto-TS`) memandu durasi pantulan tanpa jual paksa otomatis.",
@@ -7330,8 +7351,8 @@ def print_digest(
     discovery_status: dict[str, Any] | None = None,
     portfolio_bt_summary: dict[str, Any] | None = None,
 ) -> None:
-    """Print deterministic Quant Science v10.0 Digest to stdout."""
-    print(f"# QUANT SCIENCE MARKET DIGEST v11.0 ({now_str})")
+    """Print deterministic Quant Science Digest to stdout."""
+    print(f"# QUANT SCIENCE MARKET DIGEST v{SCANNER_VERSION} ({now_str})")
     print(f"- **Regime:** `{macro_status['regime']}` — {macro_status['verdict_rule']}")
     print(
         f"- **Market Breadth (Universe):** `{macro_status.get('breadth_regime', 'UNAVAILABLE')}` | "
@@ -7789,6 +7810,7 @@ def register_pick(args: argparse.Namespace) -> None:
             decision_audit=latest.get("decision_audit"),
             ranked_pool=latest.get("assets"),
             discovery_status=latest.get("discovery_status"),
+            portfolio_bt_summary=latest.get("portfolio_backtest_summary"),
         )
         print(f"Updated {DASHBOARD_PATH}")
 
@@ -7875,7 +7897,7 @@ def auto_register_daily_paper_picks(
         unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
         rel_report = f"reports/{today_str}_{sym}_AUTO.md"
         thesis = (
-            f"Auto-Sim Quant Science v11.2 pick: {cand.get('confidence_tier')} | "
+            f"Auto-Sim Quant Science v{SCANNER_VERSION} pick: {cand.get('confidence_tier')} | "
             f"Conv {cand.get('conviction_index')} | Score {cand.get('scores', {}).get('total')}/100 | PostWin {cand.get('posterior_win_prob_pct')}% | "
             f"FF3 {cand.get('ff3_alpha_annual_pct')}% | DSR {cand.get('bt_dsr_prob')} | "
             f"{cand.get('shariah_tier')}"
@@ -7911,7 +7933,7 @@ def auto_register_daily_paper_picks(
         report_md = "\n".join([
             f"# Auto-Paper Spot Note — {cand.get('name', sym)} ({sym})",
             "",
-            f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v11.2)",
+            f"- **Tanggal:** `{today_str}` | **Mode:** `PAPER_TRACKED` (Auto-Log Quant Science v{SCANNER_VERSION})",
             f"- **Skor & Consensus:** `{cand.get('scores', {}).get('total')}/100` | `{cand.get('confidence_tier')}` | PostWin `{cand.get('posterior_win_prob_pct')}%` | DSR `{cand.get('bt_dsr_prob')}` | FF3 `{cand.get('ff3_alpha_annual_pct')}%/yr`",
             f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
             f"- **Execution Plan:** Entry `{fmt_price(price)}` | DCA1 `{cand.get('alg_dca1')}` | DCA2 `{cand.get('alg_dca2')}` | DCA3 `{cand.get('alg_dca3')}` | SL `{fmt_price(cand.get('alg_cut_loss'))}` | Estimasi OU ~`{alg_hold}d` (Time-Stop Auto-Sell OFF; exit via SL/TP1/TP2/Trailing) | TP1 `{fmt_price(cand.get('alg_tp1_price'))}` ({new_pos['tp1_exit_pct']:.0f}%) | TP2 `{fmt_price(cand.get('alg_tp2_price'))}`",
@@ -7935,6 +7957,18 @@ def auto_register_daily_paper_picks(
         added_count += 1
 
     return added_count
+
+
+def filter_new_entry_candidates(
+    pool_candidates: list[dict[str, Any]],
+    cooldown_symbols: set[str],
+    active_symbols: set[str] | list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Exclude symbols still on cooldown or currently held as active open positions."""
+    cd_upper = {str(s).upper() for s in (cooldown_symbols or set())}
+    open_upper = {str(s).upper() for s in (active_symbols or ())}
+    blocked = cd_upper | open_upper
+    return [a for a in pool_candidates if str(a.get("symbol") or "").upper() not in blocked]
 
 
 def _format_telegram_html(
@@ -8451,7 +8485,11 @@ def run_scan(
         reverse=True,
     )
 
-    non_cooldown = [a for a in pool_candidates if a["symbol"] not in cooldown_symbols]
+    non_cooldown = filter_new_entry_candidates(
+        pool_candidates,
+        cooldown_symbols,
+        portfolio_heat.get("active_symbols") or [],
+    )
     qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
 
     macro_blocked = bool(
@@ -8495,7 +8533,7 @@ def run_scan(
     elif macro_status.get("btc_risk_off"):
         stand_reason = f"Extreme Risk-Off BTC ({'; '.join(macro_status.get('btc_notes', []))}) — tunggu konfirmasi."
     elif len(top3) == 0:
-        stand_reason = f"0 dari {len(non_cooldown)} kandidat non-cooldown lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
+        stand_reason = f"0 dari {len(non_cooldown)} kandidat siap-beli (non-cooldown & belum open) lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
     else:
         stand_reason = f"{len(qualified_candidates)} kandidat lolos Trade Eligibility & Microstructure Gate."
 
@@ -8604,7 +8642,7 @@ def run_scan(
         save_cache_json(CACHE_PATH, cache_store)
 
         scan_payload = {
-            "version": "11.4.0",
+            "version": SCANNER_VERSION,
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
@@ -8707,6 +8745,7 @@ def run_scan(
             decision_audit=decision_audit,
             ranked_pool=pool_candidates,
             discovery_status=discovery_status,
+            portfolio_bt_summary=portfolio_bt_summary,
         )
 
     print_digest(
@@ -9864,7 +9903,7 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         return f"{float(val):.2f}" if val is not None else "N/A"
 
     md_lines = [
-        "# 📈 Quant Science v11.4 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
+        f"# 📈 Quant Science v{SCANNER_VERSION} — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)",
         "",
         f"- **Periode:** `{res.get('period_start')}` → `{res.get('period_end')}` (`{res.get('bars_simulated')}` hari, `{res.get('assets_tested')}` aset) | **Time-Stop:** `{ts_policy}`",
         f"- **Model Eksekusi Realistis:** `{res.get('execution_model')}`",
@@ -9878,7 +9917,7 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         "## 📊 Perbandingan Benchmark (Periode Identik)",
         "| Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |",
         "| :--- | :---: | :---: | :---: | :---: | :---: |",
-        f"| **Quant Science v11.4 (Net Fee+Slippage)** | **{_f_pct(res.get('net_roi_pct'))}** | **{_f_pct(res.get('cagr_pct'))}** | **{_f_pct(res.get('max_drawdown_pct'))}** | **{_f_num(res.get('calmar_ratio'))}** | **{_f_num(res.get('sharpe_ratio'))}** |",
+        f"| **Quant Science v{SCANNER_VERSION} (Net Fee+Slippage)** | **{_f_pct(res.get('net_roi_pct'))}** | **{_f_pct(res.get('cagr_pct'))}** | **{_f_pct(res.get('max_drawdown_pct'))}** | **{_f_num(res.get('calmar_ratio'))}** | **{_f_num(res.get('sharpe_ratio'))}** |",
         f"| Equal-Weight {res.get('assets_tested')} Altcoins (Buy & Hold) | {_f_pct(ew_bm.get('roi_pct'))} | {_f_pct(ew_bm.get('cagr_pct'))} | {_f_pct(ew_bm.get('max_dd_pct'))} | {_f_num(ew_bm.get('calmar_ratio'))} | {_f_num(ew_bm.get('sharpe_ratio'))} |",
         f"| Bitcoin (BTC Buy & Hold) | {_f_pct(btc_bm.get('roi_pct'))} | {_f_pct(btc_bm.get('cagr_pct'))} | {_f_pct(btc_bm.get('max_dd_pct'))} | {_f_num(btc_bm.get('calmar_ratio'))} | {_f_num(btc_bm.get('sharpe_ratio'))} |",
         "",
@@ -10280,7 +10319,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
 
 def build_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser."""
-    parser = argparse.ArgumentParser(description="Daily Crypto Spot Analyst Quant Science v11.0 (100% Virtual Real-Life Simulation)")
+    parser = argparse.ArgumentParser(description=f"Daily Crypto Spot Analyst Quant Science v{SCANNER_VERSION} (100% Virtual Real-Life Simulation)")
     parser.add_argument("--dry-run", action="store_true", help="Run live scan without writing state, cache, or dashboard files")
     parser.add_argument("--no-auto-paper", action="store_true", help="Disable automatic daily virtual pick logging for this run")
     parser.add_argument("--trigger-discovery", action="store_true", help="Force-run Monthly Discovery Radar (discover_candidates.py) during this scan")

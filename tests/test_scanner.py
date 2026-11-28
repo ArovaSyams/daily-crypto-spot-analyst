@@ -3524,6 +3524,123 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             finally:
                 ms.PORTFOLIO_BACKTEST_MD_PATH, ms.PORTFOLIO_BACKTEST_JSON_PATH = orig_md, orig_js
 
+    def test_v1141_minor_fixes_open_position_filter_dashboard_and_discovery(self):
+        # 1. Open active positions are excluded from new-entry candidates even after cooldown expires
+        pool = [
+            {"symbol": "ICP", "trade_eligible": True},
+            {"symbol": "RENDER", "trade_eligible": True},
+            {"symbol": "LINK", "trade_eligible": True},
+            {"symbol": "TAO", "trade_eligible": True},
+        ]
+        filtered = ms.filter_new_entry_candidates(pool, cooldown_symbols={"ICP"}, active_symbols=["render", "ICP"])
+        self.assertEqual([a["symbol"] for a in filtered], ["LINK", "TAO"])
+
+        # 2. Active GitHub repos for TAO & ZEC (non-archived replacements)
+        u_map = {c["symbol"]: c["github_repo"] for c in ms.UNIVERSE}
+        self.assertEqual(u_map.get("TAO"), "RaoFoundation/subtensor")
+        self.assertEqual(u_map.get("ZEC"), "ZcashFoundation/zebra")
+        self.assertEqual(ms.DEFAULT_CONFIG["version"], ms.SCANNER_VERSION)
+
+        # 3. DASHBOARD.md polish: single AR badge, slot cap, Rolling-90D CB, 1500D backtest row, dynamic heat_max glossary
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dash = ms.DASHBOARD_PATH
+            try:
+                ms.DASHBOARD_PATH = Path(tmp) / "DASHBOARD.md"
+                ms.write_dashboard(
+                    "2026-11-28T15:00:00+03:00",
+                    {"value": 25, "classification": "Fear", "delta_1d": 2},
+                    {"regime": "NORMAL_SPOT_SCAN", "verdict_rule": "OK", "upcoming_events": []},
+                    None,
+                    None,
+                    [],
+                    {"total_count": 7, "active_count": 7, "win_rate_pct": None, "brier_score": None},
+                    {
+                        "current_heat_pct": 8.04,
+                        "max_heat_pct": 10.0,
+                        "remaining_heat_pct": 1.96,
+                        "max_active_positions": 8,
+                        "max_per_sector": 2,
+                        "sector_counts": {},
+                        "circuit_breaker_active": False,
+                        "circuit_breaker_drawdown_pct": 0.0,
+                        "circuit_breaker_window_days": 90,
+                        "circuit_breaker_threshold_pct": -10.0,
+                        "absorption_ratio": 0.698,
+                        "absorption_ratio_zscore": 0.71,
+                        "absorption_lw_delta": 1.0,
+                        "absorption_fragility_alert": False,
+                        "absorption_assets_used": 25,
+                    },
+                    [],
+                    [],
+                    [],
+                    portfolio_bt_summary={
+                        "net_roi_pct": 44.70,
+                        "max_drawdown_pct": -23.19,
+                        "sharpe_ratio": 0.56,
+                        "probabilistic_sharpe_pct": 86.8,
+                        "pbo_pct": 13.3,
+                        "overfit_verdict": "LOW_OVERFIT_RISK",
+                    },
+                )
+                dash_txt = ms.DASHBOARD_PATH.read_text(encoding="utf-8")
+                self.assertIn(f"Quant Science v{ms.SCANNER_VERSION}", dash_txt)
+                self.assertIn("(**7 / 8** Aktif)", dash_txt)
+                self.assertIn("(90D DD `0.00%` / `-10%`)", dash_txt)
+                self.assertIn("| **Spectral Absorption (Ledoit–Wolf)** | 🟢 Normal | `AR=0.698`", dash_txt)
+                self.assertNotIn("🟢 Normal | 🟢 Normal", dash_txt)
+                self.assertIn("**Backtest Portofolio 1500D**", dash_txt)
+                self.assertIn("Net ROI **`+44.70%`**", dash_txt)
+                self.assertIn("maksimal `10.0%` risiko paralel", dash_txt)
+                self.assertNotIn("maksimal `6.0%`", dash_txt)
+            finally:
+                ms.DASHBOARD_PATH = orig_dash
+
+        # 4. discover_candidates.py word-boundary blacklist + config slippage/fee forwarding
+        import discover_candidates as dc
+
+        ok_beta, _ = dc.classify_external_pre_screen({"symbol": "BETA", "id": "beta-network", "name": "Beta Network", "current_price": 2.5})
+        ok_cat_sub, _ = dc.classify_external_pre_screen({"symbol": "CTLY", "id": "catalyst-protocol", "name": "Catalyst Protocol", "current_price": 3.0})
+        bad_cat_word, _ = dc.classify_external_pre_screen({"symbol": "MEOW", "id": "cat-coin", "name": "Cat Coin", "current_price": 0.5})
+        bad_usd_word, _ = dc.classify_external_pre_screen({"symbol": "XUSD", "id": "synthetic-usd", "name": "Synthetic USD", "current_price": 2.0})
+        bad_doge_sub, _ = dc.classify_external_pre_screen({"symbol": "BDOGE", "id": "babydoge", "name": "BabyDoge", "current_price": 0.01})
+        self.assertTrue(ok_beta)
+        self.assertTrue(ok_cat_sub)
+        self.assertFalse(bad_cat_word)
+        self.assertFalse(bad_usd_word)
+        self.assertFalse(bad_doge_sub)
+
+        captured_bt_kwargs: dict[str, Any] = {}
+        orig_fetch = ms.fetch_binance_klines
+        orig_bt = ms.run_walk_forward_backtest
+        try:
+            fake_candles = [
+                {"open": 10.0, "high": 10.5, "low": 9.5, "close": 10.0 + (i % 5) * 0.1, "quote_volume": 50_000_000.0}
+                for i in range(400)
+            ]
+            ms.fetch_binance_klines = lambda *a, **kw: (fake_candles, "MOCK")
+
+            def _fake_bt(highs, lows, closes, opens=None, entry_slip_bps=10.0, sl_slip_bps=25.0, fee_bps=12.5):
+                captured_bt_kwargs.update({
+                    "entry_slip_bps": entry_slip_bps,
+                    "sl_slip_bps": sl_slip_bps,
+                    "fee_bps": fee_bps,
+                })
+                return {"bt_signals": 12, "bt_win_rate_pct": 60.0, "bt_expectancy_pct": 5.0, "bt_pvalue": 0.1, "bt_regime_stable": True}
+
+            ms.run_walk_forward_backtest = _fake_bt
+            custom_cfg = {**ms.DEFAULT_CONFIG, "backtest_entry_slippage_bps": 15.0, "backtest_sl_slippage_bps": 30.0, "paper_fee_bps": 20.0}
+            res_cand = dc.evaluate_external_candidate(
+                {"symbol": "TEST", "id": "test-coin", "name": "Test", "market_cap": 500_000_000, "total_volume": 30_000_000, "current_price": 10.0},
+                {"TESTUSDT"},
+                config=custom_cfg,
+            )
+            self.assertIsNotNone(res_cand)
+            self.assertEqual(captured_bt_kwargs, {"entry_slip_bps": 15.0, "sl_slip_bps": 30.0, "fee_bps": 20.0})
+        finally:
+            ms.fetch_binance_klines = orig_fetch
+            ms.run_walk_forward_backtest = orig_bt
+
 
 if __name__ == "__main__":
     unittest.main()
