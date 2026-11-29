@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Quant Science v11.4 — Orthogonal 4-Pillar Econometric, Conviction & Priority-1 Institutional Risk Scanner:
+"""Quant Science v11.5 — Orthogonal 4-Pillar Econometric, Conviction & Priority-1 Institutional Risk Scanner:
 Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
-Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
+Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Campbell-Grossman-Wang Volume-Shock Reversal, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, Abdi-Ranaldo 21D CHL Effective Spread, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
 Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, CPCV/PBO, Deflated Sharpe & OU Horizon).
 """
@@ -47,7 +47,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "11.4.1"
+SCANNER_VERSION = "11.5.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -81,6 +81,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "min_ic_snapshots": 10,
     "max_orderbook_spread_bps": 35.0,
     "min_orderbook_bid_depth_usd": 25000.0,
+    "max_abdi_ranaldo_spread_bps": 250.0,
+    "cgw_reversal_rank_weight": 0.40,
     "max_organic_tvl_outflow_pct": -15.0,
     "max_vpin_sell_toxicity": 0.48,
     "max_cross_exchange_disp_bps": 75.0,
@@ -1393,6 +1395,60 @@ def calc_cmf_and_amihud(closed_k1d: list[dict[str, float]]) -> dict[str, Any]:
         "clv_1d": clv_1d,
         "lower_wick_ratio_1d": lower_wick_ratio_1d,
         "seller_exhaustion_reclaim": seller_exhaustion_reclaim,
+    }
+
+
+def calc_abdi_ranaldo_and_cgw(
+    closed_k1d: list[dict[str, float]],
+    max_spread_bps: float = 250.0,
+) -> dict[str, Any]:
+    """Compute Abdi & Ranaldo (2017, RFS) 21D CHL Effective Bid-Ask Spread & Campbell-Grossman-Wang (1993, QJE) Volume-Shock Reversal."""
+    ar_spread_21d_bps: float | None = None
+    ar_spread_illiquid_alert = False
+    if len(closed_k1d) >= 22:
+        win_ar = closed_k1d[-22:]
+        ar_vals: list[float] = []
+        for i in range(1, len(win_ar)):
+            prev_b = win_ar[i - 1]
+            cur_b = win_ar[i]
+            hp, lp, cp = float(prev_b.get("high") or 0.0), float(prev_b.get("low") or 0.0), float(prev_b.get("close") or 0.0)
+            hc, lc = float(cur_b.get("high") or 0.0), float(cur_b.get("low") or 0.0)
+            if hp > 0.0 and lp > 0.0 and cp > 0.0 and hc > 0.0 and lc > 0.0:
+                eta_p = 0.5 * (math.log(hp) + math.log(lp))
+                eta_c = 0.5 * (math.log(hc) + math.log(lc))
+                ln_cp = math.log(cp)
+                prod = (ln_cp - eta_p) * (ln_cp - eta_c)
+                ar_vals.append(2.0 * math.sqrt(max(0.0, prod)) * 10000.0)
+        if len(ar_vals) >= 15:
+            ar_mean = statistics.mean(ar_vals)
+            ar_spread_21d_bps = round(ar_mean, 1)
+            ar_spread_illiquid_alert = bool(ar_mean >= float(max_spread_bps))
+
+    cgw_rvol_3d: float | None = None
+    cgw_vol_reversal: float | None = None
+    cgw_capitulation_reversal = False
+    if len(closed_k1d) >= 31:
+        win_cgw = closed_k1d[-30:]
+        qvols_30 = [float(c.get("quote_volume") or 0.0) for c in win_cgw]
+        v30 = statistics.mean(qvols_30)
+        v3 = statistics.mean(qvols_30[-3:])
+        c_start = float(closed_k1d[-4].get("close") or 0.0)
+        c_end = float(closed_k1d[-1].get("close") or 0.0)
+        if v30 > 0.0 and c_start > 0.0 and c_end > 0.0:
+            rvol = v3 / v30
+            r3_pct = math.log(c_end / c_start) * 100.0
+            cgw_val = (-r3_pct) * math.log(max(0.25, rvol))
+            cgw_rvol_3d = round(rvol, 2)
+            cgw_vol_reversal = round(cgw_val, 3)
+            cgw_capitulation_reversal = bool(cgw_val >= 2.0 and rvol >= 1.15)
+
+    return {
+        "ar_spread_21d_bps": ar_spread_21d_bps,
+        "ar_spread_max_bps": round(float(max_spread_bps), 1),
+        "ar_spread_illiquid_alert": ar_spread_illiquid_alert,
+        "cgw_rvol_3d": cgw_rvol_3d,
+        "cgw_vol_reversal": cgw_vol_reversal,
+        "cgw_capitulation_reversal": cgw_capitulation_reversal,
     }
 
 
@@ -4357,6 +4413,10 @@ def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, An
         reasons.append("Data harga dari cache usang (>24 jam) — blokir entry")
     if asset.get("sector_cap_exceeded"):
         reasons.append("Sector Cap penuh untuk sektor ini (maks 2 posisi aktif)")
+    if asset.get("ar_spread_illiquid_alert"):
+        ar_bps = asset.get("ar_spread_21d_bps")
+        ar_cap = asset.get("ar_spread_max_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"])
+        reasons.append(f"Abdi-Ranaldo 21D CHL Spread terlalu lebar ({ar_bps} bps >= {ar_cap} bps)")
     if asset.get("microstructure_gate_reject"):
         reasons.append(asset.get("microstructure_gate_reason") or "Gagal Microstructure Hard Gate")
 
@@ -4394,6 +4454,12 @@ def calc_conviction_index(asset: dict[str, Any]) -> float:
             asym_base += 3.0
         elif float(obi_d) <= -0.45:
             asym_base -= 3.0
+    cgw_v = asset.get("cgw_vol_reversal")
+    if cgw_v is not None:
+        asym_base += max(-3.0, min(5.0, float(cgw_v) * 0.65))
+    ar_bps_c = asset.get("ar_spread_21d_bps")
+    if ar_bps_c is not None and float(ar_bps_c) <= 100.0:
+        asym_base += 2.0
 
     asym_score = max(0.0, min(100.0, asym_base))
     return round(0.45 * tot_score + 0.35 * post_win + 0.20 * asym_score, 2)
@@ -4625,9 +4691,14 @@ def analyze_asset(
     bull_div = detect_bullish_divergence(closes_closed, lows_closed, rsi_closed_series)
     sr = calc_support_resistance(highs_closed, lows_closed, closes_closed, qvols_closed)
 
+    cfg = config or DEFAULT_CONFIG
     cvd_metrics = calc_spot_cvd_metrics(closed_k1d)
     sfp_metrics = calc_wyckoff_sfp(closed_k1d)
     cmf_amihud = calc_cmf_and_amihud(closed_k1d)
+    ar_cgw_metrics = calc_abdi_ranaldo_and_cgw(
+        closed_k1d,
+        max_spread_bps=float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"])),
+    )
     avwap_metrics = calc_anchored_vwap(highs_closed, lows_closed, closes_closed, qvols_closed)
     poc_metrics = calc_poc_migration_and_avwap_band(highs_closed, lows_closed, closes_closed, qvols_closed)
     adx_bbw = calc_adx_and_bbw(highs_closed, lows_closed, closes_closed)
@@ -4637,7 +4708,6 @@ def analyze_asset(
     ewma_metrics = calc_ewma_vol_clustering(closes_closed)
     vol_cone_metrics = calc_realized_vol_cone(closes_closed)
     conformal_metrics = calc_conformal_price_intervals(highs_closed, lows_closed, closes_closed)
-    cfg = config or DEFAULT_CONFIG
     bt_metrics = run_walk_forward_backtest(
         highs_closed,
         lows_closed,
@@ -4833,6 +4903,7 @@ def analyze_asset(
         **cvd_metrics,
         **sfp_metrics,
         **cmf_amihud,
+        **ar_cgw_metrics,
         **avwap_metrics,
         **poc_metrics,
         **adx_bbw,
@@ -6818,7 +6889,8 @@ def _build_quant_details_lines(items: list[dict[str, Any]], summary_label: str) 
         poc_str = (
             f"POC `{_opt(c.get('poc_migration_pct'), '%')}` (`{c.get('poc_accumulation_shift')}`)<br>"
             f"CapAVWAP `{c.get('avwap_cap_reclaimed')}` • CMF20 `{_opt(c.get('cmf_20d'))}`<br>"
-            f"Amihud30 `{_opt(c.get('amihud_illiq_30d'))}` • CLV `{_opt(c.get('clv_1d'))}` (Exh `{c.get('seller_exhaustion_reclaim')}`)"
+            f"Amihud30 `{_opt(c.get('amihud_illiq_30d'))}` • CLV `{_opt(c.get('clv_1d'))}` (Exh `{c.get('seller_exhaustion_reclaim')}`)<br>"
+            f"AR-CHL `{_opt(c.get('ar_spread_21d_bps'), ' bps')}` • CGW `{_opt(c.get('cgw_vol_reversal'))}` (rVol3 `{_opt(c.get('cgw_rvol_3d'), 'x')}`)"
         )
         bt_str = (
             f"`{_opt(c.get('bt_signals'))}` sigs, EV `{_opt(c.get('bt_expectancy_pct'), '%')}` "
@@ -7183,7 +7255,7 @@ def write_dashboard(
         lines.extend(
             _build_quant_details_lines(
                 top3,
-                f"🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v{SCANNER_VERSION} (GK ISR, Spectral AR, L2 OBI, Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)",
+                f"🔬 Lihat Metrik Kuantitatif Lanjutan Finalis v{SCANNER_VERSION} (Abdi-Ranaldo CHL, CGW VolRev, GK ISR, Spectral AR, L2 OBI, Conviction, Regime EV, FlushRes, CLV, 4H BOS, P/F, CMF20, Amihud30D, Kalman, 1W R:R, CS-Alpha, HMM, Vol Cone, Conformal, HRP, VPIN, DSR, FF3)",
             )
         )
     else:
@@ -7321,6 +7393,7 @@ def write_dashboard(
         "- **`Wyckoff SFP & TTM Squeeze`:** `SFP` mendeteksi sapuan stop-loss di bawah low 30 hari yang langsung direbut kembali oleh pembeli; `TTM Squeeze` menandai ledakan volatilitas naik setelah fase kompresi sempit (`BB < KC`).",
         "- **`FF3 Alpha, CS-Alpha & DSR`:** `FF3 Alpha` dan `CS-Alpha` mengukur kelebihan performa lintas-koin bebas bias korelasi BTC; `DSR` mencegah overfitting; `Politis-Romano Block Bootstrap` & `Bayes 4-Bucket` meredam inflasi sinyal kembar; `Estimasi OU` (`No Auto-TS`) memandu durasi pantulan tanpa jual paksa otomatis.",
         "- **`Fundamental P/F, CMF20, Amihud & Kalman:`** `P/F` menilai kewajaran valuasi terhadap agregat fee nyata (`parentProtocol`); `CMF20` menangkap absorpsi order *limit bid* pasif; `Amihud30D` mengukur dampak harga per `$1M`; `Kalman Slope` melacak kecepatan tren log-harga adaptif + struktur `1W` EMA20.",
+        "- **`Abdi-Ranaldo CHL & CGW VolRev`:** `AR-CHL` (Abdi & Ranaldo, *RFS* 2017) mengestimasi spread efektif harian dari harga Close-High-Low untuk memblokir aset berlikuiditas ekstrem (`>=250 bps`); `CGW` (Campbell–Grossman–Wang, *QJE* 1993) mengidentifikasi koreksi bervolume tinggi (kapitulasi likuidasi) yang cenderung memantul lebih kuat.",
         "- **`Turbulence Index & Tail Corr`:** Mengukur guncangan korelasi lintas aset saat pasar panik; jika memuncak, sistem memangkas porsi beli baru otomatis.",
         "",
         "</details>",
@@ -8902,6 +8975,40 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
                 scc = math.sqrt(max(1e-12, run_cc / 14.0))
                 isr14[k] = min(3.0, sgk / scc)
 
+    # O(N) sliding-window Abdi-Ranaldo (2017, RFS) 21D CHL spread (bps) & Campbell-Grossman-Wang (1993, QJE) Vol-Reversal
+    ar_spread_21d: list[float | None] = [None] * n
+    cgw_interaction: list[float | None] = [None] * n
+    if has_real_ohlc and n >= 22:
+        eta_arr: list[float | None] = [
+            0.5 * (math.log(highs[k]) + math.log(lows[k])) if (highs[k] > 0.0 and lows[k] > 0.0) else None
+            for k in range(n)
+        ]
+        ln_c_arr: list[float | None] = [math.log(closes[k]) if closes[k] > 0.0 else None for k in range(n)]
+        ar_day: list[float] = [0.0] * n
+        for k in range(1, n):
+            if ln_c_arr[k - 1] is not None and eta_arr[k - 1] is not None and eta_arr[k] is not None:
+                prod_ar = (ln_c_arr[k - 1] - eta_arr[k - 1]) * (ln_c_arr[k - 1] - eta_arr[k])
+                ar_day[k] = 2.0 * math.sqrt(max(0.0, prod_ar)) * 10000.0
+        run_ar = 0.0
+        for k in range(n):
+            run_ar += ar_day[k]
+            if k >= 21:
+                run_ar -= ar_day[k - 21]
+            if k >= 21:
+                ar_spread_21d[k] = run_ar / 21.0
+
+        run_v30 = 0.0
+        for k in range(n):
+            run_v30 += qvols[k]
+            if k >= 30:
+                run_v30 -= qvols[k - 30]
+            if k >= 30 and run_v30 > 0.0 and closes[k - 3] > 0.0 and closes[k] > 0.0:
+                v30_avg = run_v30 / 30.0
+                v3_avg = (qvols[k] + qvols[k - 1] + qvols[k - 2]) / 3.0
+                rvol3 = v3_avg / v30_avg
+                r3_pct = math.log(closes[k] / closes[k - 3]) * 100.0
+                cgw_interaction[k] = (-r3_pct) * math.log(max(0.25, rvol3))
+
     return {
         "opens": opens,
         "highs": highs,
@@ -8918,6 +9025,8 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "clv": clv_arr,
         "ret1d": ret1d_arr,
         "isr14": isr14,
+        "ar_spread_21d": ar_spread_21d,
+        "cgw_interaction": cgw_interaction,
         "len": n,
     }
 
@@ -8950,6 +9059,8 @@ def _align_klines_chronologically(
             "clv": pre["clv"][idx],
             "ret1d": pre["ret1d"][idx],
             "isr14": pre["isr14"][idx],
+            "ar_spread_21d": pre["ar_spread_21d"][idx],
+            "cgw_interaction": pre["cgw_interaction"][idx],
         }
 
     has_ts = all("open_time" in rows[-1] for rows in non_empty.values())
@@ -9101,6 +9212,8 @@ def run_portfolio_walk_forward_backtest(
     cb_alloc_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
     gk_isr_thresh = float(cfg.get("gk_isr_threshold", 1.30))
     gk_isr_mult = float(cfg.get("gk_isr_alloc_multiplier", 0.80))
+    max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
+    cgw_rank_w = float(cfg.get("cgw_reversal_rank_weight", DEFAULT_CONFIG["cgw_reversal_rank_weight"]))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
@@ -9137,6 +9250,7 @@ def run_portfolio_walk_forward_backtest(
     symbol_pnl: dict[str, float] = {}
     sym_trade_rets: dict[str, list[float]] = {s: [] for s in tradable_syms}
     causal_ev_blocked = 0
+    ar_spread_blocked = 0
     circuit_breaker_days = 0
     tp1_hits = 0
     tp2_hits = 0
@@ -9434,13 +9548,19 @@ def run_portfolio_walk_forward_backtest(
             primary = rsi_t <= 38.0 and close_t <= float(low20_t) * 1.06
             secondary = 38.0 < rsi_t <= 42.0 and close_t <= float(low20_t) * 1.035 and close_t > prev_c
             if primary or secondary:
+                ar_sp_t = bar.get("ar_spread_21d")
+                if max_ar_bps > 0.0 and ar_sp_t is not None and float(ar_sp_t) >= max_ar_bps:
+                    ar_spread_blocked += 1
+                    continue
                 cmf_t = float(bar.get("cmf20") or 0.0)
                 am_t = float(bar.get("amihud30") or 0.0)
                 clv_t = float(bar.get("clv") or 0.0)
                 has_vol = cmf_t != 0.0 or am_t != 0.0
                 rel_res = ((float(bar.get("ret1d") or 0.0) - btc_ret) * 100.0) if btc_bar is not None else 0.0
                 reclaim_bonus = (2.5 * clv_t + max(-2.0, min(3.0, rel_res * 0.4))) if has_vol else 0.0
-                prio = (38.0 - float(rsi_t)) + 6.0 * cmf_t - min(2.5, am_t * 1.5) + reclaim_bonus
+                cgw_t = bar.get("cgw_interaction")
+                cgw_bonus = max(-3.0, min(3.0, float(cgw_t) * cgw_rank_w)) if (has_vol and cgw_t is not None and cgw_rank_w > 0.0) else 0.0
+                prio = (38.0 - float(rsi_t)) + 6.0 * cmf_t - min(2.5, am_t * 1.5) + reclaim_bonus + cgw_bonus
                 cands.append((prio, sym, bar))
 
         cands.sort(reverse=True)
@@ -9582,7 +9702,7 @@ def run_portfolio_walk_forward_backtest(
     cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl}",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
@@ -9610,6 +9730,7 @@ def run_portfolio_walk_forward_backtest(
         "stopped_out_count": stop_exits,
         "time_stop_exits": time_exits,
         "causal_ev_blocked": causal_ev_blocked,
+        "ar_spread_blocked": ar_spread_blocked,
         "circuit_breaker_days": circuit_breaker_days,
         "total_fees_paid_usd": round(fees_paid, 2),
         "total_slippage_paid_usd": round(slippage_paid, 2),
@@ -9649,6 +9770,7 @@ def run_cpcv_pbo_audit(
     entry_slip = max(0.0, float(cfg.get("backtest_entry_slippage_bps", 10.0))) / 10000.0
     sl_slip = max(0.0, float(cfg.get("backtest_sl_slippage_bps", 25.0))) / 10000.0
     max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
+    max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
     n_bars = len(timeline)
@@ -9775,6 +9897,9 @@ def run_cpcv_pbo_audit(
                 if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0 or close_t <= 0:
                     continue
                 if float(rsi_t) <= rsi_max and close_t <= float(low20_t) * low20_mult:
+                    ar_sp_c = bar.get("ar_spread_21d")
+                    if max_ar_bps > 0.0 and ar_sp_c is not None and float(ar_sp_c) >= max_ar_bps:
+                        continue
                     cands.append((rsi_max - float(rsi_t), sym, bar))
             cands.sort(reverse=True)
             pending_p = [(sym, float(bar["atr"])) for _, sym, bar in cands]
@@ -9909,7 +10034,7 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         f"- **Model Eksekusi Realistis:** `{res.get('execution_model')}`",
         f"- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{_f_pct(res.get('net_roi_pct'))}`, CAGR `{_f_pct(res.get('cagr_pct'))}`)",
         f"- **Risk-Adjusted & Signifikansi:** `MaxDD {_f_pct(res.get('max_drawdown_pct'))}` | `Ulcer {res.get('ulcer_index')}` | `Calmar {_f_num(res.get('calmar_ratio'))}` | `Sharpe {_f_num(res.get('sharpe_ratio'))}` (`t={_f_num(res.get('sharpe_t_stat'))}`, `PSR {res.get('probabilistic_sharpe_pct')}%`) | `True Sortino {_f_num(res.get('sortino_ratio'))}` | `Profit Factor {res.get('profit_factor')}`",
-        f"- **Statistik Trade & Biaya:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | `Avg Hold {res.get('avg_hold_days')}d` | `Avg Capital Deployed {res.get('avg_deployed_pct')}%` | Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` • Slippage `${res.get('total_slippage_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` • DD Circuit Breaker aktif: `{res.get('circuit_breaker_days', 0)}` hari",
+        f"- **Statistik Trade & Biaya:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | `Avg Hold {res.get('avg_hold_days')}d` | `Avg Capital Deployed {res.get('avg_deployed_pct')}%` | Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` • Slippage `${res.get('total_slippage_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` • AR-CHL Spread Gate: `{res.get('ar_spread_blocked', 0)}` • DD Circuit Breaker aktif: `{res.get('circuit_breaker_days', 0)}` hari",
         f"- **Breakdown Exit:** `TP1 Parsial {res.get('tp1_partial_hits')}` • `TP2 Penuh {res.get('tp2_full_hits')}` • `Trailing Profit {res.get('trailing_profit_exits')}` • `Breakeven {res.get('breakeven_exits')}` • `Stop-Loss {res.get('stopped_out_count')}` • `Time-Stop {res.get('time_stop_exits')}`",
         f"- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ {_f_pct(boot.get('roi_lo_pct'))} , {_f_pct(boot.get('roi_hi_pct'))} ]` | Sharpe `[ {_f_num(boot.get('sharpe_lo'))} , {_f_num(boot.get('sharpe_hi'))} ]` | Tail 95% MaxDD `{_f_pct(boot.get('max_dd_worst_95_pct'))}`",
         f"- **Kontributor PnL Terbesar:** {contrib_str}",

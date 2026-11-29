@@ -3519,7 +3519,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 res = ms.generate_portfolio_backtest_artifacts(kmap, config=ms.DEFAULT_CONFIG, dry_run=False, quiet=True)
                 self.assertTrue(ms.PORTFOLIO_BACKTEST_MD_PATH.exists())
                 self.assertTrue(ms.PORTFOLIO_BACKTEST_JSON_PATH.exists())
-                self.assertIn("Quant Science v11.4", ms.PORTFOLIO_BACKTEST_MD_PATH.read_text(encoding="utf-8"))
+                self.assertIn(f"Quant Science v{ms.SCANNER_VERSION}", ms.PORTFOLIO_BACKTEST_MD_PATH.read_text(encoding="utf-8"))
                 self.assertIsNotNone(res.get("cpcv_pbo_audit"))
             finally:
                 ms.PORTFOLIO_BACKTEST_MD_PATH, ms.PORTFOLIO_BACKTEST_JSON_PATH = orig_md, orig_js
@@ -3640,6 +3640,107 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         finally:
             ms.fetch_binance_klines = orig_fetch
             ms.run_walk_forward_backtest = orig_bt
+
+    def test_v1150_abdi_ranaldo_chl_spread_and_cgw_volume_reversal(self):
+        # 1. Abdi & Ranaldo (2017, RFS) causal 21D CHL effective spread: tight liquid bars vs wide illiquid bounce
+        tight_bars = [
+            {"open": 100.0, "high": 100.6, "low": 99.4, "close": 100.1 if i % 2 == 0 else 99.9, "quote_volume": 50_000_000.0}
+            for i in range(35)
+        ]
+        res_tight = ms.calc_abdi_ranaldo_and_cgw(tight_bars, max_spread_bps=250.0)
+        self.assertIsNotNone(res_tight["ar_spread_21d_bps"])
+        self.assertLess(res_tight["ar_spread_21d_bps"], 100.0)
+        self.assertFalse(res_tight["ar_spread_illiquid_alert"])
+
+        # Alternating bid-ask close bounces near high/low with wide mid-range shift -> wide CHL effective spread
+        wide_bars = [
+            {
+                "open": 100.0,
+                "high": 112.0 if i % 2 == 0 else 101.0,
+                "low": 99.0 if i % 2 == 0 else 88.0,
+                "close": 111.5 if i % 2 == 0 else 88.5,
+                "quote_volume": 10_000_000.0,
+            }
+            for i in range(35)
+        ]
+        res_wide = ms.calc_abdi_ranaldo_and_cgw(wide_bars, max_spread_bps=250.0)
+        self.assertIsNotNone(res_wide["ar_spread_21d_bps"])
+        self.assertGreaterEqual(res_wide["ar_spread_21d_bps"], 250.0)
+        self.assertTrue(res_wide["ar_spread_illiquid_alert"])
+
+        # Eligibility gate must reject assets tripping ar_spread_illiquid_alert
+        elig_rej = ms.evaluate_trade_eligibility(
+            {
+                "rsi_1d_closed": 34.0,
+                "zscore_50d": -1.8,
+                "consensus_count": 3,
+                "posterior_win_prob_pct": 66.0,
+                "max_position_size_pct": 8.0,
+                "ar_spread_21d_bps": res_wide["ar_spread_21d_bps"],
+                "ar_spread_max_bps": 250.0,
+                "ar_spread_illiquid_alert": True,
+            },
+            {"regime": "NORMAL_SPOT_SCAN"},
+        )
+        self.assertFalse(elig_rej["trade_eligible"])
+        self.assertTrue(any("Abdi-Ranaldo" in r for r in elig_rej["eligibility_reject_reasons"]))
+
+        # 2. Campbell, Grossman & Wang (1993, QJE) Volume-Shock Reversal Interaction
+        # High-volume pullback (3x volume on -10% 3-day drop) -> strong positive reversal score & capitulation flag
+        cgw_hi = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "quote_volume": 10_000_000.0}
+            for _ in range(32)
+        ] + [
+            {"open": 98.0, "high": 99.0, "low": 95.0, "close": 96.0, "quote_volume": 30_000_000.0},
+            {"open": 96.0, "high": 96.5, "low": 92.0, "close": 93.0, "quote_volume": 32_000_000.0},
+            {"open": 93.0, "high": 94.0, "low": 89.0, "close": 90.0, "quote_volume": 35_000_000.0},
+        ]
+        # Low-volume bleed (0.4x volume on identical -10% drop) -> negative reversal score (slow drift, no forced liquidation)
+        cgw_lo = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "quote_volume": 10_000_000.0}
+            for _ in range(32)
+        ] + [
+            {"open": 98.0, "high": 99.0, "low": 95.0, "close": 96.0, "quote_volume": 4_000_000.0},
+            {"open": 96.0, "high": 96.5, "low": 92.0, "close": 93.0, "quote_volume": 4_000_000.0},
+            {"open": 93.0, "high": 94.0, "low": 89.0, "close": 90.0, "quote_volume": 4_000_000.0},
+        ]
+        r_hi = ms.calc_abdi_ranaldo_and_cgw(cgw_hi)
+        r_lo = ms.calc_abdi_ranaldo_and_cgw(cgw_lo)
+        self.assertGreater(r_hi["cgw_vol_reversal"], 4.0)
+        self.assertTrue(r_hi["cgw_capitulation_reversal"])
+        self.assertLess(r_lo["cgw_vol_reversal"], 0.0)
+        self.assertFalse(r_lo["cgw_capitulation_reversal"])
+
+        # Conviction index ranks high-volume capitulation bounce + tight CHL spread higher than low-volume bleed
+        base_asset = {"scores": {"total": 70.0}, "posterior_win_prob_pct": 65.0, "bt_expectancy_pct": 5.0, "struct_rr_ratio": 2.0, "mc_cvar_95_pct": -22.0}
+        c_hi = ms.calc_conviction_index({**base_asset, "cgw_vol_reversal": r_hi["cgw_vol_reversal"], "ar_spread_21d_bps": 85.0})
+        c_lo = ms.calc_conviction_index({**base_asset, "cgw_vol_reversal": r_lo["cgw_vol_reversal"], "ar_spread_21d_bps": 190.0})
+        self.assertGreater(c_hi, c_lo)
+
+        # 3. Portfolio backtest parity exposes ar_spread_blocked & execution_model tags
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 220):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.996, 4),
+                    "high": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 1.036, 4),
+                    "low": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.964, 4),
+                    "close": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)), 4),
+                    "quote_volume": 40_000_000.0,
+                    "taker_buy_quote": 21_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        bt = ms.run_portfolio_walk_forward_backtest(
+            {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.4)},
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertIn("Abdi-Ranaldo CHL", bt["execution_model"])
+        self.assertIn("CGW VolRev", bt["execution_model"])
+        self.assertIn("ar_spread_blocked", bt)
 
 
 if __name__ == "__main__":
