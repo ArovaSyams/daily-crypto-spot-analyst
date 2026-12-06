@@ -47,7 +47,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "11.5.0"
+SCANNER_VERSION = "11.5.1"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -56,6 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "version": SCANNER_VERSION,
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
+    "dca_freeze_on_macro_block": True,
     "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
@@ -6020,6 +6021,8 @@ def evaluate_portfolio(
     assets_by_sym: dict[str, dict[str, Any]],
     paper_wallet: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
+    freeze_dca: bool = False,
+    freeze_reason: str = "",
 ) -> tuple[list[dict[str, Any]], list[str], set[str], bool]:
     """Audit positions, run virtual $10,000 DCA/partial-TP/trailing-stop simulation, and emit alerts."""
     cfg = config or DEFAULT_CONFIG
@@ -6082,7 +6085,25 @@ def evaluate_portfolio(
             and not tp1_triggered_now
             and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED"}
         ):
-            if _maybe_fill_paper_dca(
+            if freeze_dca:
+                filled_now = set(pos.get("tranches_filled") or [1])
+                probe_px = (
+                    min(float(live_price), float(live["low_24h"]))
+                    if (live_price is not None and age_days >= 1 and live.get("low_24h") is not None)
+                    else live_price
+                )
+                touched_unfilled = False
+                if probe_px is not None:
+                    for idx_f, key_f in ((2, "dca_tranche_2"), (3, "dca_tranche_3")):
+                        rng_f = pos.get(key_f)
+                        if idx_f not in filled_now and isinstance(rng_f, list) and len(rng_f) == 2 and float(probe_px) <= float(rng_f[1]):
+                            touched_unfilled = True
+                            break
+                if touched_unfilled:
+                    pos_alerts.append(
+                        f"[DCA FREEZE - {sym}] Pengisian otomatis DCA Tranche 2/3 ditunda sementara ({freeze_reason or 'MACRO_BLOCK'}) — anti-catch-falling-knife."
+                    )
+            elif _maybe_fill_paper_dca(
                 today,
                 pos,
                 live_price,
@@ -7323,6 +7344,7 @@ def write_dashboard(
                 "[TIME-STAGNATION INFO",
                 "[AUTO-PAPER",
                 "[PAPER SIM",
+                "[DCA FREEZE",
                 "[MACRO ALERT",
                 "[MACRO CALENDAR STALE",
                 "[SYSTEMIC COUPLING",
@@ -8437,8 +8459,20 @@ def run_scan(
     for a in assets:
         a.update(evaluate_trade_eligibility(a, macro_status))
 
+    macro_blocked_now = bool(
+        macro_status.get("macro_blackout")
+        or macro_status.get("market_overheated")
+        or macro_status.get("btc_risk_off")
+    )
+    dca_freeze_active = bool(config.get("dca_freeze_on_macro_block", True) and macro_blocked_now)
     audited_positions, radar_alerts, cooldown_symbols, state_changed = evaluate_portfolio(
-        today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+        today,
+        watchlist,
+        assets_by_sym,
+        paper_wallet=paper_wallet,
+        config=config,
+        freeze_dca=dca_freeze_active,
+        freeze_reason=str(macro_status.get("regime") or "MACRO_BLOCK"),
     )
     telemetry = compute_portfolio_telemetry(audited_positions)
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
@@ -9214,6 +9248,7 @@ def run_portfolio_walk_forward_backtest(
     gk_isr_mult = float(cfg.get("gk_isr_alloc_multiplier", 0.80))
     max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
     cgw_rank_w = float(cfg.get("cgw_reversal_rank_weight", DEFAULT_CONFIG["cgw_reversal_rank_weight"]))
+    dca_freeze_on_macro = bool(cfg.get("dca_freeze_on_macro_block", DEFAULT_CONFIG["dca_freeze_on_macro_block"]))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
@@ -9251,7 +9286,9 @@ def run_portfolio_walk_forward_backtest(
     sym_trade_rets: dict[str, list[float]] = {s: [] for s in tradable_syms}
     causal_ev_blocked = 0
     ar_spread_blocked = 0
+    dca_frozen_count = 0
     circuit_breaker_days = 0
+    prev_macro_blocked = False
     tp1_hits = 0
     tp2_hits = 0
     trailing_exits = 0
@@ -9398,20 +9435,25 @@ def run_portfolio_walk_forward_backtest(
                 tp1_hits += 1
                 tp1_just_hit = True
             elif not p["tp1_hit"]:
-                # C. Intraday DCA T2 / T3 limit fills before TP1 (0 slippage on resting limit bids)
-                for idx_t, lvl, frac in ((2, p["dca2"], 0.35), (3, p["dca3"], 0.25)):
-                    if idx_t not in p["filled"] and lvl > p["active_sl"] and low_t <= lvl:
-                        t_usd = p["budget_usd"] * frac
-                        t_fee = t_usd * fee_side
-                        if cash >= (t_usd + t_fee):
-                            cash -= t_usd + t_fee
-                            fees_paid += t_fee
-                            add_sh = t_usd / lvl
-                            p["shares"] += add_sh
-                            p["cost_rem"] += t_usd + t_fee
-                            p["max_invested"] += t_usd + t_fee
-                            p["avg_entry"] = p["cost_rem"] / p["shares"]
-                            p["filled"].append(idx_t)
+                # C. Intraday DCA T2 / T3 limit fills before TP1 (frozen on macro_blocked crash days when enabled)
+                if dca_freeze_on_macro and prev_macro_blocked:
+                    for idx_t, lvl, _ in ((2, p["dca2"], 0.35), (3, p["dca3"], 0.25)):
+                        if idx_t not in p["filled"] and lvl > p["active_sl"] and low_t <= lvl:
+                            dca_frozen_count += 1
+                else:
+                    for idx_t, lvl, frac in ((2, p["dca2"], 0.35), (3, p["dca3"], 0.25)):
+                        if idx_t not in p["filled"] and lvl > p["active_sl"] and low_t <= lvl:
+                            t_usd = p["budget_usd"] * frac
+                            t_fee = t_usd * fee_side
+                            if cash >= (t_usd + t_fee):
+                                cash -= t_usd + t_fee
+                                fees_paid += t_fee
+                                add_sh = t_usd / lvl
+                                p["shares"] += add_sh
+                                p["cost_rem"] += t_usd + t_fee
+                                p["max_invested"] += t_usd + t_fee
+                                p["avg_entry"] = p["cost_rem"] / p["shares"]
+                                p["filled"].append(idx_t)
 
             # D. Final TP2 runner exit (disallow same-bar TP1+TP2 fill under pessimistic ordering)
             if p["tp1_hit"] and (not tp1_just_hit) and high_t >= p["tp2"] and p["shares"] > 0.0:
@@ -9515,6 +9557,8 @@ def run_portfolio_walk_forward_backtest(
                 macro_blocked = True
             if btc_ema50 and btc_rv14 is not None and btc_c < float(btc_ema50) and float(btc_rv14) >= 55.0:
                 btc_stress_mult = 0.55
+
+        prev_macro_blocked = macro_blocked
 
         # 4. Scan end-of-day signals and queue for Next-Bar Open[t+1] execution
         if macro_blocked or len(open_pos) >= max_pos or t >= n_bars - 2:
@@ -9701,8 +9745,9 @@ def run_portfolio_walk_forward_backtest(
 
     cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
+    dca_lbl = " | Macro-Aware DCA Freeze" if dca_freeze_on_macro else ""
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
@@ -9731,6 +9776,7 @@ def run_portfolio_walk_forward_backtest(
         "time_stop_exits": time_exits,
         "causal_ev_blocked": causal_ev_blocked,
         "ar_spread_blocked": ar_spread_blocked,
+        "dca_frozen_count": dca_frozen_count,
         "circuit_breaker_days": circuit_breaker_days,
         "total_fees_paid_usd": round(fees_paid, 2),
         "total_slippage_paid_usd": round(slippage_paid, 2),
@@ -10034,7 +10080,7 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         f"- **Model Eksekusi Realistis:** `{res.get('execution_model')}`",
         f"- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`${res.get('initial_capital_usd', 10000):,.2f}`** → **`${res.get('final_equity_usd', 10000):,.2f}`** (`{_f_pct(res.get('net_roi_pct'))}`, CAGR `{_f_pct(res.get('cagr_pct'))}`)",
         f"- **Risk-Adjusted & Signifikansi:** `MaxDD {_f_pct(res.get('max_drawdown_pct'))}` | `Ulcer {res.get('ulcer_index')}` | `Calmar {_f_num(res.get('calmar_ratio'))}` | `Sharpe {_f_num(res.get('sharpe_ratio'))}` (`t={_f_num(res.get('sharpe_t_stat'))}`, `PSR {res.get('probabilistic_sharpe_pct')}%`) | `True Sortino {_f_num(res.get('sortino_ratio'))}` | `Profit Factor {res.get('profit_factor')}`",
-        f"- **Statistik Trade & Biaya:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | `Avg Hold {res.get('avg_hold_days')}d` | `Avg Capital Deployed {res.get('avg_deployed_pct')}%` | Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` • Slippage `${res.get('total_slippage_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` • AR-CHL Spread Gate: `{res.get('ar_spread_blocked', 0)}` • DD Circuit Breaker aktif: `{res.get('circuit_breaker_days', 0)}` hari",
+        f"- **Statistik Trade & Biaya:** `{res.get('total_trades')}` trade selesai | `Win Rate {res.get('win_rate_pct')}%` | `Avg Hold {res.get('avg_hold_days')}d` | `Avg Capital Deployed {res.get('avg_deployed_pct')}%` | Fee `${res.get('total_fees_paid_usd', 0.0):,.2f}` • Slippage `${res.get('total_slippage_paid_usd', 0.0):,.2f}` | Disaring Causal EV<0 (`n≥3`): `{res.get('causal_ev_blocked', 0)}` • AR-CHL Spread Gate: `{res.get('ar_spread_blocked', 0)}` • DCA Freeze: `{res.get('dca_frozen_count', 0)}` • DD Circuit Breaker aktif: `{res.get('circuit_breaker_days', 0)}` hari",
         f"- **Breakdown Exit:** `TP1 Parsial {res.get('tp1_partial_hits')}` • `TP2 Penuh {res.get('tp2_full_hits')}` • `Trailing Profit {res.get('trailing_profit_exits')}` • `Breakeven {res.get('breakeven_exits')}` • `Stop-Loss {res.get('stopped_out_count')}` • `Time-Stop {res.get('time_stop_exits')}`",
         f"- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ {_f_pct(boot.get('roi_lo_pct'))} , {_f_pct(boot.get('roi_hi_pct'))} ]` | Sharpe `[ {_f_num(boot.get('sharpe_lo'))} , {_f_num(boot.get('sharpe_hi'))} ]` | Tail 95% MaxDD `{_f_pct(boot.get('max_dd_worst_95_pct'))}`",
         f"- **Kontributor PnL Terbesar:** {contrib_str}",
@@ -10345,12 +10391,16 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         lows = [float(c["low"]) for c in closed]
         closes = [float(c["close"]) for c in closed]
         atr_v = calc_atr(highs[-20:], lows[-20:], closes[-20:], 14)
+        prev_low20 = min(lows[-21:-1]) if len(lows) >= 21 else (min(lows) if lows else None)
+        ret1d = ((closes[-1] - closes[-2]) / closes[-2]) if len(closes) >= 2 and closes[-2] > 0 else 0.0
         return sym, {
             "symbol": sym,
             "price": float(k1d[-1]["close"]),
             "closed_1d_close": float(closed[-1]["close"]),
             "low_24h": float(k1d[-1]["low"]),
             "high_24h": float(k1d[-1]["high"]),
+            "prev_low20": prev_low20,
+            "ret1d": ret1d,
             "atr_14": round(atr_v, 4) if atr_v is not None else None,
             "orderbook": ob,
             "bullish_divergence": False,
@@ -10360,8 +10410,26 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         for sym, rec in pool.map(_fetch_mini, sorted(targets)):
             assets_by_sym[sym] = rec
 
+    btc_mon = assets_by_sym.get("BTC") or {}
+    btc_mon_close = btc_mon.get("closed_1d_close")
+    btc_mon_l20 = btc_mon.get("prev_low20")
+    btc_mon_drop = float(btc_mon.get("ret1d") or 0.0)
+    latest_mon = load_json(LATEST_SCAN_PATH, {})
+    latest_reg = str((latest_mon.get("macro_status") or {}).get("regime") or "")
+    mon_macro_blocked = bool(
+        latest_reg in {"EXTREME_RISK_OFF", "MACRO_EVENT_BLACKOUT", "OVERHEATED_BULL_PEAK"}
+        or btc_mon_drop <= -0.05
+        or (btc_mon_close is not None and btc_mon_l20 is not None and float(btc_mon_close) < float(btc_mon_l20))
+    )
+    mon_freeze_dca = bool(config.get("dca_freeze_on_macro_block", True) and mon_macro_blocked)
     audited_positions, radar_alerts, _, state_changed = evaluate_portfolio(
-        today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+        today,
+        watchlist,
+        assets_by_sym,
+        paper_wallet=paper_wallet,
+        config=config,
+        freeze_dca=mon_freeze_dca,
+        freeze_reason=(latest_reg if latest_reg in {"EXTREME_RISK_OFF", "MACRO_EVENT_BLACKOUT", "OVERHEATED_BULL_PEAK"} else "BTC_RISK_OFF"),
     )
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
     heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat_cfg)

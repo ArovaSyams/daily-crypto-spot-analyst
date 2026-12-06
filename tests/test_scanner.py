@@ -3742,6 +3742,88 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("CGW VolRev", bt["execution_model"])
         self.assertIn("ar_spread_blocked", bt)
 
+    def test_v1151_macro_aware_dca_freeze_live_and_backtest(self):
+        # 1. Live evaluate_portfolio freezes DCA T2/T3 on macro block while preserving SL protection
+        today = date(2026, 12, 5)
+        wallet = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 9600.0,
+            "realized_profit_usd": 0.0,
+            "realized_loss_usd": 0.0,
+            "net_realized_pnl_usd": 0.0,
+            "total_fees_paid_usd": 0.0,
+            "trade_history": [],
+            "equity_curve": [],
+        }
+        pos = {
+            "id": "2026-12-01-SOL",
+            "date_added": "2026-12-01",
+            "symbol": "SOL",
+            "name": "Solana",
+            "status": "PAPER_TRACKED",
+            "reference_spot_price": 100.0,
+            "blended_dca_target": 95.0,
+            "dca_tranche_1": [98.0, 101.0],
+            "dca_tranche_2": [92.0, 95.0],
+            "dca_tranche_3": [86.0, 90.0],
+            "cut_loss": 80.0,
+            "tp1": 120.0,
+            "tp2": 140.0,
+            "sim_initialized": True,
+            "sim_budget_usd": 1000.0,
+            "tranches_filled": [1],
+            "invested_usd": 400.0,
+            "cost_basis_remaining_usd": 400.0,
+            "total_qty_bought": 4.0,
+            "remaining_qty": 4.0,
+            "avg_entry_price": 100.0,
+            "realized_pnl_usd": 0.0,
+            "tp1_partial_executed": False,
+        }
+        wl = {"positions": [pos]}
+        # Price drops into T2+T3 zone ($88) during EXTREME_RISK_OFF (still above SL $80)
+        assets_map = {"SOL": {"price": 88.0, "closed_1d_close": 89.0, "low_24h": 87.0, "high_24h": 92.0}}
+        _, alerts, _, changed = ms.evaluate_portfolio(
+            today, wl, assets_map, paper_wallet=wallet, freeze_dca=True, freeze_reason="EXTREME_RISK_OFF"
+        )
+        self.assertEqual(pos["tranches_filled"], [1])
+        self.assertEqual(wallet["cash_balance_usd"], 9600.0)
+        self.assertTrue(any("[DCA FREEZE - SOL]" in a for a in alerts))
+        self.assertFalse(changed)
+
+        # Cut-Loss MUST still execute even when freeze_dca=True
+        assets_sl = {"SOL": {"price": 78.0, "closed_1d_close": 78.0, "low_24h": 77.0, "high_24h": 82.0}}
+        _, alerts_sl, _, changed_sl = ms.evaluate_portfolio(
+            today, wl, assets_sl, paper_wallet=wallet, freeze_dca=True, freeze_reason="EXTREME_RISK_OFF"
+        )
+        self.assertEqual(pos["status"], "STOPPED_OUT")
+        self.assertTrue(changed_sl)
+        self.assertTrue(any("STOPPED_OUT" in a for a in alerts_sl))
+
+        # 2. Portfolio backtest parity exposes dca_frozen_count & Macro-Aware DCA Freeze tag
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 220):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.996, 4),
+                    "high": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 1.036, 4),
+                    "low": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)) * 0.964, 4),
+                    "close": round(px * (1.0 + 0.14 * math.sin(t * 0.22 + ph)), 4),
+                    "quote_volume": 40_000_000.0,
+                    "taker_buy_quote": 21_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        bt = ms.run_portfolio_walk_forward_backtest(
+            {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.4)},
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertIn("Macro-Aware DCA Freeze", bt["execution_model"])
+        self.assertIn("dca_frozen_count", bt)
+
 
 if __name__ == "__main__":
     unittest.main()
