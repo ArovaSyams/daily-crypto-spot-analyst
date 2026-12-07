@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Quant Science v12.0 — Institutional Dual-Engine Portfolio (Trend-Breakout Donchian/Chandelier + Orthogonal 4-Pillar Dip-Reversion):
-Sleeve 1 Trend-Breakout (Donchian 20D High Breakout + Chuck LeBeau Chandelier Exit 22D/3.0xATR + Abdi-Ranaldo CHL <250bps),
-Sleeve 2 Dip-Reversion: Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
+"""Quant Science v12.1 — Institutional Dual-Engine Portfolio (6T+2D Isolated-Heat Trend-Breakout + BTC>EMA50 Dip-Reversion):
+Sleeve 1 Trend-Breakout (6 slots, Donchian 20D High Breakout + Chuck LeBeau Chandelier Exit 22D/3.0xATR + Abdi-Ranaldo CHL <250bps),
+Sleeve 2 Dip-Reversion (2 slots, Isolated 3.0% Heat Cap + BTC > EMA50 Regime Gate): Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
 Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Campbell-Grossman-Wang Volume-Shock Reversal, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, Abdi-Ranaldo 21D CHL Effective Spread, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
-Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, CPCV/PBO, Deflated Sharpe & OU Horizon).
+Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, Trend-Breakout CPCV/PBO Parameter Plateau Audit, Deflated Sharpe & OU Horizon).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.0.0"
+SCANNER_VERSION = "12.1.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -59,8 +59,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_paper_top_n": 1,
     "dca_freeze_on_macro_block": True,
     "dual_engine_enabled": True,
-    "trend_sleeve_max_slots": 5,
-    "dip_sleeve_max_slots": 3,
+    "trend_sleeve_max_slots": 6,
+    "dip_sleeve_max_slots": 2,
+    "isolated_sleeve_heat": True,
+    "dip_sleeve_max_heat_pct": 3.0,
+    "dip_require_btc_above_ema50": True,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
@@ -4076,8 +4079,9 @@ def _compute_active_heat_and_sectors(
     watchlist: dict[str, Any],
     init_cap: float = 10000.0,
     max_heat: float = 10.0,
+    dip_max_heat: float = 3.0,
 ) -> dict[str, Any]:
-    """Compute live dollar-at-risk portfolio heat, sector counts, and active symbols for open virtual positions."""
+    """Compute live dollar-at-risk portfolio heat (total & isolated per-sleeve), sector counts, and active symbols."""
     active_positions = [
         p
         for p in watchlist.get("positions", [])
@@ -4086,6 +4090,8 @@ def _compute_active_heat_and_sectors(
     ]
     sector_counts: dict[str, int] = {}
     heat_used = 0.0
+    trend_heat_used = 0.0
+    dip_heat_used = 0.0
     active_syms: list[str] = []
     for p in active_positions:
         sym = (p.get("symbol") or "").upper()
@@ -4108,15 +4114,25 @@ def _compute_active_heat_and_sectors(
         else:
             pos_risk = 1.5
         heat_used += pos_risk
+        if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT":
+            trend_heat_used += pos_risk
+        else:
+            dip_heat_used += pos_risk
     remaining_heat = max(0.0, max_heat - heat_used)
+    dip_remaining_heat = max(0.0, dip_max_heat - dip_heat_used)
     return {
         "active_positions": active_positions,
         "active_symbols": active_syms,
         "sector_counts": sector_counts,
         "current_heat_pct": round(heat_used, 2),
+        "trend_heat_pct": round(trend_heat_used, 2),
+        "dip_heat_pct": round(dip_heat_used, 2),
         "max_heat_pct": round(float(max_heat), 2),
+        "dip_max_heat_pct": round(float(dip_max_heat), 2),
         "remaining_heat_pct": round(remaining_heat, 2),
+        "dip_remaining_heat_pct": round(dip_remaining_heat, 2),
         "heat_capped": bool(remaining_heat <= 0.0),
+        "dip_heat_capped": bool(dip_remaining_heat <= 0.0),
     }
 
 
@@ -4146,12 +4162,18 @@ def apply_portfolio_correlation_and_heat(
 
     init_cap = float((paper_wallet or {}).get("initial_balance_usd", 10000.0))
     max_heat = float(cfg.get("max_portfolio_heat_pct", 10.0))
-    heat_snap = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat)
+    dual_on = bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+    isolated_heat = bool(cfg.get("isolated_sleeve_heat", DEFAULT_CONFIG["isolated_sleeve_heat"])) and dual_on
+    dip_max_heat = float(cfg.get("dip_sleeve_max_heat_pct", DEFAULT_CONFIG["dip_sleeve_max_heat_pct"]))
+    heat_snap = _compute_active_heat_and_sectors(
+        watchlist, init_cap=init_cap, max_heat=max_heat, dip_max_heat=dip_max_heat
+    )
     active_positions = heat_snap["active_positions"]
     sector_counts = heat_snap["sector_counts"]
     active_syms = heat_snap["active_symbols"]
     heat_used = heat_snap["current_heat_pct"]
     remaining_heat = heat_snap["remaining_heat_pct"]
+    eff_dip_remaining_heat = heat_snap["dip_remaining_heat_pct"] if isolated_heat else remaining_heat
 
     by_sym = {a["symbol"]: a for a in assets}
     r2_vals = [a["btc_r2_30d"] for a in assets if not a.get("benchmark") and a.get("btc_r2_30d") is not None]
@@ -4266,8 +4288,8 @@ def apply_portfolio_correlation_and_heat(
             if a.get("max_position_size_pct") is not None:
                 a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * 0.80, 1)
 
-        if remaining_heat < 1.5 and a.get("max_position_size_pct") is not None:
-            a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * (remaining_heat / 1.5), 1)
+        if eff_dip_remaining_heat < 1.5 and a.get("max_position_size_pct") is not None:
+            a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * (eff_dip_remaining_heat / 1.5), 1)
 
         sec = a.get("sector_group") or _sector_for_symbol(a["symbol"])
         sec_cnt = sector_counts.get(sec, 0)
@@ -4337,9 +4359,15 @@ def apply_portfolio_correlation_and_heat(
 
     return {
         "current_heat_pct": round(heat_used, 2),
+        "trend_heat_pct": heat_snap["trend_heat_pct"],
+        "dip_heat_pct": heat_snap["dip_heat_pct"],
         "max_heat_pct": max_heat,
+        "dip_max_heat_pct": dip_max_heat,
         "remaining_heat_pct": round(remaining_heat, 2),
+        "dip_remaining_heat_pct": heat_snap["dip_remaining_heat_pct"],
+        "isolated_sleeve_heat": isolated_heat,
         "heat_capped": heat_snap["heat_capped"],
+        "dip_heat_capped": heat_snap["dip_heat_capped"],
         "active_symbols": active_syms,
         "max_active_positions": int(cfg.get("max_active_paper_positions", DEFAULT_CONFIG["max_active_paper_positions"])),
         "systemic_absorption_r2": systemic_r2,
@@ -4422,8 +4450,13 @@ def evaluate_consensus_gate(asset: dict[str, Any]) -> dict[str, Any]:
     return {"consensus_count": count, "consensus_dims": dims, "confidence_tier": tier}
 
 
-def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, Any]) -> dict[str, Any]:
-    """Enforce Stand-Aside / No-Buy eligibility so peaks, euphoria, falling knives, and low-edge setups stay in cash."""
+def evaluate_trade_eligibility(
+    asset: dict[str, Any],
+    macro_status: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce Stand-Aside / No-Buy eligibility so peaks, euphoria, falling knives, bear dips, and low-edge setups stay in cash."""
+    cfg = config or DEFAULT_CONFIG
     reasons: list[str] = []
     if macro_status.get("macro_blackout"):
         reasons.append("Macro Event Blackout aktif")
@@ -4431,6 +4464,12 @@ def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, An
         reasons.append("Extreme Risk-Off BTC aktif")
     if macro_status.get("market_overheated"):
         reasons.append("Overheated Bull Peak global (F&G >= 75 / BTC RSI >= 72 / Z >= +2.0)")
+    if (
+        bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+        and bool(cfg.get("dip_require_btc_above_ema50", DEFAULT_CONFIG["dip_require_btc_above_ema50"]))
+        and macro_status.get("btc_above_ema50") is False
+    ):
+        reasons.append("BTC di bawah EMA50 (Sleeve 2 Dip-Reversion pause saat tren menengah bear)")
 
     rsi_c = asset.get("rsi_1d_closed")
     z50 = asset.get("zscore_50d")
@@ -5570,6 +5609,7 @@ def evaluate_macro_regime(
 
     btc_risk_off = False
     market_overheated = False
+    btc_above_ema50: bool | None = None
     btc_notes: list[str] = []
     if not btc or btc.get("price") is None:
         btc_risk_off = True
@@ -5580,6 +5620,9 @@ def evaluate_macro_regime(
         btc_s1 = btc.get("s1_support")
         btc_rsi = btc.get("rsi_1d_closed")
         btc_z = btc.get("zscore_50d")
+        btc_ema50 = btc.get("ema50_1d")
+        if btc_price is not None and btc_ema50 is not None and float(btc_ema50) > 0.0:
+            btc_above_ema50 = bool(float(btc_price) > float(btc_ema50))
         if btc_chg is not None and btc_chg <= -5.0:
             btc_risk_off = True
             btc_notes.append(f"BTC 24h turun tajam ({btc_chg}%)")
@@ -5658,6 +5701,7 @@ def evaluate_macro_regime(
         "macro_blackout": macro_blackout,
         "macro_warning": macro_warning,
         "btc_risk_off": btc_risk_off,
+        "btc_above_ema50": btc_above_ema50,
         "market_overheated": market_overheated,
         "btc_notes": btc_notes,
         "upcoming_events": upcoming_events,
@@ -8109,8 +8153,8 @@ def auto_register_daily_paper_picks(
     max_active_pos = max(1, int(config.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(config.get("max_positions_per_sector", config.get("max_paper_per_sector", 2))))
     dual_on = bool(config.get("dual_engine_enabled", True))
-    max_trend_slots = int(config.get("trend_sleeve_max_slots", 5)) if dual_on else 0
-    max_dip_slots = int(config.get("dip_sleeve_max_slots", 3)) if dual_on else max_active_pos
+    max_trend_slots = int(config.get("trend_sleeve_max_slots", 6)) if dual_on else 0
+    max_dip_slots = int(config.get("dip_sleeve_max_slots", 2)) if dual_on else max_active_pos
     trend_alloc_base = float(config.get("trend_sleeve_alloc_pct", 12.0))
     cooldown_set = {s.upper() for s in (cooldown_symbols or set())}
 
@@ -8730,7 +8774,7 @@ def run_scan(
     macro_status["hmm_regime"] = hmm_info
     macro_status.update(calc_universe_market_breadth(assets))
     for a in assets:
-        a.update(evaluate_trade_eligibility(a, macro_status))
+        a.update(evaluate_trade_eligibility(a, macro_status, config=config))
         a.update(evaluate_trend_breakout_eligibility(a, macro_status))
 
     macro_blocked_now = bool(
@@ -9554,6 +9598,9 @@ def run_portfolio_walk_forward_backtest(
     dual_engine_on = bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
     trend_slots = max(0, int(cfg.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"]))) if dual_engine_on else 0
     dip_slots = max(0, int(cfg.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"]))) if dual_engine_on else max_pos
+    isolated_heat = bool(cfg.get("isolated_sleeve_heat", DEFAULT_CONFIG["isolated_sleeve_heat"])) and dual_engine_on
+    dip_max_heat_pct = float(cfg.get("dip_sleeve_max_heat_pct", DEFAULT_CONFIG["dip_sleeve_max_heat_pct"]))
+    dip_req_btc_ema50 = bool(cfg.get("dip_require_btc_above_ema50", DEFAULT_CONFIG["dip_require_btc_above_ema50"])) and dual_engine_on
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
@@ -9640,13 +9687,15 @@ def run_portfolio_walk_forward_backtest(
             for sym_o, po in open_pos.items():
                 sec_o = _sector_for_symbol(sym_o)
                 sec_counts_open[sec_o] = sec_counts_open.get(sec_o, 0) + 1
-                if po.get("sleeve") == "TREND_BREAKOUT":
+                is_tr_o = po.get("sleeve") == "TREND_BREAKOUT"
+                if is_tr_o:
                     tr_open_cnt += 1
                 else:
                     dp_open_cnt += 1
-                if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
+                if (not isolated_heat or not is_tr_o) and po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                     cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
-            rem_heat_open = max(0.0, max_heat_pct - cur_heat_open)
+            eff_dip_heat_cap = dip_max_heat_pct if isolated_heat else max_heat_pct
+            rem_heat_open = max(0.0, eff_dip_heat_cap - cur_heat_open)
 
             for item_p in pending_entries:
                 sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig = item_p
@@ -9701,7 +9750,8 @@ def run_portfolio_walk_forward_backtest(
                         "realized_partial": 0.0,
                     }
                     tr_open_cnt += 1
-                    rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                    if not isolated_heat:
+                        rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
                 else:
                     sl_px = max(0.0001, exec_px - 1.8 * atr_t)
                     stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
@@ -9916,6 +9966,7 @@ def run_portfolio_walk_forward_backtest(
         macro_blocked = False
         btc_stress_mult = 1.0
         btc_ret = 0.0
+        btc_above_ema50 = True
         entry_reg_t = "UNKNOWN"
         if btc_bar is not None:
             btc_prev_c = float(btc_bar["prev_close"])
@@ -9927,7 +9978,8 @@ def run_portfolio_walk_forward_backtest(
             btc_ema200 = btc_bar.get("ema200")
             btc_rv14 = btc_bar.get("rv14")
             if btc_ema50 is not None:
-                if btc_c > float(btc_ema50):
+                btc_above_ema50 = bool(btc_c > float(btc_ema50))
+                if btc_above_ema50:
                     bull_rets.append(day_ret)
                     entry_reg_t = "BULL_ABOVE_EMA50"
                 else:
@@ -9975,12 +10027,16 @@ def run_portfolio_walk_forward_backtest(
             trend_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
         cands: list[tuple[float, str, dict[str, Any]]] = []
-        if not macro_blocked and dip_slots > 0:
+        dip_regime_ok = (not dip_req_btc_ema50) or btc_above_ema50
+        if not macro_blocked and dip_slots > 0 and dip_regime_ok:
             cur_heat = 0.0
             for sym_o, po in open_pos.items():
+                if isolated_heat and po.get("sleeve") == "TREND_BREAKOUT":
+                    continue
                 if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                     cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
-            if (max_heat_pct - cur_heat) >= 0.5:
+            eff_dip_cap_sig = dip_max_heat_pct if isolated_heat else max_heat_pct
+            if (eff_dip_cap_sig - cur_heat) >= 0.5:
                 for sym in tradable_syms:
                     if sym in open_pos or t < cooldown_until.get(sym, 0):
                         continue
@@ -10174,7 +10230,9 @@ def run_portfolio_walk_forward_backtest(
     cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     dca_lbl = " | Macro-Aware DCA Freeze" if dca_freeze_on_macro else ""
-    dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier)" if dual_engine_on else ""
+    iso_tag = f" + IsoHeat {dip_max_heat_pct:.1f}%" if isolated_heat else ""
+    ema50_tag = " + Dip BTC>EMA50" if dip_req_btc_ema50 else ""
+    dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier{iso_tag}{ema50_tag})" if dual_engine_on else ""
     return {
         "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}",
         "bars_simulated": n_bars - start_bar,
@@ -10248,7 +10306,8 @@ def run_cpcv_pbo_audit(
     max_pos = max(1, int(cfg.get("max_active_paper_positions", 8)))
     max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
-    timeline, aligned, _ = _align_klines_chronologically(klines_by_symbol)
+    dual_engine_on = bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+    timeline, aligned, precomp = _align_klines_chronologically(klines_by_symbol)
     n_bars = len(timeline)
     start_bar = 50
     usable_bars = n_bars - start_bar
@@ -10256,6 +10315,7 @@ def run_cpcv_pbo_audit(
     if n_groups < 4 or k_test < 1 or k_test >= n_groups or usable_bars < n_groups * 20:
         return {
             "status": "INSUFFICIENT_DATA",
+            "engine_audited": "TREND_BREAKOUT_DONCHIAN_CHANDELIER" if dual_engine_on else "DIP_REVERSION_RSI_TP",
             "n_groups": n_groups,
             "k_test": k_test,
             "embargo_bars": embargo_bars,
@@ -10272,114 +10332,227 @@ def run_cpcv_pbo_audit(
     if not tradable_syms:
         tradable_syms = sorted(aligned.keys())
 
-    # Candidate parameterizations surrounding our Spot dip-reversion setup
-    strategy_grid = [
-        ("Core_RSI38_TP2.0", 38.0, 1.06, 2.0, 1.8, 18),
-        ("Deep_RSI32_TP2.4", 32.0, 1.03, 2.4, 1.8, 18),
-        ("Balanced_RSI40_TP1.8", 40.0, 1.05, 1.8, 1.6, 15),
-        ("Tight_RSI35_TP1.6", 35.0, 1.04, 1.6, 1.4, 12),
-        ("Runner_RSI42_TP2.8", 42.0, 1.08, 2.8, 2.2, 22),
-        ("Value_RSI30_TP2.0", 30.0, 1.02, 2.0, 1.5, 20),
-        ("Shallow_RSI44_TP1.5", 44.0, 1.07, 1.5, 1.4, 10),
-        ("Swing_RSI36_TP2.5", 36.0, 1.05, 2.5, 1.9, 20),
-    ]
-
-    # Precompute daily equal-slot portfolio net returns across [start_bar .. n_bars - 1] with Next-Bar Open + slippage
     daily_strat_rets: list[list[float]] = []
     btc_arr = aligned.get("BTC", [None] * n_bars)
-    for _, rsi_max, low20_mult, tp_mult, sl_mult, hold_lim in strategy_grid:
-        cash = 10000.0
-        open_p: dict[str, dict[str, Any]] = {}
-        pending_p: list[tuple[str, float]] = []
-        cd_until: dict[str, int] = {}
-        prev_eq = 10000.0
-        rets = [0.0] * n_bars
+    engine_audited = "TREND_BREAKOUT_DONCHIAN_CHANDELIER" if dual_engine_on else "DIP_REVERSION_RSI_TP"
+
+    if dual_engine_on:
+        # 8 surrounding Donchian x Chandelier Trend-Breakout parameterizations (plateau & PBO audit)
+        strategy_grid: list[tuple[Any, ...]] = [
+            ("Don20_Ch3.0", 20, 3.0),
+            ("Don20_Ch2.5", 20, 2.5),
+            ("Don20_Ch3.5", 20, 3.5),
+            ("Don10_Ch3.0", 10, 3.0),
+            ("Don14_Ch3.0", 14, 3.0),
+            ("Don26_Ch3.0", 26, 3.0),
+            ("Don30_Ch3.0", 30, 3.0),
+            ("Don40_Ch3.0", 40, 3.0),
+        ]
+        hi_cache: dict[int, dict[str, list[float | None]]] = {}
+        for d_len in (10, 14, 20, 26, 30, 40):
+            m_sym: dict[str, list[float | None]] = {}
+            for s, bs in aligned.items():
+                hs = precomp[s]["highs"]
+                h_prev = [max(hs[k - d_len : k]) if k >= d_len else None for k in range(len(hs))]
+                m_sym[s] = [None if b is None else h_prev[b["open_idx"]] for b in bs]
+            hi_cache[d_len] = m_sym
+
         slot_budget = 10000.0 / float(max_pos)
+        for _, d_len, ch_m in strategy_grid:
+            cash = 10000.0
+            open_p: dict[str, dict[str, Any]] = {}
+            pending_p: list[tuple[str, float]] = []
+            cd_until: dict[str, int] = {}
+            prev_eq = 10000.0
+            rets = [0.0] * n_bars
+            h_map = hi_cache[d_len]
 
-        for t in range(start_bar, n_bars):
-            if pending_p:
-                for sym, sig_atr in pending_p:
-                    if sym in open_p or len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
+            for t in range(start_bar, n_bars):
+                if pending_p:
+                    for sym, sig_atr in pending_p:
+                        if sym in open_p or len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
+                            continue
+                        b_now = aligned[sym][t]
+                        if b_now is None:
+                            continue
+                        o_px = float(b_now.get("open") or b_now["close"])
+                        if o_px <= 0.0:
+                            continue
+                        ex_px = o_px * (1.0 + entry_slip)
+                        cash -= slot_budget * (1.0 + fee_side)
+                        open_p[sym] = {
+                            "shares": slot_budget / ex_px,
+                            "sl": max(0.0001, ex_px - ch_m * sig_atr),
+                            "hi": ex_px,
+                            "last_px": ex_px,
+                            "atr": sig_atr,
+                        }
+                    pending_p = []
+
+                for sym in list(open_p.keys()):
+                    bar = aligned[sym][t]
+                    if bar is None:
                         continue
-                    b_now = aligned[sym][t]
-                    if b_now is None:
+                    close_t = float(bar["close"])
+                    high_t = float(bar["high"])
+                    po = open_p[sym]
+                    po["hi"] = max(po["hi"], high_t)
+                    h22 = bar.get("high22")
+                    ref_hi = max(po["hi"], float(h22)) if h22 is not None else po["hi"]
+                    sl_c = ref_hi - ch_m * float(bar.get("atr") or po["atr"])
+                    if sl_c > po["sl"]:
+                        po["sl"] = sl_c
+                    if close_t <= po["sl"]:
+                        cash += po["shares"] * (close_t * (1.0 - sl_slip)) * (1.0 - fee_side)
+                        del open_p[sym]
+                        cd_until[sym] = t + 3
+
+                open_val = sum(
+                    po["shares"] * float((aligned[s][t] or {}).get("close") or po["last_px"])
+                    for s, po in open_p.items()
+                )
+                for s, po in open_p.items():
+                    if aligned[s][t] is not None:
+                        po["last_px"] = float(aligned[s][t]["close"])
+                eq_t = cash + open_val
+                rets[t] = (eq_t - prev_eq) / prev_eq if prev_eq > 0 else 0.0
+                prev_eq = eq_t
+
+                btc_b = btc_arr[t]
+                btc_cr = False
+                if btc_b is not None:
+                    pc = float(btc_b["prev_close"])
+                    if (pc > 0 and (float(btc_b["close"]) - pc) / pc <= -0.05) or (
+                        btc_b.get("prev_low20") and float(btc_b["close"]) < float(btc_b["prev_low20"])
+                    ):
+                        btc_cr = True
+                if btc_cr or len(open_p) >= max_pos or t >= n_bars - 2:
+                    continue
+
+                cands_t: list[tuple[float, str, float]] = []
+                for sym in tradable_syms:
+                    if sym in open_p or t < cd_until.get(sym, 0):
                         continue
-                    o_px = float(b_now.get("open") or b_now["close"])
-                    if o_px <= 0.0:
+                    bar = aligned[sym][t]
+                    hp = h_map[sym][t]
+                    if bar is None or hp is None or not bar.get("atr") or float(bar["atr"]) <= 0.0:
                         continue
-                    ex_px = o_px * (1.0 + entry_slip)
-                    cash -= slot_budget * (1.0 + fee_side)
-                    open_p[sym] = {
-                        "entry_bar": t,
-                        "shares": slot_budget / ex_px,
-                        "sl": max(0.0001, ex_px - sl_mult * sig_atr),
-                        "tp": ex_px + tp_mult * sig_atr,
-                        "last_px": ex_px,
-                    }
-                pending_p = []
-
-            for sym in list(open_p.keys()):
-                bar = aligned[sym][t]
-                if bar is None:
-                    continue
-                close_t = float(bar["close"])
-                high_t = float(bar["high"])
-                po = open_p[sym]
-                if close_t <= po["sl"]:
-                    cash += po["shares"] * (close_t * (1.0 - sl_slip)) * (1.0 - fee_side)
-                    del open_p[sym]
-                    cd_until[sym] = t + 4
-                elif high_t >= po["tp"]:
-                    cash += po["shares"] * po["tp"] * (1.0 - fee_side)
-                    del open_p[sym]
-                    cd_until[sym] = t + 4
-                elif use_time_stop and (t - po["entry_bar"]) >= hold_lim:
-                    cash += po["shares"] * (close_t * (1.0 - entry_slip)) * (1.0 - fee_side)
-                    del open_p[sym]
-                    cd_until[sym] = t + 4
-
-            open_val = sum(
-                po["shares"] * float((aligned[s][t] or {}).get("close") or po["last_px"])
-                for s, po in open_p.items()
-            )
-            for s, po in open_p.items():
-                if aligned[s][t] is not None:
-                    po["last_px"] = float(aligned[s][t]["close"])
-            eq_t = cash + open_val
-            rets[t] = (eq_t - prev_eq) / prev_eq if prev_eq > 0 else 0.0
-            prev_eq = eq_t
-
-            btc_b = btc_arr[t]
-            macro_blk = False
-            if btc_b is not None:
-                pc = float(btc_b["prev_close"])
-                b_ret = ((float(btc_b["close"]) - pc) / pc) if pc > 0 else 0.0
-                if b_ret <= -0.055 or (btc_b.get("rsi") and float(btc_b["rsi"]) >= 74.0):
-                    macro_blk = True
-            if macro_blk or len(open_p) >= max_pos or t >= n_bars - 2:
-                continue
-
-            cands: list[tuple[float, str, dict[str, Any]]] = []
-            for sym in tradable_syms:
-                if sym in open_p or t < cd_until.get(sym, 0):
-                    continue
-                bar = aligned[sym][t]
-                if bar is None:
-                    continue
-                rsi_t = bar.get("rsi")
-                low20_t = bar.get("low20")
-                atr_t = bar.get("atr")
-                close_t = float(bar["close"])
-                if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0 or close_t <= 0:
-                    continue
-                if float(rsi_t) <= rsi_max and close_t <= float(low20_t) * low20_mult:
                     ar_sp_c = bar.get("ar_spread_21d")
                     if max_ar_bps > 0.0 and ar_sp_c is not None and float(ar_sp_c) >= max_ar_bps:
                         continue
-                    cands.append((rsi_max - float(rsi_t), sym, bar))
-            cands.sort(reverse=True)
-            pending_p = [(sym, float(bar["atr"])) for _, sym, bar in cands]
-        daily_strat_rets.append(rets)
+                    close_t = float(bar["close"])
+                    if close_t > hp:
+                        cands_t.append(((close_t - hp) / max(1e-9, hp), sym, float(bar["atr"])))
+                cands_t.sort(reverse=True)
+                pending_p = [(sym, a_v) for _, sym, a_v in cands_t]
+            daily_strat_rets.append(rets)
+    else:
+        # Candidate parameterizations surrounding our Spot dip-reversion setup
+        strategy_grid = [
+            ("Core_RSI38_TP2.0", 38.0, 1.06, 2.0, 1.8, 18),
+            ("Deep_RSI32_TP2.4", 32.0, 1.03, 2.4, 1.8, 18),
+            ("Balanced_RSI40_TP1.8", 40.0, 1.05, 1.8, 1.6, 15),
+            ("Tight_RSI35_TP1.6", 35.0, 1.04, 1.6, 1.4, 12),
+            ("Runner_RSI42_TP2.8", 42.0, 1.08, 2.8, 2.2, 22),
+            ("Value_RSI30_TP2.0", 30.0, 1.02, 2.0, 1.5, 20),
+            ("Shallow_RSI44_TP1.5", 44.0, 1.07, 1.5, 1.4, 10),
+            ("Swing_RSI36_TP2.5", 36.0, 1.05, 2.5, 1.9, 20),
+        ]
+
+        # Precompute daily equal-slot portfolio net returns across [start_bar .. n_bars - 1] with Next-Bar Open + slippage
+        for _, rsi_max, low20_mult, tp_mult, sl_mult, hold_lim in strategy_grid:
+            cash = 10000.0
+            open_p = {}
+            pending_p = []
+            cd_until = {}
+            prev_eq = 10000.0
+            rets = [0.0] * n_bars
+            slot_budget = 10000.0 / float(max_pos)
+
+            for t in range(start_bar, n_bars):
+                if pending_p:
+                    for sym, sig_atr in pending_p:
+                        if sym in open_p or len(open_p) >= max_pos or cash < slot_budget * (1.0 + fee_side):
+                            continue
+                        b_now = aligned[sym][t]
+                        if b_now is None:
+                            continue
+                        o_px = float(b_now.get("open") or b_now["close"])
+                        if o_px <= 0.0:
+                            continue
+                        ex_px = o_px * (1.0 + entry_slip)
+                        cash -= slot_budget * (1.0 + fee_side)
+                        open_p[sym] = {
+                            "entry_bar": t,
+                            "shares": slot_budget / ex_px,
+                            "sl": max(0.0001, ex_px - sl_mult * sig_atr),
+                            "tp": ex_px + tp_mult * sig_atr,
+                            "last_px": ex_px,
+                        }
+                    pending_p = []
+
+                for sym in list(open_p.keys()):
+                    bar = aligned[sym][t]
+                    if bar is None:
+                        continue
+                    close_t = float(bar["close"])
+                    high_t = float(bar["high"])
+                    po = open_p[sym]
+                    if close_t <= po["sl"]:
+                        cash += po["shares"] * (close_t * (1.0 - sl_slip)) * (1.0 - fee_side)
+                        del open_p[sym]
+                        cd_until[sym] = t + 4
+                    elif high_t >= po["tp"]:
+                        cash += po["shares"] * po["tp"] * (1.0 - fee_side)
+                        del open_p[sym]
+                        cd_until[sym] = t + 4
+                    elif use_time_stop and (t - po["entry_bar"]) >= hold_lim:
+                        cash += po["shares"] * (close_t * (1.0 - entry_slip)) * (1.0 - fee_side)
+                        del open_p[sym]
+                        cd_until[sym] = t + 4
+
+                open_val = sum(
+                    po["shares"] * float((aligned[s][t] or {}).get("close") or po["last_px"])
+                    for s, po in open_p.items()
+                )
+                for s, po in open_p.items():
+                    if aligned[s][t] is not None:
+                        po["last_px"] = float(aligned[s][t]["close"])
+                eq_t = cash + open_val
+                rets[t] = (eq_t - prev_eq) / prev_eq if prev_eq > 0 else 0.0
+                prev_eq = eq_t
+
+                btc_b = btc_arr[t]
+                macro_blk = False
+                if btc_b is not None:
+                    pc = float(btc_b["prev_close"])
+                    b_ret = ((float(btc_b["close"]) - pc) / pc) if pc > 0 else 0.0
+                    if b_ret <= -0.055 or (btc_b.get("rsi") and float(btc_b["rsi"]) >= 74.0):
+                        macro_blk = True
+                if macro_blk or len(open_p) >= max_pos or t >= n_bars - 2:
+                    continue
+
+                cands: list[tuple[float, str, dict[str, Any]]] = []
+                for sym in tradable_syms:
+                    if sym in open_p or t < cd_until.get(sym, 0):
+                        continue
+                    bar = aligned[sym][t]
+                    if bar is None:
+                        continue
+                    rsi_t = bar.get("rsi")
+                    low20_t = bar.get("low20")
+                    atr_t = bar.get("atr")
+                    close_t = float(bar["close"])
+                    if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0 or close_t <= 0:
+                        continue
+                    if float(rsi_t) <= rsi_max and close_t <= float(low20_t) * low20_mult:
+                        ar_sp_c = bar.get("ar_spread_21d")
+                        if max_ar_bps > 0.0 and ar_sp_c is not None and float(ar_sp_c) >= max_ar_bps:
+                            continue
+                        cands.append((rsi_max - float(rsi_t), sym, bar))
+                cands.sort(reverse=True)
+                pending_p = [(sym, float(bar["atr"])) for _, sym, bar in cands]
+            daily_strat_rets.append(rets)
 
     # Partition [start_bar .. n_bars) into n_groups contiguous blocks
     group_bounds: list[tuple[int, int]] = []
@@ -10458,9 +10631,19 @@ def run_cpcv_pbo_audit(
     mean_oos = round(statistics.mean(selected_oos_sharpes), 2)
     pos_oos_pct = round((sum(1 for s in selected_oos_sharpes if s > 0.0) / float(len(selected_oos_sharpes))) * 100.0, 1)
     degradation_pct = round(((mean_is - mean_oos) / abs(mean_is)) * 100.0, 1) if abs(mean_is) > 1e-6 else 0.0
+    full_grid_sharpes = [round(_sharpe(sr[start_bar:]), 2) for sr in daily_strat_rets]
+    grid_min_sharpe = min(full_grid_sharpes) if full_grid_sharpes else None
+    grid_max_sharpe = max(full_grid_sharpes) if full_grid_sharpes else None
 
     if pbo_pct <= 25.0 and mean_oos > 0.0:
         verdict = "LOW_OVERFIT_RISK"
+    elif (
+        mean_oos >= 0.50
+        and pos_oos_pct >= 70.0
+        and grid_min_sharpe is not None
+        and grid_min_sharpe >= 0.70
+    ):
+        verdict = "ROBUST_PLATEAU"
     elif pbo_pct <= 45.0:
         verdict = "MODERATE_OVERFIT_RISK"
     else:
@@ -10468,6 +10651,7 @@ def run_cpcv_pbo_audit(
 
     return {
         "status": "OK",
+        "engine_audited": engine_audited,
         "n_groups": n_groups,
         "k_test": k_test,
         "embargo_bars": embargo_bars,
@@ -10478,6 +10662,8 @@ def run_cpcv_pbo_audit(
         "mean_oos_sharpe": mean_oos,
         "oos_positive_splits_pct": pos_oos_pct,
         "sharpe_degradation_pct": degradation_pct,
+        "grid_min_sharpe": grid_min_sharpe,
+        "grid_max_sharpe": grid_max_sharpe,
         "overfit_verdict": verdict,
         "dominant_selected_strategy": max(set(selected_names), key=selected_names.count),
     }
@@ -10555,8 +10741,8 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         "",
         "## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit",
         "",
-        f"- **Desain CPCV:** `C({cpcv.get('n_groups')}, {cpcv.get('k_test')}) = {cpcv.get('n_combinations')}` kombinasi purged splits | Embargo `{cpcv.get('embargo_bars')}` bars (selaras *avg hold*) | Eksekusi `Open[t+1]` + slippage | Strategi kandidat: `{cpcv.get('n_strategies_tested', 0)}`",
-        f"- **Probability of Backtest Overfitting (PBO):** **`{cpcv.get('pbo_pct')}%`** (Verdict: **`{cpcv.get('overfit_verdict')}`**)",
+        f"- **Desain CPCV:** Engine `{cpcv.get('engine_audited', 'TREND_BREAKOUT_DONCHIAN_CHANDELIER')}` | `C({cpcv.get('n_groups')}, {cpcv.get('k_test')}) = {cpcv.get('n_combinations')}` kombinasi purged splits | Embargo `{cpcv.get('embargo_bars')}` bars | Eksekusi `Open[t+1]` + slippage | Strategi kandidat: `{cpcv.get('n_strategies_tested', 0)}`",
+        f"- **Probability of Backtest Overfitting (PBO) & Parameter Plateau:** PBO **`{cpcv.get('pbo_pct')}%`** | Plateau Full-Sample Sharpe `[ {cpcv.get('grid_min_sharpe')} .. {cpcv.get('grid_max_sharpe')} ]` (Verdict: **`{cpcv.get('overfit_verdict')}`**)",
         f"- **IS vs OOS Sharpe Ratio:** Mean IS `{cpcv.get('mean_is_sharpe')}` → Mean OOS `{cpcv.get('mean_oos_sharpe')}` (Degradasi `{cpcv.get('sharpe_degradation_pct')}%`, Split OOS Positif `{cpcv.get('oos_positive_splits_pct')}%`)",
         f"- **Strategi Terpilih Dominan IS:** `{cpcv.get('dominant_selected_strategy', 'N/A')}`",
         "",

@@ -894,8 +894,8 @@ class TestQuantScienceV6Robustness(unittest.TestCase):
         wl = {
             "cooldown_days": 5,
             "positions": [
-                {"id": "1-SOL", "symbol": "SOL", "status": "ACTIVE_DCA"},
-                {"id": "2-NEAR", "symbol": "NEAR", "status": "ACTIVE_DCA"},
+                {"id": "1-SOL", "symbol": "SOL", "status": "ACTIVE_DCA", "strategy_sleeve": "TREND_BREAKOUT"},
+                {"id": "2-NEAR", "symbol": "NEAR", "status": "ACTIVE_DCA", "strategy_sleeve": "TREND_BREAKOUT"},
             ],
         }
         wallet_dd = {
@@ -3929,9 +3929,100 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Dual-Engine (5T+3D Donchian/Chandelier)", bt["execution_model"])
+        self.assertIn("Dual-Engine (6T+2D Donchian/Chandelier + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
+
+    def test_v1210_isolated_heat_dip_ema50_and_trend_cpcv(self):
+        # 1. Isolated sleeve heat: Trend positions filling >9% total heat must NOT starve Dip's isolated 3.0% heat cap
+        wl = {
+            "positions": [
+                {
+                    "symbol": f"TR{i}",
+                    "status": "ACTIVE_DCA",
+                    "strategy_sleeve": "TREND_BREAKOUT",
+                    "sim_alloc_pct": 12.0,
+                    "avg_entry_price": 100.0,
+                    "cut_loss": 75.0,
+                }
+                for i in range(4)
+            ]
+        }
+        snap = ms._compute_active_heat_and_sectors(wl, init_cap=10000.0, max_heat=10.0, dip_max_heat=3.0)
+        self.assertGreaterEqual(snap["current_heat_pct"], 10.0)
+        self.assertEqual(snap["dip_heat_pct"], 0.0)
+        self.assertEqual(snap["dip_remaining_heat_pct"], 3.0)
+
+        # Dip candidate sizing must remain un-haircutted when only Trend heat is full
+        cand_dip = {
+            "symbol": "LINK",
+            "benchmark": False,
+            "scores": {"total": 72.0},
+            "posterior_win_prob_pct": 62.0,
+            "max_position_size_pct": 8.0,
+            "_log_returns_60d": [0.005 * ((-1) ** k) for k in range(40)],
+        }
+        res_heat = ms.apply_portfolio_correlation_and_heat(
+            [cand_dip], wl, paper_wallet={"initial_balance_usd": 10000.0}, config=ms.DEFAULT_CONFIG
+        )
+        self.assertTrue(res_heat["isolated_sleeve_heat"])
+        self.assertEqual(res_heat["dip_remaining_heat_pct"], 3.0)
+        self.assertAlmostEqual(cand_dip["max_position_size_pct"], 8.0, places=1)
+
+        # 2. Live BTC > EMA50 gate blocks Sleeve 2 Dip-Reversion in bear regime without blocking Sleeve 1 Trend-Breakout
+        macro_bear = ms.evaluate_macro_regime(
+            date(2026, 12, 7),
+            {"events": []},
+            {"price": 50000.0, "ema50_1d": 62000.0, "s1_support": 45000.0, "change_24h_pct": -1.0, "rsi_1d_closed": 42.0},
+            {"value": 35, "delta_1d": 0},
+        )
+        self.assertFalse(macro_bear["btc_above_ema50"])
+        good_dip = {
+            "symbol": "LINK",
+            "rsi_1d_closed": 34.0,
+            "zscore_50d": -1.2,
+            "structure": "Accumulation",
+            "falling_knife_risk": False,
+            "consensus_count": 3,
+            "posterior_win_prob_pct": 62.0,
+            "max_position_size_pct": 6.0,
+        }
+        el_bear = ms.evaluate_trade_eligibility(good_dip, macro_bear, config=ms.DEFAULT_CONFIG)
+        self.assertFalse(el_bear["trade_eligible"])
+        self.assertTrue(any("EMA50" in r for r in el_bear["eligibility_reject_reasons"]))
+
+        macro_bull = {**macro_bear, "btc_above_ema50": True}
+        el_bull = ms.evaluate_trade_eligibility(good_dip, macro_bull, config=ms.DEFAULT_CONFIG)
+        self.assertTrue(el_bull["trade_eligible"])
+
+        # 3. CPCV/PBO audits Donchian+Chandelier Trend-Breakout grid when dual_engine_enabled=True
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 240, drift: float = 0.002):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * ((1.0 + drift) ** t) * (1.0 + 0.10 * math.sin(t * 0.22 + ph)) * 0.996, 4),
+                    "high": round(px * ((1.0 + drift) ** t) * (1.0 + 0.10 * math.sin(t * 0.22 + ph)) * 1.022, 4),
+                    "low": round(px * ((1.0 + drift) ** t) * (1.0 + 0.10 * math.sin(t * 0.22 + ph)) * 0.978, 4),
+                    "close": round(px * ((1.0 + drift) ** t) * (1.0 + 0.10 * math.sin(t * 0.22 + ph)), 4),
+                    "quote_volume": 45_000_000.0,
+                    "taker_buy_quote": 23_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        kmap = {"BTC": _mk(60000.0, 0.0, drift=0.001), "SOL": _mk(100.0, 1.0, drift=0.003), "LINK": _mk(15.0, 2.2, drift=0.0025)}
+        cpcv_tr = ms.run_cpcv_pbo_audit(kmap, config=ms.DEFAULT_CONFIG, n_groups=6, k_test=2, embargo_bars=10)
+        self.assertEqual(cpcv_tr["status"], "OK")
+        self.assertEqual(cpcv_tr["engine_audited"], "TREND_BREAKOUT_DONCHIAN_CHANDELIER")
+        self.assertIsNotNone(cpcv_tr["grid_min_sharpe"])
+        self.assertIsNotNone(cpcv_tr["grid_max_sharpe"])
+
+        cpcv_dp = ms.run_cpcv_pbo_audit(
+            kmap, config={**ms.DEFAULT_CONFIG, "dual_engine_enabled": False}, n_groups=6, k_test=2, embargo_bars=10
+        )
+        self.assertEqual(cpcv_dp["engine_audited"], "DIP_REVERSION_RSI_TP")
 
 
 if __name__ == "__main__":

@@ -1,43 +1,43 @@
 {
-  "execution_model": "Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | Rolling-90D DD CB -10.0% | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Dual-Engine (5T+3D Donchian/Chandelier)",
+  "execution_model": "Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | Rolling-90D DD CB -10.0% | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Dual-Engine (6T+2D Donchian/Chandelier + IsoHeat 3.0% + Dip BTC>EMA50)",
   "bars_simulated": 1449,
   "period_start": "2022-12-19",
   "period_end": "2026-12-06",
   "assets_tested": 25,
   "initial_capital_usd": 10000.0,
-  "final_equity_usd": 17800.48,
-  "net_roi_pct": 78.0,
-  "cagr_pct": 15.63,
-  "max_drawdown_pct": -27.79,
-  "ulcer_index": 14.21,
-  "calmar_ratio": 0.56,
-  "sharpe_ratio": 0.73,
-  "sharpe_t_stat": 1.46,
-  "probabilistic_sharpe_pct": 93.1,
-  "sortino_ratio": 1.14,
-  "profit_factor": 1.34,
-  "total_trades": 303,
-  "win_rate_pct": 44.9,
-  "avg_hold_days": 18.7,
-  "avg_deployed_pct": 26.5,
-  "tp1_partial_hits": 68,
-  "tp2_full_hits": 30,
+  "final_equity_usd": 22166.17,
+  "net_roi_pct": 121.66,
+  "cagr_pct": 22.2,
+  "max_drawdown_pct": -21.4,
+  "ulcer_index": 12.08,
+  "calmar_ratio": 1.04,
+  "sharpe_ratio": 0.99,
+  "sharpe_t_stat": 1.97,
+  "probabilistic_sharpe_pct": 97.9,
+  "sortino_ratio": 1.62,
+  "profit_factor": 1.67,
+  "total_trades": 258,
+  "win_rate_pct": 42.6,
+  "avg_hold_days": 18.3,
+  "avg_deployed_pct": 22.8,
+  "tp1_partial_hits": 27,
+  "tp2_full_hits": 13,
   "trailing_profit_exits": 92,
-  "breakeven_exits": 14,
-  "stopped_out_count": 167,
+  "breakeven_exits": 6,
+  "stopped_out_count": 147,
   "time_stop_exits": 0,
-  "causal_ev_blocked": 8401,
-  "ar_spread_blocked": 1743,
-  "dca_frozen_count": 24,
-  "circuit_breaker_days": 503,
-  "total_fees_paid_usd": 791.53,
-  "total_slippage_paid_usd": 917.11,
+  "causal_ev_blocked": 845,
+  "ar_spread_blocked": 1761,
+  "dca_frozen_count": 3,
+  "circuit_breaker_days": 370,
+  "total_fees_paid_usd": 699.24,
+  "total_slippage_paid_usd": 900.59,
   "bootstrap_95ci": {
-    "roi_lo_pct": -36.55,
-    "roi_hi_pct": 408.45,
-    "sharpe_lo": -0.41,
-    "sharpe_hi": 1.79,
-    "max_dd_worst_95_pct": -54.32
+    "roi_lo_pct": -22.91,
+    "roi_hi_pct": 522.38,
+    "sharpe_lo": -0.2,
+    "sharpe_hi": 2.0,
+    "max_dd_worst_95_pct": -43.63
   },
   "benchmarks": {
     "btc_bh": {
@@ -56,222 +56,225 @@
     }
   },
   "yearly_roi_pct": {
-    "2022": -0.28,
-    "2023": 53.79,
-    "2024": 27.53,
-    "2025": -3.18,
-    "2026": -5.99
+    "2022": 0.0,
+    "2023": 67.02,
+    "2024": 29.62,
+    "2025": 1.31,
+    "2026": 1.07
   },
   "regime_breakdown": {
     "bull_days": 820,
-    "bull_cum_ret_pct": 319.39,
-    "bull_sharpe": 2.44,
+    "bull_cum_ret_pct": 331.13,
+    "bull_sharpe": 2.43,
     "bear_days": 629,
-    "bear_cum_ret_pct": -57.56,
-    "bear_sharpe": -3.06
+    "bear_cum_ret_pct": -48.59,
+    "bear_sharpe": -3.21
   },
   "entry_regime_breakdown": {
     "BULL_ABOVE_EMA50": {
-      "trades": 162,
-      "win_rate_pct": 40.7,
-      "avg_ret_pct": 4.05,
-      "profit_factor": 1.48,
-      "total_pnl_usd": 6247.91
+      "trades": 192,
+      "win_rate_pct": 43.8,
+      "avg_ret_pct": 4.73,
+      "profit_factor": 1.78,
+      "total_pnl_usd": 10169.31
     },
     "PULLBACK_EMA200_TO_EMA50": {
-      "trades": 66,
-      "win_rate_pct": 51.5,
-      "avg_ret_pct": 4.55,
-      "profit_factor": 1.4,
-      "total_pnl_usd": 1865.81
+      "trades": 26,
+      "win_rate_pct": 53.8,
+      "avg_ret_pct": 9.58,
+      "profit_factor": 2.25,
+      "total_pnl_usd": 2395.65
     },
     "FULL_BEAR_BELOW_EMA200": {
-      "trades": 75,
-      "win_rate_pct": 48.0,
-      "avg_ret_pct": 3.19,
-      "profit_factor": 0.94,
-      "total_pnl_usd": -313.23
+      "trades": 40,
+      "win_rate_pct": 30.0,
+      "avg_ret_pct": 0.16,
+      "profit_factor": 0.88,
+      "total_pnl_usd": -398.79
     }
   },
   "sleeve_breakdown": {
     "TREND_BREAKOUT": {
-      "trades": 169,
-      "win_rate_pct": 40.2,
-      "avg_ret_pct": 6.21,
-      "profit_factor": 1.88,
-      "total_pnl_usd": 10184.15
+      "trades": 208,
+      "win_rate_pct": 40.4,
+      "avg_ret_pct": 5.36,
+      "profit_factor": 1.84,
+      "total_pnl_usd": 12114.42
     },
     "DIP_REVERSION": {
-      "trades": 134,
-      "win_rate_pct": 50.7,
-      "avg_ret_pct": 1.08,
-      "profit_factor": 0.8,
-      "total_pnl_usd": -2383.67
+      "trades": 50,
+      "win_rate_pct": 52.0,
+      "avg_ret_pct": 0.98,
+      "profit_factor": 1.01,
+      "total_pnl_usd": 51.75
     }
   },
   "sector_trade_counts": {
-    "L1_HIGH_PERF": 94,
-    "L1_ENTERPRISE_PAY": 115,
-    "INFRA_COMPUTE_STORAGE": 68,
-    "L2_MODULAR": 26
+    "L1_ENTERPRISE_PAY": 98,
+    "L1_HIGH_PERF": 73,
+    "INFRA_COMPUTE_STORAGE": 58,
+    "L2_MODULAR": 29
   },
   "top_contributors": [
     {
-      "symbol": "ZEC",
-      "net_pnl_usd": 3112.46
-    },
-    {
       "symbol": "SOL",
-      "net_pnl_usd": 2244.23
+      "net_pnl_usd": 2707.66
     },
     {
-      "symbol": "ALGO",
-      "net_pnl_usd": 1949.48
+      "symbol": "XRP",
+      "net_pnl_usd": 2203.52
+    },
+    {
+      "symbol": "ZEC",
+      "net_pnl_usd": 2202.08
     },
     {
       "symbol": "ICP",
-      "net_pnl_usd": 1463.76
+      "net_pnl_usd": 2148.61
     },
     {
       "symbol": "SUI",
-      "net_pnl_usd": 1038.22
+      "net_pnl_usd": 1245.48
     }
   ],
   "equity_curve_sample": [
     {
       "bar": "2025-01-17",
-      "equity_usd": 21018.45,
-      "open_positions": 5
-    },
-    {
-      "bar": "2025-02-16",
-      "equity_usd": 18329.98,
-      "open_positions": 2
-    },
-    {
-      "bar": "2025-03-18",
-      "equity_usd": 18147.29,
-      "open_positions": 3
-    },
-    {
-      "bar": "2025-04-17",
-      "equity_usd": 17867.39,
+      "equity_usd": 22701.58,
       "open_positions": 4
     },
     {
+      "bar": "2025-02-16",
+      "equity_usd": 20971.07,
+      "open_positions": 0
+    },
+    {
+      "bar": "2025-03-18",
+      "equity_usd": 20123.99,
+      "open_positions": 0
+    },
+    {
+      "bar": "2025-04-17",
+      "equity_usd": 19892.24,
+      "open_positions": 2
+    },
+    {
       "bar": "2025-05-17",
-      "equity_usd": 18779.31,
+      "equity_usd": 21176.42,
       "open_positions": 5
     },
     {
       "bar": "2025-06-16",
-      "equity_usd": 17731.05,
-      "open_positions": 5
+      "equity_usd": 20289.94,
+      "open_positions": 4
     },
     {
       "bar": "2025-07-16",
-      "equity_usd": 18486.13,
-      "open_positions": 5
+      "equity_usd": 21404.05,
+      "open_positions": 7
     },
     {
       "bar": "2025-08-15",
-      "equity_usd": 18346.76,
-      "open_positions": 6
+      "equity_usd": 21259.98,
+      "open_positions": 7
     },
     {
       "bar": "2025-09-14",
-      "equity_usd": 18841.09,
+      "equity_usd": 21642.98,
       "open_positions": 5
     },
     {
       "bar": "2025-10-14",
-      "equity_usd": 19691.84,
-      "open_positions": 2
+      "equity_usd": 22470.32,
+      "open_positions": 0
     },
     {
       "bar": "2025-11-13",
-      "equity_usd": 19985.98,
+      "equity_usd": 22312.88,
       "open_positions": 3
     },
     {
       "bar": "2025-12-13",
-      "equity_usd": 19481.53,
-      "open_positions": 3
+      "equity_usd": 21993.99,
+      "open_positions": 0
     },
     {
       "bar": "2026-01-12",
-      "equity_usd": 19505.38,
-      "open_positions": 6
+      "equity_usd": 22119.76,
+      "open_positions": 5
     },
     {
       "bar": "2026-02-11",
-      "equity_usd": 17762.54,
+      "equity_usd": 21691.76,
       "open_positions": 0
     },
     {
       "bar": "2026-03-13",
-      "equity_usd": 17875.32,
+      "equity_usd": 21708.79,
       "open_positions": 6
     },
     {
       "bar": "2026-04-12",
-      "equity_usd": 17876.75,
+      "equity_usd": 21832.88,
       "open_positions": 6
     },
     {
       "bar": "2026-05-12",
-      "equity_usd": 18399.82,
+      "equity_usd": 22162.95,
       "open_positions": 7
     },
     {
       "bar": "2026-06-11",
-      "equity_usd": 18071.32,
-      "open_positions": 3
+      "equity_usd": 20928.23,
+      "open_positions": 0
     },
     {
       "bar": "2026-07-11",
-      "equity_usd": 18607.49,
-      "open_positions": 7
+      "equity_usd": 20928.74,
+      "open_positions": 5
     },
     {
       "bar": "2026-08-10",
-      "equity_usd": 17952.92,
+      "equity_usd": 20326.37,
       "open_positions": 5
     },
     {
       "bar": "2026-09-09",
-      "equity_usd": 19736.07,
-      "open_positions": 5
+      "equity_usd": 22193.89,
+      "open_positions": 6
     },
     {
       "bar": "2026-10-09",
-      "equity_usd": 20002.48,
-      "open_positions": 4
-    },
-    {
-      "bar": "2026-11-08",
-      "equity_usd": 19018.38,
+      "equity_usd": 22771.14,
       "open_positions": 3
     },
     {
+      "bar": "2026-11-08",
+      "equity_usd": 22166.17,
+      "open_positions": 0
+    },
+    {
       "bar": "2026-12-06",
-      "equity_usd": 17800.48,
+      "equity_usd": 22166.17,
       "open_positions": 0
     }
   ],
   "cpcv_pbo_audit": {
     "status": "OK",
+    "engine_audited": "TREND_BREAKOUT_DONCHIAN_CHANDELIER",
     "n_groups": 6,
     "k_test": 2,
     "embargo_bars": 20,
     "n_combinations": 15,
     "n_strategies_tested": 8,
-    "pbo_pct": 33.3,
-    "mean_is_sharpe": 0.42,
-    "mean_oos_sharpe": 0.05,
-    "oos_positive_splits_pct": 53.3,
-    "sharpe_degradation_pct": 88.1,
-    "overfit_verdict": "MODERATE_OVERFIT_RISK",
-    "dominant_selected_strategy": "Value_RSI30_TP2.0"
+    "pbo_pct": 73.3,
+    "mean_is_sharpe": 1.29,
+    "mean_oos_sharpe": 0.81,
+    "oos_positive_splits_pct": 73.3,
+    "sharpe_degradation_pct": 37.2,
+    "grid_min_sharpe": 0.98,
+    "grid_max_sharpe": 1.16,
+    "overfit_verdict": "ROBUST_PLATEAU",
+    "dominant_selected_strategy": "Don20_Ch3.5"
   }
 }
