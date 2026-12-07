@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Quant Science v12.1 — Institutional Dual-Engine Portfolio (6T+2D Isolated-Heat Trend-Breakout + BTC>EMA50 Dip-Reversion):
-Sleeve 1 Trend-Breakout (6 slots, Donchian 20D High Breakout + Chuck LeBeau Chandelier Exit 22D/3.0xATR + Abdi-Ranaldo CHL <250bps),
+"""Quant Science v12.2 — Institutional Tri-Engine Portfolio (6T Trend+Pyramiding + 2M Sharpe-Momentum Rotation + 2D Isolated-Heat Dip):
+Sleeve 1 Trend-Breakout (6 slots, Donchian 20D High Breakout + Chandelier Exit 22D/3.0xATR + Anti-Martingale Winner Pyramiding +50% + Abdi-Ranaldo CHL <250bps),
 Sleeve 2 Dip-Reversion (2 slots, Isolated 3.0% Heat Cap + BTC > EMA50 Regime Gate): Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
+Sleeve 3 Sharpe-Momentum Rotation (2 slots x 14%, Weekly Top-2 28D Return/Vol Leaders gated on BTC > EMA50, auto-cash in bear regimes),
 Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Campbell-Grossman-Wang Volume-Shock Reversal, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, Abdi-Ranaldo 21D CHL Effective Spread, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
 Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, Trend-Breakout CPCV/PBO Parameter Plateau Audit, Deflated Sharpe & OU Horizon).
@@ -48,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.1.0"
+SCANNER_VERSION = "12.2.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -64,6 +65,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "isolated_sleeve_heat": True,
     "dip_sleeve_max_heat_pct": 3.0,
     "dip_require_btc_above_ema50": True,
+    "winner_pyramiding_enabled": True,
+    "pyramid_add_pct": 0.50,
+    "pyramid_min_atr_gain": 1.5,
+    "mom_rotation_enabled": True,
+    "mom_rotation_max_slots": 2,
+    "mom_rotation_alloc_pct": 14.0,
+    "mom_rotation_rebalance_days": 7,
+    "mom_rotation_keep_top_n": 5,
+    "mom_rotation_min_ret28_pct": 5.0,
+    "mom_rotation_chandelier_mult": 2.8,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
@@ -1499,6 +1510,28 @@ def calc_donchian_chandelier(
             chandelier_high = round(hi_ch, 6)
             chandelier_stop = round(max(0.0001, hi_ch - float(atr_mult) * float(atr_14)), 6)
 
+    high10_prev: float | None = None
+    if n >= 11:
+        p10 = [float(c.get("high") or 0.0) for c in closed_k1d[-11:-1]]
+        if p10 and max(p10) > 0.0:
+            high10_prev = round(max(p10), 6)
+
+    ret_28d_pct: float | None = None
+    sharpe_mom_28d: float | None = None
+    if n >= 29:
+        c_now = float(closed_k1d[-1].get("close") or 0.0)
+        c_28 = float(closed_k1d[-29].get("close") or 0.0)
+        if c_now > 0.0 and c_28 > 0.0:
+            r28 = (c_now - c_28) / c_28
+            ret_28d_pct = round(r28 * 100.0, 2)
+            d_rets = [
+                (float(closed_k1d[k]["close"]) - float(closed_k1d[k - 1]["close"])) / float(closed_k1d[k - 1]["close"])
+                for k in range(n - 28, n)
+                if float(closed_k1d[k - 1].get("close") or 0.0) > 0.0
+            ]
+            sd28 = statistics.stdev(d_rets) if len(d_rets) >= 10 else 0.0
+            sharpe_mom_28d = round(r28 / (sd28 * math.sqrt(28.0)), 4) if sd28 > 1e-9 else 0.0
+
     return {
         "donchian_high_20d": donchian_high,
         "donchian_breakout_pct": donchian_breakout_pct,
@@ -1506,6 +1539,9 @@ def calc_donchian_chandelier(
         "chandelier_high_22d": chandelier_high,
         "chandelier_stop_price": chandelier_stop,
         "trend_breakout_score": trend_score,
+        "high10_prev": high10_prev,
+        "ret_28d_pct": ret_28d_pct,
+        "sharpe_mom_28d": sharpe_mom_28d,
     }
 
 
@@ -4548,6 +4584,44 @@ def evaluate_trend_breakout_eligibility(asset: dict[str, Any], macro_status: dic
     }
 
 
+def evaluate_momentum_rotation_candidates(
+    assets: list[dict[str, Any]],
+    macro_status: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> tuple[set[str], list[dict[str, Any]]]:
+    """Rank Sleeve 3 (Weekly Sharpe-Momentum 28D Rotation) leaders gated on BTC > EMA50 & non-crash macro."""
+    cfg = config or DEFAULT_CONFIG
+    if not (bool(cfg.get("dual_engine_enabled", True)) and bool(cfg.get("mom_rotation_enabled", True))):
+        return set(), []
+    if (
+        macro_status.get("macro_blackout")
+        or macro_status.get("btc_risk_off")
+        or macro_status.get("btc_above_ema50") is False
+    ):
+        return set(), []
+    min_ret28 = float(cfg.get("mom_rotation_min_ret28_pct", DEFAULT_CONFIG["mom_rotation_min_ret28_pct"]))
+    keep_top_n = max(1, int(cfg.get("mom_rotation_keep_top_n", DEFAULT_CONFIG["mom_rotation_keep_top_n"])))
+    cands: list[dict[str, Any]] = []
+    for a in assets:
+        if a.get("benchmark") or a.get("data_degraded") or a.get("data_stale") or a.get("ar_spread_illiquid_alert"):
+            continue
+        sm = a.get("sharpe_mom_28d")
+        r28 = a.get("ret_28d_pct")
+        px = a.get("price")
+        e50 = a.get("ema50_1d")
+        atr_v = a.get("atr_14")
+        if sm is None or r28 is None or not px or not atr_v or float(atr_v) <= 0.0:
+            continue
+        if float(r28) <= min_ret28:
+            continue
+        if e50 is not None and float(px) <= float(e50):
+            continue
+        cands.append(a)
+    cands.sort(key=lambda x: (float(x.get("sharpe_mom_28d") or -99.0), str(x.get("symbol") or "")), reverse=True)
+    keep_syms = {str(a["symbol"]).upper() for a in cands[:keep_top_n]}
+    return keep_syms, cands
+
+
 def calc_conviction_index(asset: dict[str, Any]) -> float:
     """Compute Composite Conviction Index (0-100): 45% Total Score + 35% Posterior Win Prob + 20% Risk-Adj Asymmetry."""
     tot_score = float((asset.get("scores") or {}).get("total") or 0.0)
@@ -6164,8 +6238,9 @@ def evaluate_portfolio(
     config: dict[str, Any] | None = None,
     freeze_dca: bool = False,
     freeze_reason: str = "",
+    mom_top_keep_syms: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], set[str], bool]:
-    """Audit positions, run virtual $10,000 DCA/partial-TP/trailing-stop simulation, and emit alerts."""
+    """Audit positions, run virtual $10,000 Tri-Engine DCA/Pyramid/Chandelier/Rotation simulation, and emit alerts."""
     cfg = config or DEFAULT_CONFIG
     trail_act_prog = float(cfg.get("trailing_stop_activation_progress", 0.50))
     trail_atr_mult = float(cfg.get("trailing_stop_atr_mult", 1.5))
@@ -6215,15 +6290,20 @@ def evaluate_portfolio(
             else live_price
         )
         sleeve = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
+        is_runner_sleeve = sleeve in {"TREND_BREAKOUT", "MOM_ROTATION"}
         if (
-            sleeve == "TREND_BREAKOUT"
+            is_runner_sleeve
             and age_days >= 1
             and not pos.get("closed_at")
             and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
         ):
             # Ratchet Chandelier Exit trailing stop upward (never lower it)
-            ch_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
-            cand_ch_sl = live.get("chandelier_stop_price")
+            ch_mult = float(
+                cfg.get("mom_rotation_chandelier_mult", DEFAULT_CONFIG["mom_rotation_chandelier_mult"])
+                if sleeve == "MOM_ROTATION"
+                else cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"])
+            )
+            cand_ch_sl = live.get("chandelier_stop_price") if sleeve == "TREND_BREAKOUT" else None
             if cand_ch_sl is None and eff_high is not None and live.get("atr_14"):
                 prev_hi = max(float(pos.get("high_since_entry") or 0.0), float(eff_high))
                 pos["high_since_entry"] = round(prev_hi, 6)
@@ -6234,14 +6314,83 @@ def evaluate_portfolio(
                 pos["trailing_stop_active"] = True
                 state_changed = True
                 pos_alerts.append(
-                    f"[CHANDELIER TRAIL - {sym}] Chandelier Stop dinaikkan ke {fmt_price(cut_loss)} (mengunci tren breakout)."
+                    f"[CHANDELIER TRAIL - {sym}] Chandelier Stop dinaikkan ke {fmt_price(cut_loss)} (mengunci tren {sleeve})."
                 )
+
+            # Live Anti-Martingale Winner Pyramiding (+50% add-on on proven TREND_BREAKOUT winners, max 1x)
+            if (
+                sleeve == "TREND_BREAKOUT"
+                and bool(cfg.get("winner_pyramiding_enabled", DEFAULT_CONFIG["winner_pyramiding_enabled"]))
+                and paper_wallet is not None
+                and pos.get("sim_initialized")
+                and not pos.get("pyramided")
+                and live_price is not None
+                and closed_1d is not None
+            ):
+                avg_p_now = float(pos.get("avg_entry_price") or ref_price or 0.0)
+                atr_ref = float(pos.get("atr_entry") or live.get("atr_14") or 0.0)
+                h10_p = live.get("high10_prev")
+                min_atr_g = float(cfg.get("pyramid_min_atr_gain", DEFAULT_CONFIG["pyramid_min_atr_gain"]))
+                add_frac = float(cfg.get("pyramid_add_pct", DEFAULT_CONFIG["pyramid_add_pct"]))
+                if (
+                    avg_p_now > 0.0
+                    and atr_ref > 0.0
+                    and float(closed_1d) >= avg_p_now + min_atr_g * atr_ref
+                    and cut_loss is not None
+                    and float(cut_loss) >= avg_p_now * 0.96
+                    and (h10_p is not None and float(closed_1d) > float(h10_p))
+                ):
+                    add_usd = round(float(pos.get("sim_budget_usd") or pos.get("invested_usd") or 0.0) * add_frac, 2)
+                    avail_c = float(paper_wallet.get("cash_balance_usd") or 0.0)
+                    if add_usd >= 50.0 and avail_c >= add_usd:
+                        exec_px_p = float(live_price)
+                        add_qty = add_usd / exec_px_p
+                        paper_wallet["cash_balance_usd"] = round(avail_c - add_usd, 2)
+                        fee_p = round(add_usd * (float(paper_wallet.get("paper_fee_bps", 12.5)) / 10000.0), 2)
+                        paper_wallet["total_fees_paid_usd"] = round(float(paper_wallet.get("total_fees_paid_usd", 0.0)) + fee_p, 2)
+                        if bool(paper_wallet.get("deduct_fees_from_cash", False)):
+                            paper_wallet["cash_balance_usd"] = round(max(0.0, paper_wallet["cash_balance_usd"] - fee_p), 2)
+                        new_qty = float(pos.get("remaining_qty") or 0.0) + add_qty
+                        new_cost = float(pos.get("cost_basis_remaining_usd") or 0.0) + add_usd
+                        pos["remaining_qty"] = round(new_qty, 6)
+                        pos["total_qty_bought"] = round(float(pos.get("total_qty_bought") or 0.0) + add_qty, 6)
+                        pos["invested_usd"] = round(float(pos.get("invested_usd") or 0.0) + add_usd, 2)
+                        pos["cost_basis_remaining_usd"] = round(new_cost, 2)
+                        pos["avg_entry_price"] = round(new_cost / new_qty, 6) if new_qty > 0 else avg_p_now
+                        pos["pyramided"] = True
+                        pos["cut_loss"] = round(max(float(cut_loss), pos["avg_entry_price"] * 0.99), 6)
+                        cut_loss = pos["cut_loss"]
+                        state_changed = True
+                        _log_paper_trade(
+                            paper_wallet,
+                            f"{pos.get('id')}:BUY_PYRAMID_ADDON",
+                            today.isoformat(),
+                            sym,
+                            "BUY_PYRAMID_ADDON",
+                            exec_px_p,
+                            add_qty,
+                            add_usd,
+                            note=f"Anti-Martingale Winner Pyramid (+{int(add_frac*100)}%); SL dikunci di {fmt_price(cut_loss)}",
+                        )
+                        pos_alerts.append(
+                            f"[PYRAMID ADD-ON - {sym}] Tambah +{int(add_frac*100)}% (${add_usd:,.2f} @ {fmt_price(exec_px_p)}) pada pemenang terkonfirmasi; SL dikunci di {fmt_price(cut_loss)}."
+                        )
+
+        rot_exit_now = bool(
+            sleeve == "MOM_ROTATION"
+            and mom_top_keep_syms is not None
+            and age_days >= 1
+            and not pos.get("closed_at")
+            and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
+            and sym not in mom_top_keep_syms
+            and live_price is not None
+        )
         stop_triggered_now = bool(age_days >= 1 and cut_loss and closed_1d is not None and closed_1d < cut_loss)
-        tp1_triggered_now = bool(sleeve != "TREND_BREAKOUT" and tp1 and eff_high is not None and eff_high >= tp1)
-        tp2_triggered_now = bool(sleeve != "TREND_BREAKOUT" and tp2 and eff_high is not None and eff_high >= tp2)
+        tp1_triggered_now = bool((not is_runner_sleeve) and tp1 and eff_high is not None and eff_high >= tp1)
+        tp2_triggered_now = bool((not is_runner_sleeve) and tp2 and eff_high is not None and eff_high >= tp2)
         if (
             paper_wallet is not None
-            and sleeve != "TREND_BREAKOUT"
+            and not is_runner_sleeve
             and pos.get("sim_initialized")
             and not pos.get("closed_at")
             and not pos.get("tp1_partial_executed")
@@ -6287,7 +6436,28 @@ def evaluate_portfolio(
         ) and not pos.get("closed_at")
 
         if is_open:
-            if stop_triggered_now:
+            if rot_exit_now and not stop_triggered_now:
+                if paper_wallet is not None and pos.get("sim_initialized") and float(pos.get("remaining_qty") or 0.0) > 0.0:
+                    rot_px = float(live_price)
+                    pnl_rot = _execute_paper_exit(
+                        today,
+                        pos,
+                        paper_wallet,
+                        action="SELL_MOM_ROTATION_EXIT",
+                        exec_price=rot_px,
+                        new_status=("TP2_HIT" if rot_px >= float(pos.get("avg_entry_price") or rot_px) else "STOPPED_OUT"),
+                        runner_status="CLOSED_ROTATION_EXIT",
+                    )
+                    if pnl_rot >= 0.0:
+                        paper_wallet["trailing_profit_exits_count"] = int(paper_wallet.get("trailing_profit_exits_count", 0)) + 1
+                    else:
+                        paper_wallet["stopped_out_count"] = int(paper_wallet.get("stopped_out_count", 0)) + 1
+                    state_changed = True
+                    status = pos["status"]
+                    pos_alerts.append(
+                        f"[STATE TRANSITION - {sym}] MOMENTUM ROTATION EXIT @ {fmt_price(rot_px)} (P/L ${pnl_rot:+,.2f}) — keluar dari Top-5 Sharpe-Momentum / BTC<=EMA50."
+                    )
+            elif stop_triggered_now:
                 if paper_wallet is not None and pos.get("sim_initialized"):
                     if pos.get("tp1_partial_executed") and float(pos.get("remaining_qty") or 0.0) > 0.0:
                         avg_ep = float(pos.get("avg_entry_price") or 0.0)
@@ -6326,7 +6496,7 @@ def evaluate_portfolio(
                     else:
                         avg_ep_sl = float(pos.get("avg_entry_price") or 0.0)
                         is_chandelier_profit = bool(
-                            sleeve == "TREND_BREAKOUT"
+                            is_runner_sleeve
                             and float(closed_1d) > avg_ep_sl > 0.0
                         )
                         if float(pos.get("remaining_qty") or 0.0) > 0.0:
@@ -8164,18 +8334,23 @@ def auto_register_daily_paper_picks(
     radar_alerts: list[str],
     cooldown_symbols: set[str] | None = None,
     trend_candidates: list[dict[str, Any]] | None = None,
+    mom_candidates: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Automatically register top-N qualified finalists into Virtual $10,000 Dual-Engine Simulation respecting sleeve/slot/sector caps."""
-    if (not top3 and not trend_candidates) or not config.get("auto_paper_enabled", True):
+    """Automatically register top-N qualified finalists into Virtual $10,000 Tri-Engine Simulation respecting sleeve/slot/sector caps."""
+    if (not top3 and not trend_candidates and not mom_candidates) or not config.get("auto_paper_enabled", True):
         return 0
 
     top_n = max(1, int(config.get("auto_paper_top_n", 1)))
     max_active_pos = max(1, int(config.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(config.get("max_positions_per_sector", config.get("max_paper_per_sector", 2))))
     dual_on = bool(config.get("dual_engine_enabled", True))
+    mom_on = dual_on and bool(config.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"]))
     max_trend_slots = int(config.get("trend_sleeve_max_slots", 6)) if dual_on else 0
     max_dip_slots = int(config.get("dip_sleeve_max_slots", 2)) if dual_on else max_active_pos
+    max_mom_slots = int(config.get("mom_rotation_max_slots", 2)) if mom_on else 0
     trend_alloc_base = float(config.get("trend_sleeve_alloc_pct", 12.0))
+    mom_alloc_base = float(config.get("mom_rotation_alloc_pct", 14.0))
+    mom_ch_mult = float(config.get("mom_rotation_chandelier_mult", 2.8))
     cooldown_set = {s.upper() for s in (cooldown_symbols or set())}
 
     open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
@@ -8192,11 +8367,15 @@ def auto_register_daily_paper_picks(
     sec_counts: dict[str, int] = {}
     trend_active = 0
     dip_active = 0
+    mom_active = 0
     for p in open_positions:
         sec = _sector_for_symbol(p.get("symbol") or "")
         sec_counts[sec] = sec_counts.get(sec, 0) + 1
-        if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT":
+        slv_o = str(p.get("strategy_sleeve") or "DIP_REVERSION").upper()
+        if slv_o == "TREND_BREAKOUT":
             trend_active += 1
+        elif slv_o == "MOM_ROTATION":
+            mom_active += 1
         else:
             dip_active += 1
 
@@ -8259,7 +8438,9 @@ def auto_register_daily_paper_picks(
             "dca_tranche_2": [],
             "dca_tranche_3": [],
             "cut_loss": round(float(ch_sl), 6),
+            "atr_entry": round(float(cand.get("atr_14") or 0.0), 6) if cand.get("atr_14") else None,
             "high_since_entry": round(float(price), 6),
+            "pyramided": False,
             "tp1": None,
             "tp2": None,
             "tp1_exit_pct": 0.0,
@@ -8294,6 +8475,77 @@ def auto_register_daily_paper_picks(
         trend_active += 1
         active_count += 1
         trend_added += 1
+        added_count += 1
+
+    # Sleeve 3: MOM_ROTATION (Weekly Sharpe-Momentum 28D Leaders gated on BTC > EMA50)
+    for cand in (mom_candidates or []):
+        if not mom_on or mom_active >= max_mom_slots:
+            break
+        sym = (cand.get("symbol") or "").upper()
+        if not sym or sym in open_syms or sym in cooldown_set:
+            continue
+        price = cand.get("price")
+        atr_m = cand.get("atr_14")
+        if not price or float(price) <= 0.0 or not atr_m or float(atr_m) <= 0.0:
+            continue
+        ch_sl_m = round(max(0.0001, float(price) - mom_ch_mult * float(atr_m)), 6)
+        alloc_m = mom_alloc_base
+        if cand.get("gk_stress_haircut_applied"):
+            alloc_m *= float(config.get("gk_isr_alloc_multiplier", 0.80))
+        if cand.get("circuit_breaker_applied"):
+            alloc_m *= float(config.get("drawdown_alloc_multiplier", 0.50))
+        alloc_m = round(max(2.0, min(20.0, alloc_m)), 1)
+        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        req_usd = round(base_cap * (alloc_m / 100.0), 2)
+        avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
+        if avail_cash < max(25.0, req_usd):
+            continue
+        pos_id = f"{today_str}-{sym}"
+        unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
+        rel_report = f"reports/{today_str}_{sym}_MOM_AUTO.md"
+        thesis = (
+            f"Auto-Sim Tri-Engine v{SCANNER_VERSION} MOM_ROTATION: SharpeMom28D {cand.get('sharpe_mom_28d')} | "
+            f"Ret28D +{cand.get('ret_28d_pct')}% | Chandelier SL {fmt_price(ch_sl_m)} | {cand.get('shariah_tier')}"
+        )
+        new_pos_m: dict[str, Any] = {
+            "id": pos_id,
+            "date_added": today_str,
+            "strategy_sleeve": "MOM_ROTATION",
+            "coingecko_id": cand.get("coingecko_id", sym.lower()),
+            "symbol": sym,
+            "binance_symbol": cand.get("binance_symbol", f"{sym}USDT"),
+            "name": cand.get("name", sym),
+            "status": "PAPER_TRACKED",
+            "auto_registered": True,
+            "reference_spot_price": round(float(price), 4),
+            "blended_dca_target": round(float(price), 4),
+            "dca_tranche_1": [round(float(price), 4), round(float(price), 4)],
+            "dca_tranche_2": [],
+            "dca_tranche_3": [],
+            "cut_loss": ch_sl_m,
+            "atr_entry": round(float(atr_m), 6),
+            "high_since_entry": round(float(price), 6),
+            "tp1": None,
+            "tp2": None,
+            "tp1_exit_pct": 0.0,
+            "sim_alloc_pct": alloc_m,
+            "predicted_win_prob": 0.45,
+            "max_hold_days": 60,
+            "next_unlock_date": unlock_date,
+            "next_unlock_note": unlock_note,
+            "thesis_summary": thesis,
+            "report_path": rel_report,
+        }
+        positions = [p for p in positions if p.get("id") != pos_id]
+        positions.insert(0, new_pos_m)
+        watchlist["positions"] = positions
+        _init_paper_position(today, new_pos_m, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        radar_alerts.append(
+            f"[AUTO-PAPER ROTATION - {sym}] Pemimpin Sharpe-Momentum 28D ({cand.get('sharpe_mom_28d')}) dicatat ke Paper Wallet ({alloc_m:.1f}% budget, SL {fmt_price(ch_sl_m)})."
+        )
+        open_syms.add(sym)
+        mom_active += 1
+        active_count += 1
         added_count += 1
 
     # Sleeve 2: DIP_REVERSION (Quant Science Orthogonal Pullback)
@@ -8675,6 +8927,9 @@ def _format_telegram_html(
     # Section 4: Key Execution Events & Intraday Alerts (auto-paper buy, TP, SL, DCA, Chandelier ratchet, DCA freeze)
     notable_tags = (
         "[AUTO-PAPER REGISTER",
+        "[AUTO-PAPER TREND",
+        "[AUTO-PAPER ROTATION",
+        "[PYRAMID ADD-ON",
         "[STATE TRANSITION",
         "[CHANDELIER TRAIL",
         "[TRAILING STOP LOCK",
@@ -8713,9 +8968,14 @@ def _format_telegram_html(
             fl_ico = "🟢" if round(fl_pct, 2) >= 0.0 else "🔴"
 
             slv_raw = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
-            is_trend_p = slv_raw == "TREND_BREAKOUT"
+            is_trend_p = slv_raw in {"TREND_BREAKOUT", "MOM_ROTATION"}
             tranches = pos.get("tranches_filled") or [1]
-            tr_tag = "TREND" if is_trend_p else f"DIP T{len(tranches)}/3"
+            if slv_raw == "TREND_BREAKOUT":
+                tr_tag = "TREND•PYR" if pos.get("pyramided") else "TREND"
+            elif slv_raw == "MOM_ROTATION":
+                tr_tag = "MOM-ROT"
+            else:
+                tr_tag = f"DIP T{len(tranches)}/3"
             if pos.get("tp1_partial_executed") or pos.get("status") == "TP1_HIT":
                 tr_tag += "•TP1✅"
             age_d = pos.get("days_since_added")
@@ -9148,6 +9408,8 @@ def run_scan(
         or macro_status.get("btc_risk_off")
     )
     dca_freeze_active = bool(config.get("dca_freeze_on_macro_block", True) and macro_blocked_now)
+    mom_keep_syms, mom_ranked_all = evaluate_momentum_rotation_candidates(assets, macro_status, config=config)
+    mom_rebal_due = bool(today.weekday() == 0 or macro_status.get("btc_above_ema50") is False or macro_status.get("btc_risk_off"))
     audited_positions, radar_alerts, cooldown_symbols, state_changed = evaluate_portfolio(
         today,
         watchlist,
@@ -9156,6 +9418,7 @@ def run_scan(
         config=config,
         freeze_dca=dca_freeze_active,
         freeze_reason=str(macro_status.get("regime") or "MACRO_BLOCK"),
+        mom_top_keep_syms=(mom_keep_syms if mom_rebal_due else None),
     )
     telemetry = compute_portfolio_telemetry(audited_positions)
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
@@ -9320,14 +9583,26 @@ def run_scan(
             item.update(evaluate_trend_breakout_eligibility(item, macro_status))
         trend_top3 = [c for c in t_short if c.get("trend_eligible")][:3]
 
-    if not top3 and not trend_top3:
+    mom_slots_cfg = int(config.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"]))
+    mom_open_syms = {str(s).upper() for s in (portfolio_heat.get("active_symbols") or [])}
+    mom_top2: list[dict[str, Any]] = [
+        a for a in mom_ranked_all
+        if str(a.get("symbol") or "").upper() not in mom_open_syms
+        and str(a.get("symbol") or "").upper() not in cooldown_symbols
+    ][:mom_slots_cfg]
+
+    if not top3 and not trend_top3 and not mom_top2:
         preview_shortlist = [a for a in non_cooldown if not a.get("benchmark")][:3]
         to_enrich = [a for a in preview_shortlist if "orderbook" not in a]
         if to_enrich:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(to_enrich)) as pool:
                 list(pool.map(lambda item: enrich_top_finalist(item, config), to_enrich))
 
-    stand_aside_active = bool((len(top3) == 0 and len(trend_top3) == 0) or trend_blocked or (macro_status.get("market_overheated") and len(trend_top3) == 0))
+    stand_aside_active = bool(
+        (len(top3) == 0 and len(trend_top3) == 0 and len(mom_top2) == 0)
+        or trend_blocked
+        or (macro_status.get("market_overheated") and len(trend_top3) == 0 and len(mom_top2) == 0)
+    )
 
     if len(UNIVERSE) == 0 or sum(1 for u in UNIVERSE if not u.get("benchmark")) == 0:
         stand_reason = "UNIVERSE kosong/hanya benchmark — Monthly Discovery Radar dipicu otomatis; lakukan kurasi Syariah Stage-2 sebelum entry."
@@ -9364,7 +9639,7 @@ def run_scan(
         radar_alerts.insert(0, f"[STAND ASIDE — NO TRADE] {stand_reason}")
 
     use_auto_paper = bool(config.get("auto_paper_enabled", True)) if auto_paper_override is None else auto_paper_override
-    if not dry_run and use_auto_paper and not stand_aside_active and (top3 or trend_top3):
+    if not dry_run and use_auto_paper and not stand_aside_active and (top3 or trend_top3 or mom_top2):
         added_auto = auto_register_daily_paper_picks(
             today,
             top3,
@@ -9375,6 +9650,7 @@ def run_scan(
             radar_alerts,
             cooldown_symbols=cooldown_symbols,
             trend_candidates=trend_top3,
+            mom_candidates=mom_top2,
         )
         if added_auto > 0:
             state_changed = True
@@ -9467,6 +9743,7 @@ def run_scan(
             "warnings": warnings,
             "cooldown_symbols": sorted(cooldown_symbols),
             "trend_top3": trend_top3,
+            "mom_top2": mom_top2,
             "top3": top3,
             "assets": assets,
         }
@@ -9756,6 +10033,17 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
                 r3_pct = math.log(closes[k] / closes[k - 3]) * 100.0
                 cgw_interaction[k] = (-r3_pct) * math.log(max(0.25, rvol3))
 
+    high10_prev: list[float | None] = [max(highs[k - 10 : k]) if k >= 10 else None for k in range(n)]
+    ret28: list[float | None] = [None] * n
+    sharpe_mom28: list[float | None] = [None] * n
+    for k in range(28, n):
+        if closes[k - 28] > 0.0:
+            r28_v = (closes[k] - closes[k - 28]) / closes[k - 28]
+            ret28[k] = r28_v
+            d_r = [(closes[j] - closes[j - 1]) / closes[j - 1] for j in range(k - 27, k + 1) if closes[j - 1] > 0.0]
+            sd_28 = statistics.stdev(d_r) if len(d_r) >= 10 else 0.0
+            sharpe_mom28[k] = (r28_v / (sd_28 * math.sqrt(28.0))) if sd_28 > 1e-9 else 0.0
+
     return {
         "opens": opens,
         "highs": highs,
@@ -9764,6 +10052,7 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "rsi": rsi,
         "atr": atr,
         "low20": low20,
+        "high10_prev": high10_prev,
         "high20_prev": high20_prev,
         "high22": high22,
         "ema50": ema50,
@@ -9773,6 +10062,8 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "amihud30": amihud30,
         "clv": clv_arr,
         "ret1d": ret1d_arr,
+        "ret28": ret28,
+        "sharpe_mom28": sharpe_mom28,
         "isr14": isr14,
         "ar_spread_21d": ar_spread_21d,
         "cgw_interaction": cgw_interaction,
@@ -9800,6 +10091,7 @@ def _align_klines_chronologically(
             "atr": pre["atr"][idx],
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
+            "high10_prev": pre["high10_prev"][idx],
             "high20_prev": pre["high20_prev"][idx],
             "high22": pre["high22"][idx],
             "ema50": pre["ema50"][idx],
@@ -9809,6 +10101,8 @@ def _align_klines_chronologically(
             "amihud30": pre["amihud30"][idx],
             "clv": pre["clv"][idx],
             "ret1d": pre["ret1d"][idx],
+            "ret28": pre["ret28"][idx],
+            "sharpe_mom28": pre["sharpe_mom28"][idx],
             "isr14": pre["isr14"][idx],
             "ar_spread_21d": pre["ar_spread_21d"][idx],
             "cgw_interaction": pre["cgw_interaction"][idx],
@@ -9972,6 +10266,16 @@ def run_portfolio_walk_forward_backtest(
     isolated_heat = bool(cfg.get("isolated_sleeve_heat", DEFAULT_CONFIG["isolated_sleeve_heat"])) and dual_engine_on
     dip_max_heat_pct = float(cfg.get("dip_sleeve_max_heat_pct", DEFAULT_CONFIG["dip_sleeve_max_heat_pct"]))
     dip_req_btc_ema50 = bool(cfg.get("dip_require_btc_above_ema50", DEFAULT_CONFIG["dip_require_btc_above_ema50"])) and dual_engine_on
+    pyr_enabled = bool(cfg.get("winner_pyramiding_enabled", DEFAULT_CONFIG["winner_pyramiding_enabled"])) and dual_engine_on
+    pyr_add_pct = float(cfg.get("pyramid_add_pct", DEFAULT_CONFIG["pyramid_add_pct"]))
+    pyr_min_atr = float(cfg.get("pyramid_min_atr_gain", DEFAULT_CONFIG["pyramid_min_atr_gain"]))
+    mom_rot_on = bool(cfg.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"])) and dual_engine_on
+    mom_rot_slots = max(0, int(cfg.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"]))) if mom_rot_on else 0
+    mom_rot_alloc = float(cfg.get("mom_rotation_alloc_pct", DEFAULT_CONFIG["mom_rotation_alloc_pct"]))
+    mom_rot_rebal = max(1, int(cfg.get("mom_rotation_rebalance_days", DEFAULT_CONFIG["mom_rotation_rebalance_days"])))
+    mom_rot_keep_n = max(1, int(cfg.get("mom_rotation_keep_top_n", DEFAULT_CONFIG["mom_rotation_keep_top_n"])))
+    mom_rot_min_r28 = float(cfg.get("mom_rotation_min_ret28_pct", DEFAULT_CONFIG["mom_rotation_min_ret28_pct"])) / 100.0
+    mom_ch_mult = float(cfg.get("mom_rotation_chandelier_mult", DEFAULT_CONFIG["mom_rotation_chandelier_mult"]))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
@@ -9999,13 +10303,15 @@ def run_portfolio_walk_forward_backtest(
     fees_paid = 0.0
     slippage_paid = 0.0
     open_pos: dict[str, dict[str, Any]] = {}
-    pending_entries: list[tuple[str, dict[str, Any], float, float, str]] = []
+    pending_entries: list[tuple[str, str, dict[str, Any], float, float, str]] = []
+    pending_pyramids: list[tuple[str, float]] = []
+    pending_rot_exits: set[str] = set()
     cooldown_until: dict[str, int] = {}
     last_close: dict[str, float] = {}
 
     closed_pnls: list[float] = []
     entry_regime_trades: dict[str, list[tuple[float, float]]] = {}
-    sleeve_trades: dict[str, list[tuple[float, float]]] = {"TREND_BREAKOUT": [], "DIP_REVERSION": []}
+    sleeve_trades: dict[str, list[tuple[float, float]]] = {"TREND_BREAKOUT": [], "MOM_ROTATION": [], "DIP_REVERSION": []}
     hold_days_list: list[int] = []
     sector_trade_counts: dict[str, int] = {}
     symbol_pnl: dict[str, float] = {}
@@ -10013,6 +10319,8 @@ def run_portfolio_walk_forward_backtest(
     causal_ev_blocked = 0
     ar_spread_blocked = 0
     dca_frozen_count = 0
+    pyramids_executed = 0
+    rotation_exits = 0
     circuit_breaker_days = 0
     prev_macro_blocked = False
     tp1_hits = 0
@@ -10049,35 +10357,89 @@ def run_portfolio_walk_forward_backtest(
     start_bar = 50
 
     for t in range(start_bar, n_bars):
-        # 0. Execute queued Next-Bar Open[t] signals generated on prior bar close[t-1]
+        # 0A. Execute queued Next-Bar Open[t] Momentum Rotation exits
+        if pending_rot_exits:
+            for sym_r in list(pending_rot_exits):
+                pr = open_pos.get(sym_r)
+                bn_r = aligned.get(sym_r, [None] * n_bars)[t]
+                if not pr or pr.get("sleeve") != "MOM_ROTATION" or bn_r is None:
+                    continue
+                opx_r = float(bn_r.get("open") or bn_r["close"])
+                if opx_r <= 0.0:
+                    continue
+                ex_r = opx_r * (1.0 - entry_slip)
+                gross_r = pr["shares"] * ex_r
+                slippage_paid += pr["shares"] * opx_r * entry_slip
+                fee_r = gross_r * fee_side
+                cash += gross_r - fee_r
+                fees_paid += fee_r
+                pnl_r = (gross_r - fee_r) - pr["cost_rem"] + pr["realized_partial"]
+                _record_closed_trade(sym_r, pr, pnl_r, t - pr["entry_bar"])
+                rotation_exits += 1
+                del open_pos[sym_r]
+            pending_rot_exits.clear()
+
+        # 0B. Execute queued Next-Bar Open[t] Anti-Martingale Winner Pyramids (+50% add-on on proven winners)
+        if pending_pyramids:
+            for sym_p, add_usd in pending_pyramids:
+                pp = open_pos.get(sym_p)
+                bn_p = aligned.get(sym_p, [None] * n_bars)[t]
+                if not pp or bn_p is None or pp.get("pyramided"):
+                    continue
+                opx_p = float(bn_p.get("open") or bn_p["close"])
+                fee_p = add_usd * fee_side
+                if opx_p <= 0.0 or cash < (add_usd + fee_p):
+                    continue
+                ex_p = opx_p * (1.0 + entry_slip)
+                cash -= add_usd + fee_p
+                fees_paid += fee_p
+                slippage_paid += add_usd * entry_slip
+                pp["shares"] += add_usd / ex_p
+                pp["cost_rem"] += add_usd + fee_p
+                pp["max_invested"] += add_usd + fee_p
+                pp["avg_entry"] = pp["cost_rem"] / pp["shares"]
+                pp["pyramided"] = True
+                pp["active_sl"] = max(pp["active_sl"], pp["avg_entry"] * 0.99)
+                pyramids_executed += 1
+            pending_pyramids = []
+
+        # 0C. Execute queued Next-Bar Open[t] signals generated on prior bar close[t-1]
         if pending_entries:
             cur_heat_open = 0.0
             sec_counts_open: dict[str, int] = {}
             tr_open_cnt = 0
             dp_open_cnt = 0
+            mom_open_cnt = 0
             for sym_o, po in open_pos.items():
                 sec_o = _sector_for_symbol(sym_o)
                 sec_counts_open[sec_o] = sec_counts_open.get(sec_o, 0) + 1
-                is_tr_o = po.get("sleeve") == "TREND_BREAKOUT"
-                if is_tr_o:
+                slv_o = po.get("sleeve")
+                is_runner_o = slv_o in {"TREND_BREAKOUT", "MOM_ROTATION"}
+                if slv_o == "TREND_BREAKOUT":
                     tr_open_cnt += 1
+                elif slv_o == "MOM_ROTATION":
+                    mom_open_cnt += 1
                 else:
                     dp_open_cnt += 1
-                if (not isolated_heat or not is_tr_o) and po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
+                if (not isolated_heat or not is_runner_o) and po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                     cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
             eff_dip_heat_cap = dip_max_heat_pct if isolated_heat else max_heat_pct
             rem_heat_open = max(0.0, eff_dip_heat_cap - cur_heat_open)
 
             for item_p in pending_entries:
                 sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig = item_p
-                if sym in open_pos or len(open_pos) >= max_pos:
+                if sym in open_pos:
+                    continue
+                if sleeve_sig != "MOM_ROTATION" and (tr_open_cnt + dp_open_cnt) >= max_pos:
                     continue
                 if sleeve_sig == "TREND_BREAKOUT" and tr_open_cnt >= trend_slots:
+                    continue
+                if sleeve_sig == "MOM_ROTATION" and mom_open_cnt >= mom_rot_slots:
                     continue
                 if sleeve_sig == "DIP_REVERSION" and (dp_open_cnt >= dip_slots or rem_heat_open < 0.5):
                     continue
                 sec = _sector_for_symbol(sym)
-                if sec != "UNCLASSIFIED" and sec_counts_open.get(sec, 0) >= max_per_sec:
+                if sleeve_sig != "MOM_ROTATION" and sec != "UNCLASSIFIED" and sec_counts_open.get(sec, 0) >= max_per_sec:
                     continue
                 bar_now = aligned[sym][t]
                 if bar_now is None:
@@ -10090,10 +10452,13 @@ def run_portfolio_walk_forward_backtest(
                 isr_t = sig_bar.get("isr14")
                 gk_mult = gk_isr_mult if (isr_t is not None and float(isr_t) > gk_isr_thresh) else 1.0
 
-                if sleeve_sig == "TREND_BREAKOUT":
-                    sl_px = max(0.0001, exec_px - ch_atr_mult * atr_t)
+                if sleeve_sig in {"TREND_BREAKOUT", "MOM_ROTATION"}:
+                    is_mom = sleeve_sig == "MOM_ROTATION"
+                    sl_mult_use = mom_ch_mult if is_mom else ch_atr_mult
+                    base_alloc_use = mom_rot_alloc if is_mom else trend_alloc_pct
+                    sl_px = max(0.0001, exec_px - sl_mult_use * atr_t)
                     stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
-                    alloc_tr = trend_alloc_pct * gk_mult * cb_mult_sig
+                    alloc_tr = base_alloc_use * gk_mult * cb_mult_sig
                     t1_usd = round(initial_capital * (alloc_tr / 100.0), 2)
                     t1_fee = t1_usd * fee_side
                     if t1_usd < 150.0 or cash < (t1_usd + t1_fee):
@@ -10104,7 +10469,7 @@ def run_portfolio_walk_forward_backtest(
                     shares = t1_usd / exec_px
                     last_close[sym] = exec_px
                     open_pos[sym] = {
-                        "sleeve": "TREND_BREAKOUT",
+                        "sleeve": sleeve_sig,
                         "entry_bar": t,
                         "entry_regime": entry_reg_sig,
                         "budget_usd": t1_usd,
@@ -10118,9 +10483,13 @@ def run_portfolio_walk_forward_backtest(
                         "filled": [1],
                         "tp1_hit": False,
                         "trailing_active": False,
+                        "pyramided": False,
                         "realized_partial": 0.0,
                     }
-                    tr_open_cnt += 1
+                    if is_mom:
+                        mom_open_cnt += 1
+                    else:
+                        tr_open_cnt += 1
                     if not isolated_heat:
                         rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
                 else:
@@ -10175,7 +10544,7 @@ def run_portfolio_walk_forward_backtest(
             low_t = float(bar["low"])
             last_close[sym] = close_t
 
-            if p.get("sleeve") == "TREND_BREAKOUT":
+            if p.get("sleeve") in {"TREND_BREAKOUT", "MOM_ROTATION"}:
                 atr_v = float(bar.get("atr") or p["atr_entry"])
                 p["high_since"] = max(float(p.get("high_since") or p["avg_entry"]), high_t)
                 h22_b = bar.get("high22")
@@ -10191,7 +10560,7 @@ def run_portfolio_walk_forward_backtest(
                     fee = gross * fee_side
                     cash += gross - fee
                     fees_paid += fee
-                    pnl = (gross - fee) - p["cost_rem"]
+                    pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
                     _record_closed_trade(sym, p, pnl, t - p["entry_bar"])
                     if pnl > 0.0:
                         trailing_exits += 1
@@ -10199,6 +10568,16 @@ def run_portfolio_walk_forward_backtest(
                         stop_exits += 1
                     del open_pos[sym]
                     cooldown_until[sym] = t + 3
+                    continue
+                if pyr_enabled and p.get("sleeve") == "TREND_BREAKOUT" and (not p.get("pyramided")):
+                    h10p_b = bar.get("high10_prev")
+                    if (
+                        close_t >= p["avg_entry"] + pyr_min_atr * p["atr_entry"]
+                        and p["active_sl"] >= p["avg_entry"] * 0.96
+                        and h10p_b is not None
+                        and close_t > float(h10p_b)
+                    ):
+                        pending_pyramids.append((sym, round(p["budget_usd"] * pyr_add_pct, 2)))
                 continue
 
             # A. Stop / breakeven / trailing check on confirmed daily close (with adverse SL slippage)
@@ -10366,8 +10745,8 @@ def run_portfolio_walk_forward_backtest(
 
         prev_macro_blocked = macro_blocked
 
-        # 4. Scan end-of-day Dual-Engine signals and queue for Next-Bar Open[t+1] execution
-        if len(open_pos) >= max_pos or t >= n_bars - 2:
+        # 4. Scan end-of-day Tri-Engine signals and queue for Next-Bar Open[t+1] execution
+        if t >= n_bars - 2:
             continue
 
         btc_crash_t = bool(
@@ -10397,12 +10776,41 @@ def run_portfolio_walk_forward_backtest(
                     trend_cands.append((bo_pct + 4.0 * cmf_t, sym, bar))
             trend_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
+        # Sleeve 3: Weekly Sharpe-Momentum 28D Leader Rotation gated on BTC > EMA50
+        rot_cands: list[tuple[float, str, dict[str, Any]]] = []
+        if mom_rot_on and mom_rot_slots > 0 and ((t - start_bar) % mom_rot_rebal == 0 or not btc_above_ema50 or btc_crash_t):
+            if not btc_above_ema50 or btc_crash_t:
+                for sym_o, po in open_pos.items():
+                    if po.get("sleeve") == "MOM_ROTATION":
+                        pending_rot_exits.add(sym_o)
+            else:
+                ranked_m: list[tuple[float, str, dict[str, Any]]] = []
+                for sym in tradable_syms:
+                    bar = aligned[sym][t]
+                    if bar is None or bar.get("sharpe_mom28") is None or bar.get("ret28") is None or not bar.get("atr"):
+                        continue
+                    ar_sp_m = bar.get("ar_spread_21d")
+                    if max_ar_bps > 0.0 and ar_sp_m is not None and float(ar_sp_m) >= max_ar_bps:
+                        continue
+                    if float(bar["ret28"]) > mom_rot_min_r28 and (
+                        bar.get("ema50") is None or float(bar["close"]) > float(bar["ema50"])
+                    ):
+                        ranked_m.append((float(bar["sharpe_mom28"]), sym, bar))
+                ranked_m.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                top_keep_m = {s for _, s, _ in ranked_m[:mom_rot_keep_n]}
+                for sym_o, po in open_pos.items():
+                    if po.get("sleeve") == "MOM_ROTATION" and sym_o not in top_keep_m:
+                        pending_rot_exits.add(sym_o)
+                for sc_m, sym, bar in ranked_m[:mom_rot_slots]:
+                    if sym not in open_pos and t >= cooldown_until.get(sym, 0):
+                        rot_cands.append((sc_m, sym, bar))
+
         cands: list[tuple[float, str, dict[str, Any]]] = []
         dip_regime_ok = (not dip_req_btc_ema50) or btc_above_ema50
         if not macro_blocked and dip_slots > 0 and dip_regime_ok:
             cur_heat = 0.0
             for sym_o, po in open_pos.items():
-                if isolated_heat and po.get("sleeve") == "TREND_BREAKOUT":
+                if isolated_heat and po.get("sleeve") in {"TREND_BREAKOUT", "MOM_ROTATION"}:
                     continue
                 if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                     cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
@@ -10446,6 +10854,7 @@ def run_portfolio_walk_forward_backtest(
 
         pending_entries = (
             [("TREND_BREAKOUT", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in trend_cands]
+            + [("MOM_ROTATION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in rot_cands]
             + [("DIP_REVERSION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in cands]
         )
 
@@ -10583,7 +10992,7 @@ def run_portfolio_walk_forward_backtest(
         }
 
     sleeve_breakdown: dict[str, dict[str, Any]] = {}
-    for slv_k in ("TREND_BREAKOUT", "DIP_REVERSION"):
+    for slv_k in ("TREND_BREAKOUT", "MOM_ROTATION", "DIP_REVERSION"):
         trs_s = sleeve_trades.get(slv_k) or []
         if not trs_s:
             continue
@@ -10603,7 +11012,13 @@ def run_portfolio_walk_forward_backtest(
     dca_lbl = " | Macro-Aware DCA Freeze" if dca_freeze_on_macro else ""
     iso_tag = f" + IsoHeat {dip_max_heat_pct:.1f}%" if isolated_heat else ""
     ema50_tag = " + Dip BTC>EMA50" if dip_req_btc_ema50 else ""
-    dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier{iso_tag}{ema50_tag})" if dual_engine_on else ""
+    pyr_tag = " + Winner Pyramid" if pyr_enabled else ""
+    if dual_engine_on and mom_rot_on and mom_rot_slots > 0:
+        dual_lbl = f" | Tri-Engine ({trend_slots}T+{mom_rot_slots}M+{dip_slots}D Donchian/Chandelier{pyr_tag} + SharpeMomRot{iso_tag}{ema50_tag})"
+    elif dual_engine_on:
+        dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier{pyr_tag}{iso_tag}{ema50_tag})"
+    else:
+        dual_lbl = ""
     return {
         "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}",
         "bars_simulated": n_bars - start_bar,
@@ -10635,6 +11050,8 @@ def run_portfolio_walk_forward_backtest(
         "causal_ev_blocked": causal_ev_blocked,
         "ar_spread_blocked": ar_spread_blocked,
         "dca_frozen_count": dca_frozen_count,
+        "pyramids_executed": pyramids_executed,
+        "rotation_exits": rotation_exits,
         "circuit_breaker_days": circuit_breaker_days,
         "total_fees_paid_usd": round(fees_paid, 2),
         "total_slippage_paid_usd": round(slippage_paid, 2),

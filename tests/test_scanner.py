@@ -3985,7 +3985,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Dual-Engine (6T+2D Donchian/Chandelier + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
+        self.assertIn("Tri-Engine (6T+2M+2D Donchian/Chandelier + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
 
@@ -4079,6 +4079,100 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             kmap, config={**ms.DEFAULT_CONFIG, "dual_engine_enabled": False}, n_groups=6, k_test=2, embargo_bars=10
         )
         self.assertEqual(cpcv_dp["engine_audited"], "DIP_REVERSION_RSI_TP")
+
+    def test_v1220_tri_engine_winner_pyramiding_and_momentum_rotation(self):
+        # 1. Causal Sharpe-Momentum 28D & high10_prev computation
+        bars = [
+            {"open": 100.0 + i * 0.8, "high": 102.0 + i * 0.8, "low": 99.0 + i * 0.8, "close": 101.0 + i * 0.8}
+            for i in range(35)
+        ]
+        dc = ms.calc_donchian_chandelier(bars, atr_14=3.0, cmf_20d=0.12)
+        self.assertIsNotNone(dc["high10_prev"])
+        self.assertIsNotNone(dc["ret_28d_pct"])
+        self.assertGreater(dc["ret_28d_pct"], 10.0)
+        self.assertIsNotNone(dc["sharpe_mom_28d"])
+        self.assertGreater(dc["sharpe_mom_28d"], 0.0)
+
+        # 2. Momentum Rotation ranking gated on BTC > EMA50
+        cands = [
+            {"symbol": "SOL", "benchmark": False, "price": 150.0, "ema50_1d": 120.0, "atr_14": 6.0, "ret_28d_pct": 25.0, "sharpe_mom_28d": 1.8},
+            {"symbol": "ICP", "benchmark": False, "price": 12.0, "ema50_1d": 10.0, "atr_14": 0.6, "ret_28d_pct": 18.0, "sharpe_mom_28d": 1.2},
+            {"symbol": "LINK", "benchmark": False, "price": 14.0, "ema50_1d": 15.0, "atr_14": 0.7, "ret_28d_pct": 12.0, "sharpe_mom_28d": 0.9},
+        ]
+        keep_bull, ranked_bull = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": True})
+        self.assertEqual([a["symbol"] for a in ranked_bull], ["SOL", "ICP"])
+        self.assertIn("SOL", keep_bull)
+        keep_bear, ranked_bear = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": False})
+        self.assertEqual(ranked_bear, [])
+        self.assertEqual(keep_bear, set())
+
+        # 3. Live Anti-Martingale Winner Pyramiding (+50%) & Momentum Rotation Exit
+        pw = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 7000.0,
+            "realized_profit_usd": 0.0,
+            "realized_loss_usd": 0.0,
+            "net_realized_pnl_usd": 0.0,
+            "total_fees_paid_usd": 0.0,
+            "trade_history": [],
+            "equity_curve": [],
+        }
+        wl = {
+            "positions": [
+                {
+                    "id": "2026-12-01-SOL",
+                    "date_added": "2026-12-01",
+                    "symbol": "SOL",
+                    "strategy_sleeve": "TREND_BREAKOUT",
+                    "status": "PAPER_TRACKED",
+                    "sim_initialized": True,
+                    "sim_budget_usd": 1200.0,
+                    "invested_usd": 1200.0,
+                    "cost_basis_remaining_usd": 1200.0,
+                    "total_qty_bought": 12.0,
+                    "remaining_qty": 12.0,
+                    "avg_entry_price": 100.0,
+                    "reference_spot_price": 100.0,
+                    "atr_entry": 5.0,
+                    "cut_loss": 98.0,
+                    "high_since_entry": 115.0,
+                    "pyramided": False,
+                },
+                {
+                    "id": "2026-12-01-ICP",
+                    "date_added": "2026-12-01",
+                    "symbol": "ICP",
+                    "strategy_sleeve": "MOM_ROTATION",
+                    "status": "PAPER_TRACKED",
+                    "sim_initialized": True,
+                    "sim_budget_usd": 1400.0,
+                    "invested_usd": 1400.0,
+                    "cost_basis_remaining_usd": 1400.0,
+                    "total_qty_bought": 100.0,
+                    "remaining_qty": 100.0,
+                    "avg_entry_price": 14.0,
+                    "reference_spot_price": 14.0,
+                    "atr_entry": 0.8,
+                    "cut_loss": 11.5,
+                    "high_since_entry": 16.0,
+                },
+            ]
+        }
+        assets_map = {
+            "SOL": {"price": 116.0, "closed_1d_close": 116.0, "high_24h": 117.0, "low_24h": 112.0, "atr_14": 5.0, "high10_prev": 112.0, "chandelier_stop_price": 102.0},
+            "ICP": {"price": 15.5, "closed_1d_close": 15.5, "high_24h": 15.8, "low_24h": 15.0, "atr_14": 0.8},
+        }
+        _, alerts, _, changed = ms.evaluate_portfolio(
+            date(2026, 12, 7), wl, assets_map, paper_wallet=pw, config=ms.DEFAULT_CONFIG, mom_top_keep_syms={"SOL"}
+        )
+        self.assertTrue(changed)
+        sol_pos, icp_pos = wl["positions"][0], wl["positions"][1]
+        self.assertTrue(sol_pos["pyramided"])
+        self.assertAlmostEqual(sol_pos["invested_usd"], 1800.0, places=1)
+        self.assertGreaterEqual(sol_pos["cut_loss"], round(sol_pos["avg_entry_price"] * 0.99, 6))
+        self.assertTrue(any("[PYRAMID ADD-ON - SOL]" in a for a in alerts))
+        self.assertEqual(icp_pos["runner_status"], "CLOSED_ROTATION_EXIT")
+        self.assertTrue(any("MOMENTUM ROTATION EXIT" in a for a in alerts))
 
 
 if __name__ == "__main__":

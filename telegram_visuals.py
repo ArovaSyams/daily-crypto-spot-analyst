@@ -114,7 +114,7 @@ def render_dashboard_png(
     draw.rounded_rectangle((24, 18, W - 24, 82), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
     title_txt = f"QUANT SCIENCE v{version}  |  {'MONITOR POSISI 3H' if is_monitor else 'DAILY SPOT BRIEF'}"
     draw.text((42, 30), title_txt, font=f_title, fill=TEXT_PRI)
-    draw.text((42, 58), f"Updated: {short_ts}  •  100% Pure Spot Halal Dual-Engine (6T+2D)", font=f_xs, fill=TEXT_SEC)
+    draw.text((42, 58), f"Updated: {short_ts}  •  100% Pure Spot Halal Tri-Engine (6T+2M+2D)", font=f_xs, fill=TEXT_SEC)
 
     reg_color = GREEN if regime == "NORMAL_SPOT_SCAN" else (BLUE if is_monitor else (AMBER if "CAUTIOUS" in regime or "OVERHEATED" in regime else RED))
     reg_pill = "3H LIVE MONITOR" if is_monitor else regime.replace("_", " ")
@@ -253,7 +253,8 @@ def render_dashboard_png(
         row_h = min(68, (ry1 - ry0 - 60) // max(1, min(4, len(active_pos))))
         for pos in active_pos[:4]:
             sym = str(pos.get("symbol") or "?")
-            slv = "TREND" if str(pos.get("strategy_sleeve") or "").upper() == "TREND_BREAKOUT" else "DIP"
+            slv_u = str(pos.get("strategy_sleeve") or "").upper()
+            slv = "TREND" if slv_u == "TREND_BREAKOUT" else ("MOM" if slv_u == "MOM_ROTATION" else "DIP")
             p_cost = float(pos.get("cost_basis_remaining_usd") or pos.get("invested_usd") or 0.0)
             p_pnl = float(pos.get("unrealized_pnl_usd") or 0.0)
             p_val = float(pos.get("unrealized_value_usd") if pos.get("unrealized_value_usd") is not None else (p_cost + p_pnl))
