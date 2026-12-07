@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Quant Science v11.5 — Orthogonal 4-Pillar Econometric, Conviction & Priority-1 Institutional Risk Scanner:
-Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
+"""Quant Science v12.0 — Institutional Dual-Engine Portfolio (Trend-Breakout Donchian/Chandelier + Orthogonal 4-Pillar Dip-Reversion):
+Sleeve 1 Trend-Breakout (Donchian 20D High Breakout + Chuck LeBeau Chandelier Exit 22D/3.0xATR + Abdi-Ranaldo CHL <250bps),
+Sleeve 2 Dip-Reversion: Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
 Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Campbell-Grossman-Wang Volume-Shock Reversal, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, Abdi-Ranaldo 21D CHL Effective Spread, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
 Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, CPCV/PBO, Deflated Sharpe & OU Horizon).
@@ -47,7 +48,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "11.5.1"
+SCANNER_VERSION = "12.0.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -57,6 +58,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_paper_enabled": True,
     "auto_paper_top_n": 1,
     "dca_freeze_on_macro_block": True,
+    "dual_engine_enabled": True,
+    "trend_sleeve_max_slots": 5,
+    "dip_sleeve_max_slots": 3,
+    "trend_sleeve_alloc_pct": 12.0,
+    "trend_donchian_days": 20,
+    "trend_chandelier_days": 22,
+    "trend_chandelier_atr_mult": 3.0,
     "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
@@ -1450,6 +1458,51 @@ def calc_abdi_ranaldo_and_cgw(
         "cgw_rvol_3d": cgw_rvol_3d,
         "cgw_vol_reversal": cgw_vol_reversal,
         "cgw_capitulation_reversal": cgw_capitulation_reversal,
+    }
+
+
+def calc_donchian_chandelier(
+    closed_k1d: list[dict[str, float]],
+    atr_14: float | None,
+    cmf_20d: float | None = None,
+    donchian_days: int = 20,
+    chandelier_days: int = 22,
+    atr_mult: float = 3.0,
+) -> dict[str, Any]:
+    """Compute strictly causal Donchian N-day High Breakout & Chuck LeBeau Chandelier Exit stop."""
+    donchian_high: float | None = None
+    donchian_breakout_pct: float | None = None
+    donchian_breakout_bull = False
+    chandelier_high: float | None = None
+    chandelier_stop: float | None = None
+    trend_score: float | None = None
+
+    n = len(closed_k1d)
+    if n >= donchian_days + 1:
+        prior_highs = [float(c.get("high") or 0.0) for c in closed_k1d[-(donchian_days + 1) : -1]]
+        last_close = float(closed_k1d[-1].get("close") or 0.0)
+        hi_prev = max(prior_highs) if prior_highs else 0.0
+        if hi_prev > 0.0 and last_close > 0.0:
+            donchian_high = round(hi_prev, 6)
+            bo_pct = ((last_close - hi_prev) / hi_prev) * 100.0
+            donchian_breakout_pct = round(bo_pct, 2)
+            donchian_breakout_bull = bool(last_close > hi_prev)
+            trend_score = round(bo_pct + 4.0 * float(cmf_20d or 0.0), 3)
+
+    if n >= chandelier_days and atr_14 is not None and float(atr_14) > 0.0:
+        ch_highs = [float(c.get("high") or 0.0) for c in closed_k1d[-chandelier_days:]]
+        hi_ch = max(ch_highs) if ch_highs else 0.0
+        if hi_ch > 0.0:
+            chandelier_high = round(hi_ch, 6)
+            chandelier_stop = round(max(0.0001, hi_ch - float(atr_mult) * float(atr_14)), 6)
+
+    return {
+        "donchian_high_20d": donchian_high,
+        "donchian_breakout_pct": donchian_breakout_pct,
+        "donchian_breakout_bull": donchian_breakout_bull,
+        "chandelier_high_22d": chandelier_high,
+        "chandelier_stop_price": chandelier_stop,
+        "trend_breakout_score": trend_score,
     }
 
 
@@ -4427,6 +4480,35 @@ def evaluate_trade_eligibility(asset: dict[str, Any], macro_status: dict[str, An
     }
 
 
+def evaluate_trend_breakout_eligibility(asset: dict[str, Any], macro_status: dict[str, Any]) -> dict[str, Any]:
+    """Enforce Dual-Engine Sleeve 1 (Trend-Breakout Donchian 20D + Chandelier Exit) hard gates."""
+    reasons: list[str] = []
+    if asset.get("benchmark"):
+        reasons.append("Aset benchmark (BTC/ETH)")
+    if macro_status.get("macro_blackout"):
+        reasons.append("Macro Event Blackout aktif")
+    if macro_status.get("btc_risk_off"):
+        reasons.append("Extreme Risk-Off BTC aktif")
+    if not asset.get("donchian_breakout_bull"):
+        reasons.append("Belum menembus Donchian 20D High")
+    if asset.get("chandelier_stop_price") is None or float(asset.get("price") or 0.0) <= float(asset.get("chandelier_stop_price") or 0.0):
+        reasons.append("Chandelier Exit stop tidak valid")
+    if asset.get("data_degraded"):
+        reasons.append("Data historis 1D terdegradasi (<200 candle)")
+    if asset.get("data_stale"):
+        reasons.append("Data harga dari cache usang (>24 jam)")
+    if asset.get("sector_cap_exceeded"):
+        reasons.append("Sector Cap penuh untuk sektor ini (maks 2 posisi aktif)")
+    if asset.get("ar_spread_illiquid_alert"):
+        reasons.append(f"Abdi-Ranaldo 21D CHL Spread terlalu lebar ({asset.get('ar_spread_21d_bps')} bps)")
+    if asset.get("microstructure_gate_reject"):
+        reasons.append(asset.get("microstructure_gate_reason") or "Gagal Microstructure Hard Gate")
+    return {
+        "trend_eligible": len(reasons) == 0,
+        "trend_reject_reasons": reasons,
+    }
+
+
 def calc_conviction_index(asset: dict[str, Any]) -> float:
     """Compute Composite Conviction Index (0-100): 45% Total Score + 35% Posterior Win Prob + 20% Risk-Adj Asymmetry."""
     tot_score = float((asset.get("scores") or {}).get("total") or 0.0)
@@ -4700,6 +4782,14 @@ def analyze_asset(
         closed_k1d,
         max_spread_bps=float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"])),
     )
+    donchian_metrics = calc_donchian_chandelier(
+        closed_k1d,
+        atr_14=atr_14,
+        cmf_20d=cmf_amihud.get("cmf_20d"),
+        donchian_days=int(cfg.get("trend_donchian_days", DEFAULT_CONFIG["trend_donchian_days"])),
+        chandelier_days=int(cfg.get("trend_chandelier_days", DEFAULT_CONFIG["trend_chandelier_days"])),
+        atr_mult=float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"])),
+    )
     avwap_metrics = calc_anchored_vwap(highs_closed, lows_closed, closes_closed, qvols_closed)
     poc_metrics = calc_poc_migration_and_avwap_band(highs_closed, lows_closed, closes_closed, qvols_closed)
     adx_bbw = calc_adx_and_bbw(highs_closed, lows_closed, closes_closed)
@@ -4905,6 +4995,7 @@ def analyze_asset(
         **sfp_metrics,
         **cmf_amihud,
         **ar_cgw_metrics,
+        **donchian_metrics,
         **avwap_metrics,
         **poc_metrics,
         **adx_bbw,
@@ -5804,14 +5895,16 @@ def _init_paper_position(
     wallet: dict[str, Any],
     pos_alerts: list[str],
 ) -> None:
-    """Initialize virtual $10,000 paper allocation and execute Tranche 1 buy."""
+    """Initialize virtual $10,000 paper allocation and execute Tranche 1 buy (100% for TREND_BREAKOUT, 40% T1 for DIP_REVERSION)."""
     sym = (pos.get("symbol") or "").upper()
+    sleeve = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
     alloc_pct = float(pos.get("sim_alloc_pct") or live.get("max_position_size_pct") or 5.0)
     tp1_exit_pct = float(pos.get("tp1_exit_pct") or live.get("alg_tp1_exit_pct") or 50.0)
     base_cap = float(wallet.get("initial_balance_usd", 10000.0))
     budget_usd = round(base_cap * (alloc_pct / 100.0), 2)
     entry_t1 = float(pos.get("reference_spot_price") or live.get("price") or 1.0)
-    t1_usd = round(budget_usd * 0.40, 2)
+    t1_frac = 1.0 if sleeve == "TREND_BREAKOUT" else 0.40
+    t1_usd = round(budget_usd * t1_frac, 2)
     t1_qty = (t1_usd / entry_t1) if entry_t1 > 0.0 else 0.0
 
     _debit_virtual_cash(wallet, t1_usd)
@@ -5821,11 +5914,15 @@ def _init_paper_position(
         f"{pos.get('id')}:BUY_T1",
         pos.get("date_added") or today.isoformat(),
         sym,
-        "BUY_TRANCHE_1",
+        "BUY_TREND_BREAKOUT" if sleeve == "TREND_BREAKOUT" else "BUY_TRANCHE_1",
         entry_t1,
         t1_qty,
         t1_usd,
-        note=f"Alloc {alloc_pct:.1f}% (${budget_usd:.2f} budget), Alg TP1 Exit {tp1_exit_pct:.1f}%",
+        note=(
+            f"Trend-Breakout 100% entry ({alloc_pct:.1f}% / ${budget_usd:.2f}, Chandelier SL {fmt_price(pos.get('cut_loss'))})"
+            if sleeve == "TREND_BREAKOUT"
+            else f"Alloc {alloc_pct:.1f}% (${budget_usd:.2f} budget), Alg TP1 Exit {tp1_exit_pct:.1f}%"
+        ),
         slippage_bps=slip_bps,
     )
 
@@ -6073,11 +6170,34 @@ def evaluate_portfolio(
             if (live_price is not None and age_days >= 1 and live.get("high_24h") is not None)
             else live_price
         )
+        sleeve = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
+        if (
+            sleeve == "TREND_BREAKOUT"
+            and age_days >= 1
+            and not pos.get("closed_at")
+            and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
+        ):
+            # Ratchet Chandelier Exit trailing stop upward (never lower it)
+            ch_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
+            cand_ch_sl = live.get("chandelier_stop_price")
+            if cand_ch_sl is None and eff_high is not None and live.get("atr_14"):
+                prev_hi = max(float(pos.get("high_since_entry") or 0.0), float(eff_high))
+                pos["high_since_entry"] = round(prev_hi, 6)
+                cand_ch_sl = max(0.0001, prev_hi - ch_mult * float(live["atr_14"]))
+            if cand_ch_sl is not None and (cut_loss is None or float(cand_ch_sl) > float(cut_loss)):
+                pos["cut_loss"] = round(float(cand_ch_sl), 6)
+                cut_loss = pos["cut_loss"]
+                pos["trailing_stop_active"] = True
+                state_changed = True
+                pos_alerts.append(
+                    f"[CHANDELIER TRAIL - {sym}] Chandelier Stop dinaikkan ke {fmt_price(cut_loss)} (mengunci tren breakout)."
+                )
         stop_triggered_now = bool(age_days >= 1 and cut_loss and closed_1d is not None and closed_1d < cut_loss)
-        tp1_triggered_now = bool(tp1 and eff_high is not None and eff_high >= tp1)
-        tp2_triggered_now = bool(tp2 and eff_high is not None and eff_high >= tp2)
+        tp1_triggered_now = bool(sleeve != "TREND_BREAKOUT" and tp1 and eff_high is not None and eff_high >= tp1)
+        tp2_triggered_now = bool(sleeve != "TREND_BREAKOUT" and tp2 and eff_high is not None and eff_high >= tp2)
         if (
             paper_wallet is not None
+            and sleeve != "TREND_BREAKOUT"
             and pos.get("sim_initialized")
             and not pos.get("closed_at")
             and not pos.get("tp1_partial_executed")
@@ -6160,24 +6280,39 @@ def evaluate_portfolio(
                                 f"[STATE TRANSITION - {sym}] RUNNER BREAKEVEN EXIT — Sisa posisi ditutup impas pada {fmt_price(be_px)}; profit TP1 tetap aman!"
                             )
                     else:
+                        avg_ep_sl = float(pos.get("avg_entry_price") or 0.0)
+                        is_chandelier_profit = bool(
+                            sleeve == "TREND_BREAKOUT"
+                            and float(closed_1d) > avg_ep_sl > 0.0
+                        )
                         if float(pos.get("remaining_qty") or 0.0) > 0.0:
                             _execute_paper_exit(
                                 today,
                                 pos,
                                 paper_wallet,
-                                action="SELL_STOP_LOSS",
+                                action=("SELL_CHANDELIER_TRAILING" if is_chandelier_profit else "SELL_STOP_LOSS"),
                                 exec_price=float(closed_1d),
-                                new_status="STOPPED_OUT",
-                                runner_status="STOPPED_OUT",
+                                new_status=("TP2_HIT" if is_chandelier_profit else "STOPPED_OUT"),
+                                runner_status=("CLOSED_CHANDELIER_PROFIT" if is_chandelier_profit else "STOPPED_OUT"),
                             )
-                            paper_wallet["stopped_out_count"] = int(paper_wallet.get("stopped_out_count", 0)) + 1
+                            if is_chandelier_profit:
+                                paper_wallet["trailing_profit_exits_count"] = int(
+                                    paper_wallet.get("trailing_profit_exits_count", 0)
+                                ) + 1
+                            else:
+                                paper_wallet["stopped_out_count"] = int(paper_wallet.get("stopped_out_count", 0)) + 1
                         else:
-                            pos["status"] = "STOPPED_OUT"
+                            pos["status"] = "TP2_HIT" if is_chandelier_profit else "STOPPED_OUT"
                             pos["closed_at"] = today.isoformat()
-                        status = "STOPPED_OUT"
-                        pos_alerts.append(
-                            f"[STATE TRANSITION - {sym}] STOPPED_OUT — Confirmed 1D Close ({fmt_price(closed_1d)}) ditutup di bawah Cut-Loss ({fmt_price(cut_loss)})!"
-                        )
+                        status = pos["status"]
+                        if is_chandelier_profit:
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] CHANDELIER PROFIT EXIT — 1D Close ({fmt_price(closed_1d)}) menutup tren breakout dalam profit di atas avg ({fmt_price(avg_ep_sl)})!"
+                            )
+                        else:
+                            pos_alerts.append(
+                                f"[STATE TRANSITION - {sym}] STOPPED_OUT — Confirmed 1D Close ({fmt_price(closed_1d)}) ditutup di bawah Cut-Loss ({fmt_price(cut_loss)})!"
+                            )
                     state_changed = True
                 else:
                     pos["status"] = "STOPPED_OUT"
@@ -6388,6 +6523,7 @@ def evaluate_portfolio(
             {
                 "id": pos.get("id"),
                 "date_added": pos.get("date_added"),
+                "strategy_sleeve": sleeve,
                 "symbol": sym,
                 "name": pos.get("name"),
                 "mode": "VIRTUAL_SIM",
@@ -6975,6 +7111,7 @@ def write_dashboard(
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
     portfolio_bt_summary: dict[str, Any] | None = None,
+    trend_top3: list[dict[str, Any]] | None = None,
 ) -> None:
     """Generate rich, beginner-friendly Quant Science DASHBOARD.md atomically."""
     regime = macro_status.get("regime", "UNKNOWN")
@@ -7282,6 +7419,28 @@ def write_dashboard(
     else:
         lines.append("- Tidak ada kandidat memenuhi syarat beli pada sesi ini (`NO_TRADE / STAY IN CASH`).")
 
+    if trend_top3:
+        lines.extend([
+            "",
+            "## 🚀 Peluang Trend-Breakout Hari Ini (Sleeve 1: Donchian 20D + Chandelier Exit)",
+            "",
+            "| Rank | Aset | Breakout 20D & CMF20 | Syariah & AR-CHL | Alokasi Trend | Chandelier Trailing Stop (22D / 3×ATR) |",
+            "| :---: | :--- | :---: | :--- | :---: | :--- |",
+        ])
+        for tidx, tc in enumerate(trend_top3, start=1):
+            t_tier = "Tier-1 Pure" if tc.get("shariah_tier") == "TIER_1_PURE_HALAL_UTILITY" else "Tier-2 Neutral"
+            t_alloc = float(DEFAULT_CONFIG.get("trend_sleeve_alloc_pct", 12.0))
+            if tc.get("gk_stress_haircut_applied"):
+                t_alloc *= float(DEFAULT_CONFIG.get("gk_isr_alloc_multiplier", 0.80))
+            if tc.get("circuit_breaker_applied"):
+                t_alloc *= float(DEFAULT_CONFIG.get("drawdown_alloc_multiplier", 0.50))
+            t_alloc = round(max(2.0, min(20.0, t_alloc)), 1)
+            lines.append(
+                f"| **#{tidx}** | **{tc['symbol']}** ({tc['name']}) | `+{tc.get('donchian_breakout_pct')}%` > 20D High `{fmt_price(tc.get('donchian_high_20d'))}`<br>CMF20 `{tc.get('cmf_20d')}` | "
+                f"`{t_tier}`<br>AR-CHL `{tc.get('ar_spread_21d_bps')} bps` | **`{t_alloc}%`** (`${t_alloc * 100.0:,.0f}`) | "
+                f"**{fmt_price(tc.get('chandelier_stop_price'))}** (No Fixed TP — Trail Naik Otomatis) |"
+            )
+
     # 4. Tracked Positions (Self-Audit)
     lines.extend([
         "",
@@ -7305,17 +7464,22 @@ def write_dashboard(
             avg_px = fmt_price(p.get("avg_entry_price") or p["reference_spot_price"])
             live_px = fmt_price(p["live_price"])
             lvl_col = (
-                f"SL {fmt_price(p['cut_loss'])}<br>"
-                f"TP1 {fmt_price(p['tp1'])} ({float(p.get('tp1_exit_pct', 50.0)):.0f}%) • TP2 {fmt_price(p['tp2'])}"
+                f"Chandelier SL {fmt_price(p['cut_loss'])}<br>No Fixed TP (Trail)"
+                if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT"
+                else (
+                    f"SL {fmt_price(p['cut_loss'])}<br>"
+                    f"TP1 {fmt_price(p['tp1'])} ({float(p.get('tp1_exit_pct', 50.0)):.0f}%) • TP2 {fmt_price(p['tp2'])}"
+                )
             )
             pnl_usd = float(p.get("total_pnl_usd", 0.0))
             pnl_pct = float(p.get("total_pnl_pct", 0.0))
             pnl_icon = "🟢" if pnl_usd >= 0.0 else "🔴"
             pnl_signed = f"+${pnl_usd:,.2f}" if pnl_usd >= 0.0 else f"-${abs(pnl_usd):,.2f}"
             pnl_col = f"{pnl_icon} **{pnl_signed}** (`{pnl_pct:+.2f}%`)"
+            slv_tag = "🚀 TREND" if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT" else "🧪 DIP"
             st_col = f"`{p['status']}`<br>`{p.get('runner_status', 'OPEN')}`"
             lines.append(
-                f"| {p['date_added']} | **{p['symbol']}** ({p['name']})<br>🧪 H+{p['days_since_added']}d (Spot Pure) | {st_col} | "
+                f"| {p['date_added']} | **{p['symbol']}** ({p['name']})<br>{slv_tag} H+{p['days_since_added']}d (Spot Pure) | {st_col} | "
                 f"{inv_col} | {avg_px} → **{live_px}** | {lvl_col} | {pnl_col} | {cd} | {rpt} |"
             )
 
@@ -7338,6 +7502,7 @@ def write_dashboard(
                 "[STATE TRANSITION",
                 "[TIME-STAGNATION INFO",
                 "[TRAILING STOP LOCK",
+                "[CHANDELIER TRAIL",
                 "[UNLOCK ALERT",
                 "[WICK WARNING",
                 "[TIME-STOP",
@@ -7416,6 +7581,7 @@ def write_dashboard(
         "- **`FF3 Alpha, CS-Alpha & DSR`:** `FF3 Alpha` dan `CS-Alpha` mengukur kelebihan performa lintas-koin bebas bias korelasi BTC; `DSR` mencegah overfitting; `Politis-Romano Block Bootstrap` & `Bayes 4-Bucket` meredam inflasi sinyal kembar; `Estimasi OU` (`No Auto-TS`) memandu durasi pantulan tanpa jual paksa otomatis.",
         "- **`Fundamental P/F, CMF20, Amihud & Kalman:`** `P/F` menilai kewajaran valuasi terhadap agregat fee nyata (`parentProtocol`); `CMF20` menangkap absorpsi order *limit bid* pasif; `Amihud30D` mengukur dampak harga per `$1M`; `Kalman Slope` melacak kecepatan tren log-harga adaptif + struktur `1W` EMA20.",
         "- **`Abdi-Ranaldo CHL & CGW VolRev`:** `AR-CHL` (Abdi & Ranaldo, *RFS* 2017) mengestimasi spread efektif harian dari harga Close-High-Low untuk memblokir aset berlikuiditas ekstrem (`>=250 bps`); `CGW` (Campbell–Grossman–Wang, *QJE* 1993) mengidentifikasi koreksi bervolume tinggi (kapitulasi likuidasi) yang cenderung memantul lebih kuat.",
+        "- **`Dual-Engine (Donchian 20D + Chandelier Exit)`:** Portofolio dibagi 2 mesin komplementer — **Sleeve 1 (`TREND_BREAKOUT`, maks 5 slot)** menangkap breakout 20D High tanpa batas TP tetap dengan *trailing stop* Chandelier (`HighestHigh_22 - 3×ATR`), dan **Sleeve 2 (`DIP_REVERSION`, maks 3 slot)** menangkap pantulan *oversold* 4-pilar.",
         "- **`Turbulence Index & Tail Corr`:** Mengukur guncangan korelasi lintas aset saat pasar panik; jika memuncak, sistem memangkas porsi beli baru otomatis.",
         "",
         "</details>",
@@ -7933,14 +8099,19 @@ def auto_register_daily_paper_picks(
     config: dict[str, Any],
     radar_alerts: list[str],
     cooldown_symbols: set[str] | None = None,
+    trend_candidates: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Automatically register top-N qualified finalists into Virtual $10,000 Simulation respecting slot/sector caps."""
-    if not top3 or not config.get("auto_paper_enabled", True):
+    """Automatically register top-N qualified finalists into Virtual $10,000 Dual-Engine Simulation respecting sleeve/slot/sector caps."""
+    if (not top3 and not trend_candidates) or not config.get("auto_paper_enabled", True):
         return 0
 
     top_n = max(1, int(config.get("auto_paper_top_n", 1)))
     max_active_pos = max(1, int(config.get("max_active_paper_positions", 8)))
     max_per_sec = max(1, int(config.get("max_positions_per_sector", config.get("max_paper_per_sector", 2))))
+    dual_on = bool(config.get("dual_engine_enabled", True))
+    max_trend_slots = int(config.get("trend_sleeve_max_slots", 5)) if dual_on else 0
+    max_dip_slots = int(config.get("dip_sleeve_max_slots", 3)) if dual_on else max_active_pos
+    trend_alloc_base = float(config.get("trend_sleeve_alloc_pct", 12.0))
     cooldown_set = {s.upper() for s in (cooldown_symbols or set())}
 
     open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
@@ -7955,16 +8126,116 @@ def auto_register_daily_paper_picks(
         for p in open_positions
     }
     sec_counts: dict[str, int] = {}
+    trend_active = 0
+    dip_active = 0
     for p in open_positions:
         sec = _sector_for_symbol(p.get("symbol") or "")
         sec_counts[sec] = sec_counts.get(sec, 0) + 1
+        if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT":
+            trend_active += 1
+        else:
+            dip_active += 1
 
     active_count = len(open_positions)
     added_count = 0
     today_str = today.isoformat()
 
-    for cand in top3:
-        if added_count >= top_n or active_count >= max_active_pos:
+    # Sleeve 1: TREND_BREAKOUT (Donchian 20D + Chandelier Exit)
+    trend_added = 0
+    for cand in (trend_candidates or []):
+        if not dual_on or trend_added >= top_n or trend_active >= max_trend_slots or active_count >= max_active_pos:
+            break
+        sym = (cand.get("symbol") or "").upper()
+        if not sym or sym in open_syms or sym in cooldown_set:
+            continue
+        sec = cand.get("sector_group") or _sector_for_symbol(sym)
+        if sec != "UNCLASSIFIED" and sec_counts.get(sec, 0) >= max_per_sec:
+            continue
+        price = cand.get("price")
+        ch_sl = cand.get("chandelier_stop_price")
+        if not price or float(price) <= 0.0 or not ch_sl or float(ch_sl) >= float(price):
+            continue
+
+        alloc_pct = trend_alloc_base
+        if cand.get("gk_stress_haircut_applied"):
+            alloc_pct *= float(config.get("gk_isr_alloc_multiplier", 0.80))
+        if cand.get("circuit_breaker_applied"):
+            alloc_pct *= float(config.get("drawdown_alloc_multiplier", 0.50))
+        alloc_pct = round(max(2.0, min(20.0, alloc_pct)), 1)
+        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        req_usd = round(base_cap * (alloc_pct / 100.0), 2)
+        avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
+        if avail_cash < max(25.0, req_usd):
+            radar_alerts.append(
+                f"[CASH GUARD - {sym}] Auto-Paper Trend dilewati (kas ${avail_cash:.2f} < butuh ${req_usd:.2f}; Pure Spot)."
+            )
+            continue
+
+        pos_id = f"{today_str}-{sym}"
+        unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
+        rel_report = f"reports/{today_str}_{sym}_TREND_AUTO.md"
+        thesis = (
+            f"Auto-Sim Dual-Engine v{SCANNER_VERSION} TREND_BREAKOUT: Donchian20D +{cand.get('donchian_breakout_pct')}% | "
+            f"Chandelier SL {fmt_price(ch_sl)} | CMF20 {cand.get('cmf_20d')} | AR-CHL {cand.get('ar_spread_21d_bps')}bps | "
+            f"{cand.get('shariah_tier')}"
+        )
+        new_pos: dict[str, Any] = {
+            "id": pos_id,
+            "date_added": today_str,
+            "strategy_sleeve": "TREND_BREAKOUT",
+            "coingecko_id": cand.get("coingecko_id", sym.lower()),
+            "symbol": sym,
+            "binance_symbol": cand.get("binance_symbol", f"{sym}USDT"),
+            "name": cand.get("name", sym),
+            "status": "PAPER_TRACKED",
+            "auto_registered": True,
+            "reference_spot_price": round(float(price), 4),
+            "blended_dca_target": round(float(price), 4),
+            "dca_tranche_1": [round(float(price), 4), round(float(price), 4)],
+            "dca_tranche_2": [],
+            "dca_tranche_3": [],
+            "cut_loss": round(float(ch_sl), 6),
+            "high_since_entry": round(float(price), 6),
+            "tp1": None,
+            "tp2": None,
+            "tp1_exit_pct": 0.0,
+            "sim_alloc_pct": alloc_pct,
+            "predicted_win_prob": 0.40,
+            "max_hold_days": 60,
+            "next_unlock_date": unlock_date,
+            "next_unlock_note": unlock_note,
+            "thesis_summary": thesis,
+            "report_path": rel_report,
+        }
+        report_md = "\n".join([
+            f"# Auto-Paper Trend-Breakout Note — {cand.get('name', sym)} ({sym})",
+            "",
+            f"- **Tanggal:** `{today_str}` | **Sleeve:** `TREND_BREAKOUT` (Quant Science v{SCANNER_VERSION})",
+            f"- **Breakout Signal:** Close `{fmt_price(price)}` > Donchian 20D High `{fmt_price(cand.get('donchian_high_20d'))}` (`+{cand.get('donchian_breakout_pct')}%`) | CMF20 `{cand.get('cmf_20d')}` | AR-CHL `{cand.get('ar_spread_21d_bps')} bps`",
+            f"- **Exit Engine:** Chuck LeBeau Chandelier Trailing Stop (`HighestHigh_22 - 3.0×ATR`) awal di `{fmt_price(ch_sl)}` (No Fixed TP — biarkan pemenang berlari; keluar hanya saat 1D Close < Chandelier Stop).",
+            f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
+        ]) + "\n"
+        atomic_write_text(BASE_DIR / rel_report, report_md)
+
+        positions = [p for p in positions if p.get("id") != pos_id]
+        positions.insert(0, new_pos)
+        watchlist["positions"] = positions
+        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        radar_alerts.append(
+            f"[AUTO-PAPER TREND - {sym}] Breakout Donchian 20D dicatat ke Virtual $10,000 Paper Wallet ({alloc_pct:.1f}% budget, Chandelier SL {fmt_price(ch_sl)})."
+        )
+        open_syms.add(sym)
+        if sec != "UNCLASSIFIED":
+            sec_counts[sec] = sec_counts.get(sec, 0) + 1
+        trend_active += 1
+        active_count += 1
+        trend_added += 1
+        added_count += 1
+
+    # Sleeve 2: DIP_REVERSION (Quant Science Orthogonal Pullback)
+    dip_added = 0
+    for cand in (top3 or []):
+        if dip_added >= top_n or dip_active >= max_dip_slots or active_count >= max_active_pos:
             break
         sym = (cand.get("symbol") or "").upper()
         if not sym or sym in open_syms or sym in cooldown_set:
@@ -8048,7 +8319,9 @@ def auto_register_daily_paper_picks(
         open_syms.add(sym)
         if sec != "UNCLASSIFIED":
             sec_counts[sec] = sec_counts.get(sec, 0) + 1
+        dip_active += 1
         active_count += 1
+        dip_added += 1
         added_count += 1
 
     return added_count
@@ -8458,6 +8731,7 @@ def run_scan(
     macro_status.update(calc_universe_market_breadth(assets))
     for a in assets:
         a.update(evaluate_trade_eligibility(a, macro_status))
+        a.update(evaluate_trend_breakout_eligibility(a, macro_status))
 
     macro_blocked_now = bool(
         macro_status.get("macro_blackout")
@@ -8622,14 +8896,29 @@ def run_scan(
         top3 = enriched_eligible[:3]
         qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
 
-    if not top3:
+    dual_on = bool(config.get("dual_engine_enabled", True))
+    trend_blocked = bool(macro_status.get("macro_blackout") or macro_status.get("btc_risk_off"))
+    trend_qualified = [a for a in non_cooldown if a.get("trend_eligible")]
+    trend_qualified.sort(key=lambda a: float(a.get("trend_breakout_score") or -99.0), reverse=True)
+    trend_top3: list[dict[str, Any]] = []
+    if dual_on and not trend_blocked and trend_qualified:
+        t_short = trend_qualified[:4]
+        to_enr_t = [item for item in t_short if "orderbook" not in item]
+        if to_enr_t:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(to_enr_t)) as pool:
+                list(pool.map(lambda item: enrich_top_finalist(item, config), to_enr_t))
+        for item in t_short:
+            item.update(evaluate_trend_breakout_eligibility(item, macro_status))
+        trend_top3 = [c for c in t_short if c.get("trend_eligible")][:3]
+
+    if not top3 and not trend_top3:
         preview_shortlist = [a for a in non_cooldown if not a.get("benchmark")][:3]
         to_enrich = [a for a in preview_shortlist if "orderbook" not in a]
         if to_enrich:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(to_enrich)) as pool:
                 list(pool.map(lambda item: enrich_top_finalist(item, config), to_enrich))
 
-    stand_aside_active = bool(len(top3) == 0 or macro_blocked)
+    stand_aside_active = bool((len(top3) == 0 and len(trend_top3) == 0) or trend_blocked or (macro_status.get("market_overheated") and len(trend_top3) == 0))
 
     if len(UNIVERSE) == 0 or sum(1 for u in UNIVERSE if not u.get("benchmark")) == 0:
         stand_reason = "UNIVERSE kosong/hanya benchmark — Monthly Discovery Radar dipicu otomatis; lakukan kurasi Syariah Stage-2 sebelum entry."
@@ -8666,7 +8955,7 @@ def run_scan(
         radar_alerts.insert(0, f"[STAND ASIDE — NO TRADE] {stand_reason}")
 
     use_auto_paper = bool(config.get("auto_paper_enabled", True)) if auto_paper_override is None else auto_paper_override
-    if not dry_run and use_auto_paper and not stand_aside_active and top3:
+    if not dry_run and use_auto_paper and not stand_aside_active and (top3 or trend_top3):
         added_auto = auto_register_daily_paper_picks(
             today,
             top3,
@@ -8676,6 +8965,7 @@ def run_scan(
             config,
             radar_alerts,
             cooldown_symbols=cooldown_symbols,
+            trend_candidates=trend_top3,
         )
         if added_auto > 0:
             state_changed = True
@@ -8767,6 +9057,7 @@ def run_scan(
             "radar_alerts": radar_alerts,
             "warnings": warnings,
             "cooldown_symbols": sorted(cooldown_symbols),
+            "trend_top3": trend_top3,
             "top3": top3,
             "assets": assets,
         }
@@ -8853,6 +9144,7 @@ def run_scan(
             ranked_pool=pool_candidates,
             discovery_status=discovery_status,
             portfolio_bt_summary=portfolio_bt_summary,
+            trend_top3=trend_top3,
         )
 
     print_digest(
@@ -8911,8 +9203,14 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
             atr[k] = cur_atr
 
     low20: list[float | None] = [None] * n
+    high20_prev: list[float | None] = [None] * n
+    high22: list[float | None] = [None] * n
     for k in range(19, n):
         low20[k] = min(lows[k - 19 : k + 1])
+    for k in range(20, n):
+        high20_prev[k] = max(highs[k - 20 : k])
+    for k in range(21, n):
+        high22[k] = max(highs[k - 21 : k + 1])
 
     ema50: list[float | None] = [None] * n
     if n >= 50:
@@ -9051,6 +9349,8 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "rsi": rsi,
         "atr": atr,
         "low20": low20,
+        "high20_prev": high20_prev,
+        "high22": high22,
         "ema50": ema50,
         "ema200": ema200,
         "rv14": rv14,
@@ -9085,6 +9385,8 @@ def _align_klines_chronologically(
             "atr": pre["atr"][idx],
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
+            "high20_prev": pre["high20_prev"][idx],
+            "high22": pre["high22"][idx],
             "ema50": pre["ema50"][idx],
             "ema200": pre["ema200"][idx],
             "rv14": pre["rv14"][idx],
@@ -9249,6 +9551,11 @@ def run_portfolio_walk_forward_backtest(
     max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
     cgw_rank_w = float(cfg.get("cgw_reversal_rank_weight", DEFAULT_CONFIG["cgw_reversal_rank_weight"]))
     dca_freeze_on_macro = bool(cfg.get("dca_freeze_on_macro_block", DEFAULT_CONFIG["dca_freeze_on_macro_block"]))
+    dual_engine_on = bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+    trend_slots = max(0, int(cfg.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"]))) if dual_engine_on else 0
+    dip_slots = max(0, int(cfg.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"]))) if dual_engine_on else max_pos
+    trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
+    ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
@@ -9280,6 +9587,7 @@ def run_portfolio_walk_forward_backtest(
 
     closed_pnls: list[float] = []
     entry_regime_trades: dict[str, list[tuple[float, float]]] = {}
+    sleeve_trades: dict[str, list[tuple[float, float]]] = {"TREND_BREAKOUT": [], "DIP_REVERSION": []}
     hold_days_list: list[int] = []
     sector_trade_counts: dict[str, int] = {}
     symbol_pnl: dict[str, float] = {}
@@ -9301,7 +9609,10 @@ def run_portfolio_walk_forward_backtest(
         hold_days_list.append(max(1, hold_d))
         symbol_pnl[sym_c] = round(symbol_pnl.get(sym_c, 0.0) + pnl_c, 2)
         tr_ret = pnl_c / max(1.0, float(pos_c.get("max_invested", 1.0)))
-        sym_trade_rets.setdefault(sym_c, []).append(tr_ret)
+        slv_c = str(pos_c.get("sleeve") or "DIP_REVERSION")
+        sleeve_trades.setdefault(slv_c, []).append((pnl_c, tr_ret))
+        if slv_c == "DIP_REVERSION":
+            sym_trade_rets.setdefault(sym_c, []).append(tr_ret)
         e_reg = str(pos_c.get("entry_regime") or "UNKNOWN")
         entry_regime_trades.setdefault(e_reg, []).append((pnl_c, tr_ret))
 
@@ -9324,15 +9635,26 @@ def run_portfolio_walk_forward_backtest(
         if pending_entries:
             cur_heat_open = 0.0
             sec_counts_open: dict[str, int] = {}
+            tr_open_cnt = 0
+            dp_open_cnt = 0
             for sym_o, po in open_pos.items():
                 sec_o = _sector_for_symbol(sym_o)
                 sec_counts_open[sec_o] = sec_counts_open.get(sec_o, 0) + 1
+                if po.get("sleeve") == "TREND_BREAKOUT":
+                    tr_open_cnt += 1
+                else:
+                    dp_open_cnt += 1
                 if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
                     cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
             rem_heat_open = max(0.0, max_heat_pct - cur_heat_open)
 
-            for sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig in pending_entries:
-                if sym in open_pos or len(open_pos) >= max_pos or rem_heat_open < 0.5:
+            for item_p in pending_entries:
+                sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig = item_p
+                if sym in open_pos or len(open_pos) >= max_pos:
+                    continue
+                if sleeve_sig == "TREND_BREAKOUT" and tr_open_cnt >= trend_slots:
+                    continue
+                if sleeve_sig == "DIP_REVERSION" and (dp_open_cnt >= dip_slots or rem_heat_open < 0.5):
                     continue
                 sec = _sector_for_symbol(sym)
                 if sec != "UNCLASSIFIED" and sec_counts_open.get(sec, 0) >= max_per_sec:
@@ -9345,48 +9667,83 @@ def run_portfolio_walk_forward_backtest(
                     continue
                 exec_px = raw_open * (1.0 + entry_slip)
                 atr_t = float(sig_bar["atr"])
-                sl_px = max(0.0001, exec_px - 1.8 * atr_t)
-                stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
                 isr_t = sig_bar.get("isr14")
                 gk_mult = gk_isr_mult if (isr_t is not None and float(isr_t) > gk_isr_thresh) else 1.0
-                allowed_pct = min(20.0, (rem_heat_open / stop_dist_pct) * 100.0) * btc_stress_mult * gk_mult * cb_mult_sig
-                budget = round(initial_capital * (allowed_pct / 100.0), 2)
-                t1_usd = round(budget * 0.40, 2)
-                t1_fee = t1_usd * fee_side
-                if budget < 150.0 or cash < (t1_usd + t1_fee):
-                    continue
 
-                cash -= t1_usd + t1_fee
-                fees_paid += t1_fee
-                slippage_paid += t1_usd * entry_slip
-                shares = t1_usd / exec_px
-                last_close[sym] = exec_px
-                open_pos[sym] = {
-                    "entry_bar": t,
-                    "entry_regime": entry_reg_sig,
-                    "budget_usd": budget,
-                    "shares": shares,
-                    "cost_rem": t1_usd + t1_fee,
-                    "max_invested": t1_usd + t1_fee,
-                    "avg_entry": (t1_usd + t1_fee) / shares,
-                    "dca2": round(exec_px - 0.65 * atr_t, 6),
-                    "dca3": round(exec_px - 1.15 * atr_t, 6),
-                    "tp1": round(exec_px + 2.0 * atr_t, 6),
-                    "tp2": round(exec_px + 3.8 * atr_t, 6),
-                    "active_sl": sl_px,
-                    "atr_entry": atr_t,
-                    "filled": [1],
-                    "tp1_hit": False,
-                    "trailing_active": False,
-                    "realized_partial": 0.0,
-                }
-                rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                if sleeve_sig == "TREND_BREAKOUT":
+                    sl_px = max(0.0001, exec_px - ch_atr_mult * atr_t)
+                    stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
+                    alloc_tr = trend_alloc_pct * gk_mult * cb_mult_sig
+                    t1_usd = round(initial_capital * (alloc_tr / 100.0), 2)
+                    t1_fee = t1_usd * fee_side
+                    if t1_usd < 150.0 or cash < (t1_usd + t1_fee):
+                        continue
+                    cash -= t1_usd + t1_fee
+                    fees_paid += t1_fee
+                    slippage_paid += t1_usd * entry_slip
+                    shares = t1_usd / exec_px
+                    last_close[sym] = exec_px
+                    open_pos[sym] = {
+                        "sleeve": "TREND_BREAKOUT",
+                        "entry_bar": t,
+                        "entry_regime": entry_reg_sig,
+                        "budget_usd": t1_usd,
+                        "shares": shares,
+                        "cost_rem": t1_usd + t1_fee,
+                        "max_invested": t1_usd + t1_fee,
+                        "avg_entry": (t1_usd + t1_fee) / shares,
+                        "active_sl": sl_px,
+                        "atr_entry": atr_t,
+                        "high_since": exec_px,
+                        "filled": [1],
+                        "tp1_hit": False,
+                        "trailing_active": False,
+                        "realized_partial": 0.0,
+                    }
+                    tr_open_cnt += 1
+                    rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                else:
+                    sl_px = max(0.0001, exec_px - 1.8 * atr_t)
+                    stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
+                    allowed_pct = min(20.0, (rem_heat_open / stop_dist_pct) * 100.0) * btc_stress_mult * gk_mult * cb_mult_sig
+                    budget = round(initial_capital * (allowed_pct / 100.0), 2)
+                    t1_usd = round(budget * 0.40, 2)
+                    t1_fee = t1_usd * fee_side
+                    if budget < 150.0 or cash < (t1_usd + t1_fee):
+                        continue
+                    cash -= t1_usd + t1_fee
+                    fees_paid += t1_fee
+                    slippage_paid += t1_usd * entry_slip
+                    shares = t1_usd / exec_px
+                    last_close[sym] = exec_px
+                    open_pos[sym] = {
+                        "sleeve": "DIP_REVERSION",
+                        "entry_bar": t,
+                        "entry_regime": entry_reg_sig,
+                        "budget_usd": budget,
+                        "shares": shares,
+                        "cost_rem": t1_usd + t1_fee,
+                        "max_invested": t1_usd + t1_fee,
+                        "avg_entry": (t1_usd + t1_fee) / shares,
+                        "dca2": round(exec_px - 0.65 * atr_t, 6),
+                        "dca3": round(exec_px - 1.15 * atr_t, 6),
+                        "tp1": round(exec_px + 2.0 * atr_t, 6),
+                        "tp2": round(exec_px + 3.8 * atr_t, 6),
+                        "active_sl": sl_px,
+                        "atr_entry": atr_t,
+                        "filled": [1],
+                        "tp1_hit": False,
+                        "trailing_active": False,
+                        "realized_partial": 0.0,
+                    }
+                    dp_open_cnt += 1
+                    rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
                 if sec != "UNCLASSIFIED":
                     sec_counts_open[sec] = sec_counts_open.get(sec, 0) + 1
                 sector_trade_counts[sec] = sector_trade_counts.get(sec, 0) + 1
             pending_entries = []
 
-        # 1. Manage existing open positions (Pessimistic Intra-Bar Ordering)
+        # 1. Manage existing open positions (Trend Chandelier Exit + Dip Pessimistic Intra-Bar Ordering)
         for sym in list(open_pos.keys()):
             bar = aligned[sym][t]
             if bar is None:
@@ -9396,6 +9753,32 @@ def run_portfolio_walk_forward_backtest(
             high_t = float(bar["high"])
             low_t = float(bar["low"])
             last_close[sym] = close_t
+
+            if p.get("sleeve") == "TREND_BREAKOUT":
+                atr_v = float(bar.get("atr") or p["atr_entry"])
+                p["high_since"] = max(float(p.get("high_since") or p["avg_entry"]), high_t)
+                h22_b = bar.get("high22")
+                ref_hi = max(p["high_since"], float(h22_b)) if h22_b is not None else p["high_since"]
+                ch_sl = ref_hi - ch_atr_mult * atr_v
+                if ch_sl > p["active_sl"]:
+                    p["active_sl"] = ch_sl
+                    p["trailing_active"] = True
+                if close_t <= p["active_sl"]:
+                    exit_px = close_t * (1.0 - sl_slip)
+                    gross = p["shares"] * exit_px
+                    slippage_paid += p["shares"] * close_t * sl_slip
+                    fee = gross * fee_side
+                    cash += gross - fee
+                    fees_paid += fee
+                    pnl = (gross - fee) - p["cost_rem"]
+                    _record_closed_trade(sym, p, pnl, t - p["entry_bar"])
+                    if pnl > 0.0:
+                        trailing_exits += 1
+                    else:
+                        stop_exits += 1
+                    del open_pos[sym]
+                    cooldown_until[sym] = t + 3
+                continue
 
             # A. Stop / breakeven / trailing check on confirmed daily close (with adverse SL slippage)
             if close_t <= p["active_sl"]:
@@ -9560,55 +9943,84 @@ def run_portfolio_walk_forward_backtest(
 
         prev_macro_blocked = macro_blocked
 
-        # 4. Scan end-of-day signals and queue for Next-Bar Open[t+1] execution
-        if macro_blocked or len(open_pos) >= max_pos or t >= n_bars - 2:
+        # 4. Scan end-of-day Dual-Engine signals and queue for Next-Bar Open[t+1] execution
+        if len(open_pos) >= max_pos or t >= n_bars - 2:
             continue
 
-        cur_heat = 0.0
-        for sym_o, po in open_pos.items():
-            if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
-                cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
-        if (max_heat_pct - cur_heat) < 0.5:
-            continue
-
-        cands: list[tuple[float, str, dict[str, Any]]] = []
-        for sym in tradable_syms:
-            if sym in open_pos or t < cooldown_until.get(sym, 0):
-                continue
-            bar = aligned[sym][t]
-            if bar is None:
-                continue
-            rsi_t = bar.get("rsi")
-            low20_t = bar.get("low20")
-            atr_t = bar.get("atr")
-            close_t = float(bar["close"])
-            prev_c = float(bar["prev_close"])
-            if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
-                continue
-            prior_rets = sym_trade_rets.get(sym) or []
-            if len(prior_rets) >= 3 and statistics.mean(prior_rets) < 0.0:
-                causal_ev_blocked += 1
-                continue
-            primary = rsi_t <= 38.0 and close_t <= float(low20_t) * 1.06
-            secondary = 38.0 < rsi_t <= 42.0 and close_t <= float(low20_t) * 1.035 and close_t > prev_c
-            if primary or secondary:
+        btc_crash_t = bool(
+            btc_bar is not None
+            and (btc_ret <= -0.05 or (btc_bar.get("prev_low20") and float(btc_bar["close"]) < float(btc_bar["prev_low20"])))
+        )
+        trend_cands: list[tuple[float, str, dict[str, Any]]] = []
+        if dual_engine_on and trend_slots > 0 and not btc_crash_t:
+            for sym in tradable_syms:
+                if sym in open_pos or t < cooldown_until.get(sym, 0):
+                    continue
+                bar = aligned[sym][t]
+                if bar is None:
+                    continue
+                h20p = bar.get("high20_prev")
+                atr_t = bar.get("atr")
+                close_t = float(bar["close"])
+                if h20p is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
+                    continue
                 ar_sp_t = bar.get("ar_spread_21d")
                 if max_ar_bps > 0.0 and ar_sp_t is not None and float(ar_sp_t) >= max_ar_bps:
                     ar_spread_blocked += 1
                     continue
-                cmf_t = float(bar.get("cmf20") or 0.0)
-                am_t = float(bar.get("amihud30") or 0.0)
-                clv_t = float(bar.get("clv") or 0.0)
-                has_vol = cmf_t != 0.0 or am_t != 0.0
-                rel_res = ((float(bar.get("ret1d") or 0.0) - btc_ret) * 100.0) if btc_bar is not None else 0.0
-                reclaim_bonus = (2.5 * clv_t + max(-2.0, min(3.0, rel_res * 0.4))) if has_vol else 0.0
-                cgw_t = bar.get("cgw_interaction")
-                cgw_bonus = max(-3.0, min(3.0, float(cgw_t) * cgw_rank_w)) if (has_vol and cgw_t is not None and cgw_rank_w > 0.0) else 0.0
-                prio = (38.0 - float(rsi_t)) + 6.0 * cmf_t - min(2.5, am_t * 1.5) + reclaim_bonus + cgw_bonus
-                cands.append((prio, sym, bar))
+                if close_t > float(h20p):
+                    bo_pct = ((close_t - float(h20p)) / max(1e-9, float(h20p))) * 100.0
+                    cmf_t = float(bar.get("cmf20") or 0.0)
+                    trend_cands.append((bo_pct + 4.0 * cmf_t, sym, bar))
+            trend_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
-        cands.sort(reverse=True)
-        pending_entries = [(sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in cands]
+        cands: list[tuple[float, str, dict[str, Any]]] = []
+        if not macro_blocked and dip_slots > 0:
+            cur_heat = 0.0
+            for sym_o, po in open_pos.items():
+                if po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
+                    cur_heat += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
+            if (max_heat_pct - cur_heat) >= 0.5:
+                for sym in tradable_syms:
+                    if sym in open_pos or t < cooldown_until.get(sym, 0):
+                        continue
+                    bar = aligned[sym][t]
+                    if bar is None:
+                        continue
+                    rsi_t = bar.get("rsi")
+                    low20_t = bar.get("low20")
+                    atr_t = bar.get("atr")
+                    close_t = float(bar["close"])
+                    prev_c = float(bar["prev_close"])
+                    if rsi_t is None or low20_t is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
+                        continue
+                    prior_rets = sym_trade_rets.get(sym) or []
+                    if len(prior_rets) >= 3 and statistics.mean(prior_rets) < 0.0:
+                        causal_ev_blocked += 1
+                        continue
+                    primary = rsi_t <= 38.0 and close_t <= float(low20_t) * 1.06
+                    secondary = 38.0 < rsi_t <= 42.0 and close_t <= float(low20_t) * 1.035 and close_t > prev_c
+                    if primary or secondary:
+                        ar_sp_t = bar.get("ar_spread_21d")
+                        if max_ar_bps > 0.0 and ar_sp_t is not None and float(ar_sp_t) >= max_ar_bps:
+                            ar_spread_blocked += 1
+                            continue
+                        cmf_t = float(bar.get("cmf20") or 0.0)
+                        am_t = float(bar.get("amihud30") or 0.0)
+                        clv_t = float(bar.get("clv") or 0.0)
+                        has_vol = cmf_t != 0.0 or am_t != 0.0
+                        rel_res = ((float(bar.get("ret1d") or 0.0) - btc_ret) * 100.0) if btc_bar is not None else 0.0
+                        reclaim_bonus = (2.5 * clv_t + max(-2.0, min(3.0, rel_res * 0.4))) if has_vol else 0.0
+                        cgw_t = bar.get("cgw_interaction")
+                        cgw_bonus = max(-3.0, min(3.0, float(cgw_t) * cgw_rank_w)) if (has_vol and cgw_t is not None and cgw_rank_w > 0.0) else 0.0
+                        prio = (38.0 - float(rsi_t)) + 6.0 * cmf_t - min(2.5, am_t * 1.5) + reclaim_bonus + cgw_bonus
+                        cands.append((prio, sym, bar))
+                cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+        pending_entries = (
+            [("TREND_BREAKOUT", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in trend_cands]
+            + [("DIP_REVERSION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in cands]
+        )
 
     # Liquidate any open positions cleanly at final bar for end-of-sample accounting
     for sym in list(open_pos.keys()):
@@ -9743,11 +10155,28 @@ def run_portfolio_walk_forward_backtest(
             "total_pnl_usd": round(sum(p_v for p_v, _ in trs), 2),
         }
 
+    sleeve_breakdown: dict[str, dict[str, Any]] = {}
+    for slv_k in ("TREND_BREAKOUT", "DIP_REVERSION"):
+        trs_s = sleeve_trades.get(slv_k) or []
+        if not trs_s:
+            continue
+        w_s = [p_v for p_v, _ in trs_s if p_v > 0.0]
+        l_s = [abs(p_v) for p_v, _ in trs_s if p_v <= 0.0]
+        pf_s = round(sum(w_s) / sum(l_s), 2) if sum(l_s) > 0.0 else (99.0 if w_s else None)
+        sleeve_breakdown[slv_k] = {
+            "trades": len(trs_s),
+            "win_rate_pct": round(len(w_s) / float(len(trs_s)) * 100.0, 1),
+            "avg_ret_pct": round(statistics.mean([r_v * 100.0 for _, r_v in trs_s]), 2),
+            "profit_factor": pf_s,
+            "total_pnl_usd": round(sum(p_v for p_v, _ in trs_s), 2),
+        }
+
     cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     dca_lbl = " | Macro-Aware DCA Freeze" if dca_freeze_on_macro else ""
+    dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier)" if dual_engine_on else ""
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
@@ -9792,6 +10221,7 @@ def run_portfolio_walk_forward_backtest(
             "bear_sharpe": bear_sh,
         },
         "entry_regime_breakdown": entry_regime_breakdown,
+        "sleeve_breakdown": sleeve_breakdown,
         "sector_trade_counts": sector_trade_counts,
         "top_contributors": [{"symbol": s, "net_pnl_usd": v} for s, v in top_contrib],
         "equity_curve_sample": equity_curve[-24:],
@@ -10108,6 +10538,18 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
         for r_key, rv in e_reg_map.items():
             md_lines.append(
                 f"| `{r_key}` | `{rv.get('trades', 0)}` | `{rv.get('win_rate_pct')}%` | `{_f_pct(rv.get('avg_ret_pct'))}` | `{rv.get('profit_factor')}` | `${rv.get('total_pnl_usd', 0.0):+,.2f}` |"
+            )
+    slv_map = res.get("sleeve_breakdown") or {}
+    if slv_map:
+        md_lines.extend([
+            "",
+            "### 🚀 Breakdown Dual-Engine Portfolio (`TREND_BREAKOUT` vs `DIP_REVERSION`)",
+            "| Strategy Sleeve | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |",
+            "| :--- | :---: | :---: | :---: | :---: | ---: |",
+        ])
+        for s_key, sv in slv_map.items():
+            md_lines.append(
+                f"| `{s_key}` | `{sv.get('trades', 0)}` | `{sv.get('win_rate_pct')}%` | `{_f_pct(sv.get('avg_ret_pct'))}` | `{sv.get('profit_factor')}` | `${sv.get('total_pnl_usd', 0.0):+,.2f}` |"
             )
     md_lines.extend([
         "",

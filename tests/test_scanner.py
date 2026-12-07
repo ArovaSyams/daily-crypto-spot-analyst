@@ -3824,6 +3824,115 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("Macro-Aware DCA Freeze", bt["execution_model"])
         self.assertIn("dca_frozen_count", bt)
 
+    def test_v1200_dual_engine_donchian_chandelier_live_and_backtest(self):
+        # 1. Causal Donchian 20D High Breakout & Chandelier Exit calculation
+        bars = [{"open": 100.0, "high": 105.0, "low": 98.0, "close": 101.0} for _ in range(25)]
+        bars.append({"open": 104.0, "high": 112.0, "low": 103.0, "close": 110.0})
+        dc = ms.calc_donchian_chandelier(bars, atr_14=3.0, cmf_20d=0.15)
+        self.assertTrue(dc["donchian_breakout_bull"])
+        self.assertAlmostEqual(dc["donchian_high_20d"], 105.0, places=2)
+        self.assertAlmostEqual(dc["chandelier_stop_price"], 112.0 - 9.0, places=2)
+
+        # 2. Trend eligibility allows breakout during market_overheated, blocks on btc_risk_off or wide AR-CHL spread
+        cand = {
+            "symbol": "SOL",
+            "name": "Solana",
+            "price": 110.0,
+            "benchmark": False,
+            "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+            "cmf_20d": 0.15,
+            "ar_spread_21d_bps": 95.0,
+            "ar_spread_illiquid_alert": False,
+            **dc,
+        }
+        el_ok = ms.evaluate_trend_breakout_eligibility(cand, {"market_overheated": True, "btc_risk_off": False})
+        self.assertTrue(el_ok["trend_eligible"])
+        el_blk = ms.evaluate_trend_breakout_eligibility(cand, {"btc_risk_off": True})
+        self.assertFalse(el_blk["trend_eligible"])
+
+        # 3. Live auto-register Trend-Breakout (100% 1-tranche), Chandelier ratchet & profit exit
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_base = ms.BASE_DIR
+            try:
+                ms.BASE_DIR = Path(tmp)
+                wl: dict[str, Any] = {"positions": []}
+                pw = {
+                    "initial_balance_usd": 10000.0,
+                    "cash_balance_usd": 10000.0,
+                    "realized_profit_usd": 0.0,
+                    "realized_loss_usd": 0.0,
+                    "net_realized_pnl_usd": 0.0,
+                    "total_fees_paid_usd": 0.0,
+                    "trade_history": [],
+                    "equity_curve": [],
+                }
+                alerts: list[str] = []
+                added = ms.auto_register_daily_paper_picks(
+                    date(2026, 12, 7),
+                    [],
+                    wl,
+                    pw,
+                    {"SOL": cand},
+                    ms.DEFAULT_CONFIG,
+                    alerts,
+                    trend_candidates=[cand],
+                )
+                self.assertEqual(added, 1)
+                pos = wl["positions"][0]
+                self.assertEqual(pos["strategy_sleeve"], "TREND_BREAKOUT")
+                self.assertAlmostEqual(pos["invested_usd"], 1200.0, places=1)
+                self.assertIsNone(pos["tp1"])
+
+                # Next day price rallies to 140 -> Chandelier stop ratchets up to 125 (above avg 110)
+                _, al_up, _, chg_up = ms.evaluate_portfolio(
+                    date(2026, 12, 10),
+                    wl,
+                    {"SOL": {"price": 140.0, "closed_1d_close": 138.0, "high_24h": 142.0, "low_24h": 135.0, "chandelier_stop_price": 125.0}},
+                    paper_wallet=pw,
+                )
+                self.assertTrue(chg_up)
+                self.assertAlmostEqual(pos["cut_loss"], 125.0, places=2)
+                self.assertTrue(any("[CHANDELIER TRAIL - SOL]" in a for a in al_up))
+
+                # Later 1D close drops to 122 (< 125 Chandelier stop, still > 110 entry) -> profitable trailing exit!
+                _, al_ex, _, _ = ms.evaluate_portfolio(
+                    date(2026, 12, 12),
+                    wl,
+                    {"SOL": {"price": 122.0, "closed_1d_close": 122.0, "high_24h": 126.0, "low_24h": 120.0, "chandelier_stop_price": 124.0}},
+                    paper_wallet=pw,
+                )
+                self.assertEqual(pos["status"], "TP2_HIT")
+                self.assertEqual(pos["runner_status"], "CLOSED_CHANDELIER_PROFIT")
+                self.assertGreater(pos["realized_pnl_usd"], 0.0)
+                self.assertTrue(any("CHANDELIER PROFIT EXIT" in a for a in al_ex))
+            finally:
+                ms.BASE_DIR = orig_base
+
+        # 4. Portfolio backtest Dual-Engine parity
+        base_ts = int(ms.datetime(2025, 1, 1, tzinfo=ms.timezone.utc).timestamp() * 1000)
+
+        def _mk(px: float, ph: float, n: int = 240, drift: float = 0.0):
+            return [
+                {
+                    "open_time": base_ts + t * 86400000,
+                    "open": round(px * ((1.0 + drift) ** t) * (1.0 + 0.14 * math.sin(t * 0.20 + ph)) * 0.996, 4),
+                    "high": round(px * ((1.0 + drift) ** t) * (1.0 + 0.14 * math.sin(t * 0.20 + ph)) * 1.022, 4),
+                    "low": round(px * ((1.0 + drift) ** t) * (1.0 + 0.14 * math.sin(t * 0.20 + ph)) * 0.978, 4),
+                    "close": round(px * ((1.0 + drift) ** t) * (1.0 + 0.14 * math.sin(t * 0.20 + ph)), 4),
+                    "quote_volume": 45_000_000.0,
+                    "taker_buy_quote": 23_000_000.0,
+                }
+                for t in range(n)
+            ]
+
+        bt = ms.run_portfolio_walk_forward_backtest(
+            {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertIn("Dual-Engine (5T+3D Donchian/Chandelier)", bt["execution_model"])
+        self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
+        self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
+
 
 if __name__ == "__main__":
     unittest.main()
