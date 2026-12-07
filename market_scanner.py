@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Quant Science v12.2 — Institutional Tri-Engine Portfolio (6T Trend+Pyramiding + 2M Sharpe-Momentum Rotation + 2D Isolated-Heat Dip):
-Sleeve 1 Trend-Breakout (6 slots, Donchian 20D High Breakout + Chandelier Exit 22D/3.0xATR + Anti-Martingale Winner Pyramiding +50% + Abdi-Ranaldo CHL <250bps),
+"""Quant Science v12.3 — Institutional Tri-Engine Portfolio (Chandelier 3.5xATR + Carver Vol-Target Risk-Parity Sizing):
+Sleeve 1 Trend-Breakout (6 slots, Donchian 20D High Breakout + Chandelier Exit 22D/3.5xATR + Carver Vol-Target 2.5% Risk Parity + Anti-Martingale Winner Pyramiding +50% + Abdi-Ranaldo CHL <250bps),
 Sleeve 2 Dip-Reversion (2 slots, Isolated 3.0% Heat Cap + BTC > EMA50 Regime Gate): Pillar 1 Fundamental (DeFiLlama Parent-Protocol Aggregation, USDT+USDC Nominal Mint/Burn Flow, P/F & FDV/PF Valuation),
-Sleeve 3 Sharpe-Momentum Rotation (2 slots x 14%, Weekly Top-2 28D Return/Vol Leaders gated on BTC > EMA50, auto-cash in bear regimes),
+Sleeve 3 Sharpe-Momentum Rotation (2 slots, Carver Vol-Target 2.5% Risk Parity, Weekly Top-2 28D Return/Vol Leaders gated on BTC > EMA50, auto-cash in bear regimes),
 Pillar 2 Teknikal (20D CMF Passive Limit-Bid Absorption, Campbell-Grossman-Wang Volume-Shock Reversal, Seller-Exhaustion Pinbar/CLV Reclaim, 4H Bullish BOS + Taker Flow, Distance-Decayed L2 Orderbook OBI, Abdi-Ranaldo 21D CHL Effective Spread, 1W Structure & R:R, Wyckoff SFP, TTM Squeeze),
 Pillar 3 Quantitative (Garman-Klass Range Volatility & Intraday Stress Ratio, Ledoit-Wolf Shrinkage HRP & Spectral Absorption Ratio, 2-State Log-Price Kalman Filter, 30D Amihud Illiquidity, BTC Flush-Day Resilience Alpha, Cross-Sectional Fama-MacBeth Alpha, Universe Market Breadth, Composite Conviction Index, Conformal TP/SL),
 Pillar 4 Statistics (Active-Regime Conditional EV Matching, Politis-Romano Circular Block Bootstrap, 4-Bucket Intra-Correlated Bayesian Aggregation, Trend-Breakout CPCV/PBO Parameter Plateau Audit, Deflated Sharpe & OU Horizon).
@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.2.0"
+SCANNER_VERSION = "12.3.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -75,10 +75,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mom_rotation_keep_top_n": 5,
     "mom_rotation_min_ret28_pct": 5.0,
     "mom_rotation_chandelier_mult": 2.8,
+    "vol_target_sizing_enabled": True,
+    "vol_target_risk_pct": 2.5,
+    "vol_target_min_alloc_pct": 6.0,
+    "vol_target_max_alloc_pct": 22.0,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
-    "trend_chandelier_atr_mult": 3.0,
+    "trend_chandelier_atr_mult": 3.5,
     "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
@@ -1475,13 +1479,32 @@ def calc_abdi_ranaldo_and_cgw(
     }
 
 
+def calc_vol_target_alloc_pct(
+    entry_price: float,
+    stop_price: float,
+    config: dict[str, Any] | None = None,
+    fallback_alloc_pct: float = 12.0,
+) -> float:
+    """Compute Carver Volatility-Normalized Risk-Parity allocation (% of capital) for Trend/Rotation sleeves."""
+    cfg = config or DEFAULT_CONFIG
+    if not bool(cfg.get("vol_target_sizing_enabled", DEFAULT_CONFIG["vol_target_sizing_enabled"])):
+        return float(fallback_alloc_pct)
+    if entry_price <= 0.0 or stop_price <= 0.0 or stop_price >= entry_price:
+        return float(fallback_alloc_pct)
+    target_risk = float(cfg.get("vol_target_risk_pct", DEFAULT_CONFIG["vol_target_risk_pct"]))
+    min_a = float(cfg.get("vol_target_min_alloc_pct", DEFAULT_CONFIG["vol_target_min_alloc_pct"]))
+    max_a = float(cfg.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
+    stop_dist_pct = max(3.0, ((entry_price - stop_price) / entry_price) * 100.0)
+    return round(min(max_a, max(min_a, (target_risk / stop_dist_pct) * 100.0)), 2)
+
+
 def calc_donchian_chandelier(
     closed_k1d: list[dict[str, float]],
     atr_14: float | None,
     cmf_20d: float | None = None,
     donchian_days: int = 20,
     chandelier_days: int = 22,
-    atr_mult: float = 3.0,
+    atr_mult: float = 3.5,
 ) -> dict[str, Any]:
     """Compute strictly causal Donchian N-day High Breakout & Chuck LeBeau Chandelier Exit stop."""
     donchian_high: float | None = None
@@ -8399,12 +8422,13 @@ def auto_register_daily_paper_picks(
         if not price or float(price) <= 0.0 or not ch_sl or float(ch_sl) >= float(price):
             continue
 
-        alloc_pct = trend_alloc_base
+        alloc_pct = calc_vol_target_alloc_pct(float(price), float(ch_sl), config=config, fallback_alloc_pct=trend_alloc_base)
         if cand.get("gk_stress_haircut_applied"):
             alloc_pct *= float(config.get("gk_isr_alloc_multiplier", 0.80))
         if cand.get("circuit_breaker_applied"):
             alloc_pct *= float(config.get("drawdown_alloc_multiplier", 0.50))
-        alloc_pct = round(max(2.0, min(20.0, alloc_pct)), 1)
+        max_vt = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
+        alloc_pct = round(max(2.0, min(max_vt, alloc_pct)), 1)
         base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
         req_usd = round(base_cap * (alloc_pct / 100.0), 2)
         avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
@@ -8489,12 +8513,13 @@ def auto_register_daily_paper_picks(
         if not price or float(price) <= 0.0 or not atr_m or float(atr_m) <= 0.0:
             continue
         ch_sl_m = round(max(0.0001, float(price) - mom_ch_mult * float(atr_m)), 6)
-        alloc_m = mom_alloc_base
+        alloc_m = calc_vol_target_alloc_pct(float(price), float(ch_sl_m), config=config, fallback_alloc_pct=mom_alloc_base)
         if cand.get("gk_stress_haircut_applied"):
             alloc_m *= float(config.get("gk_isr_alloc_multiplier", 0.80))
         if cand.get("circuit_breaker_applied"):
             alloc_m *= float(config.get("drawdown_alloc_multiplier", 0.50))
-        alloc_m = round(max(2.0, min(20.0, alloc_m)), 1)
+        max_vt_m = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
+        alloc_m = round(max(2.0, min(max_vt_m, alloc_m)), 1)
         base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
         req_usd = round(base_cap * (alloc_m / 100.0), 2)
         avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
@@ -10276,6 +10301,9 @@ def run_portfolio_walk_forward_backtest(
     mom_rot_keep_n = max(1, int(cfg.get("mom_rotation_keep_top_n", DEFAULT_CONFIG["mom_rotation_keep_top_n"])))
     mom_rot_min_r28 = float(cfg.get("mom_rotation_min_ret28_pct", DEFAULT_CONFIG["mom_rotation_min_ret28_pct"])) / 100.0
     mom_ch_mult = float(cfg.get("mom_rotation_chandelier_mult", DEFAULT_CONFIG["mom_rotation_chandelier_mult"]))
+    vol_target_on = bool(cfg.get("vol_target_sizing_enabled", DEFAULT_CONFIG["vol_target_sizing_enabled"])) and dual_engine_on
+    vol_target_risk = float(cfg.get("vol_target_risk_pct", DEFAULT_CONFIG["vol_target_risk_pct"]))
+    vol_target_max = float(cfg.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
@@ -10457,8 +10485,10 @@ def run_portfolio_walk_forward_backtest(
                     sl_mult_use = mom_ch_mult if is_mom else ch_atr_mult
                     base_alloc_use = mom_rot_alloc if is_mom else trend_alloc_pct
                     sl_px = max(0.0001, exec_px - sl_mult_use * atr_t)
-                    stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
-                    alloc_tr = base_alloc_use * gk_mult * cb_mult_sig
+                    stop_dist_pct = max(3.0, (exec_px - sl_px) / exec_px * 100.0)
+                    if vol_target_on:
+                        base_alloc_use = calc_vol_target_alloc_pct(exec_px, sl_px, config=cfg, fallback_alloc_pct=base_alloc_use)
+                    alloc_tr = min(vol_target_max, base_alloc_use * gk_mult * cb_mult_sig)
                     t1_usd = round(initial_capital * (alloc_tr / 100.0), 2)
                     t1_fee = t1_usd * fee_side
                     if t1_usd < 150.0 or cash < (t1_usd + t1_fee):
@@ -11013,10 +11043,11 @@ def run_portfolio_walk_forward_backtest(
     iso_tag = f" + IsoHeat {dip_max_heat_pct:.1f}%" if isolated_heat else ""
     ema50_tag = " + Dip BTC>EMA50" if dip_req_btc_ema50 else ""
     pyr_tag = " + Winner Pyramid" if pyr_enabled else ""
+    vt_tag = f" + VolRisk {vol_target_risk:.1f}%" if vol_target_on else ""
     if dual_engine_on and mom_rot_on and mom_rot_slots > 0:
-        dual_lbl = f" | Tri-Engine ({trend_slots}T+{mom_rot_slots}M+{dip_slots}D Donchian/Chandelier{pyr_tag} + SharpeMomRot{iso_tag}{ema50_tag})"
+        dual_lbl = f" | Tri-Engine ({trend_slots}T+{mom_rot_slots}M+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag} + SharpeMomRot{iso_tag}{ema50_tag})"
     elif dual_engine_on:
-        dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Chandelier{pyr_tag}{iso_tag}{ema50_tag})"
+        dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag}{iso_tag}{ema50_tag})"
     else:
         dual_lbl = ""
     return {

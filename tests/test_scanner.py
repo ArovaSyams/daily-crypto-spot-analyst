@@ -3887,7 +3887,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         dc = ms.calc_donchian_chandelier(bars, atr_14=3.0, cmf_20d=0.15)
         self.assertTrue(dc["donchian_breakout_bull"])
         self.assertAlmostEqual(dc["donchian_high_20d"], 105.0, places=2)
-        self.assertAlmostEqual(dc["chandelier_stop_price"], 112.0 - 9.0, places=2)
+        self.assertAlmostEqual(dc["chandelier_stop_price"], 112.0 - 10.5, places=2)
 
         # 2. Trend eligibility allows breakout during market_overheated, blocks on btc_risk_off or wide AR-CHL spread
         cand = {
@@ -3936,7 +3936,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 self.assertEqual(added, 1)
                 pos = wl["positions"][0]
                 self.assertEqual(pos["strategy_sleeve"], "TREND_BREAKOUT")
-                self.assertAlmostEqual(pos["invested_usd"], 1200.0, places=1)
+                self.assertAlmostEqual(pos["invested_usd"], 2200.0, places=1)
                 self.assertIsNone(pos["tp1"])
 
                 # Next day price rallies to 140 -> Chandelier stop ratchets up to 125 (above avg 110)
@@ -3985,7 +3985,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Tri-Engine (6T+2M+2D Donchian/Chandelier + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
+        self.assertIn("Tri-Engine (6T+2M+2D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
 
@@ -4173,6 +4173,21 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertTrue(any("[PYRAMID ADD-ON - SOL]" in a for a in alerts))
         self.assertEqual(icp_pos["runner_status"], "CLOSED_ROTATION_EXIT")
         self.assertTrue(any("MOMENTUM ROTATION EXIT" in a for a in alerts))
+
+    def test_v1230_chandelier_35_and_carver_vol_target_sizing(self):
+        # Smooth low-vol trend (10% stop distance) -> 2.5% / 10% = 25% capped at 22.0%
+        smooth_a = ms.calc_vol_target_alloc_pct(100.0, 90.0, config=ms.DEFAULT_CONFIG)
+        self.assertAlmostEqual(smooth_a, 22.0, places=2)
+        # Medium-vol trend (16% stop distance) -> 2.5% / 16% = 15.62%
+        med_a = ms.calc_vol_target_alloc_pct(100.0, 84.0, config=ms.DEFAULT_CONFIG)
+        self.assertAlmostEqual(med_a, 15.62, places=2)
+        # Wild high-vol coin (50% stop distance) -> 2.5% / 50% = 5% floored at 6.0%
+        wild_a = ms.calc_vol_target_alloc_pct(100.0, 50.0, config=ms.DEFAULT_CONFIG)
+        self.assertAlmostEqual(wild_a, 6.0, places=2)
+        # Disabled fallback returns flat allocation
+        flat_a = ms.calc_vol_target_alloc_pct(100.0, 90.0, config={**ms.DEFAULT_CONFIG, "vol_target_sizing_enabled": False}, fallback_alloc_pct=12.0)
+        self.assertAlmostEqual(flat_a, 12.0, places=2)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_chandelier_atr_mult"], 3.5, places=2)
 
 
 if __name__ == "__main__":
