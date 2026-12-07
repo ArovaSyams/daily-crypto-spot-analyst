@@ -8403,6 +8403,50 @@ def filter_new_entry_candidates(
     return [a for a in pool_candidates if str(a.get("symbol") or "").upper() not in blocked]
 
 
+def _tg_sparkline(values: list[float], width: int = 14) -> str:
+    """Render compact Unicode sparkline (▁▂▃▄▅▆▇█) for equity curve visualization."""
+    if not values:
+        return ""
+    pts = [float(v) for v in values[-width:]]
+    if len(pts) == 1:
+        return "▄"
+    lo, hi = min(pts), max(pts)
+    bars = "▁▂▃▄▅▆▇█"
+    if hi - lo <= 1e-9:
+        return "▄" * len(pts)
+    return "".join(bars[min(7, max(0, int(round(((v - lo) / (hi - lo)) * 7.0))))] for v in pts)
+
+
+def _tg_gauge_bar(pct: float, width: int = 10) -> str:
+    """Render compact Unicode gauge bar [████████░░]."""
+    clamped = max(0.0, min(100.0, float(pct)))
+    filled = int(round((clamped / 100.0) * width))
+    return f"[{'█' * filled}{'░' * (width - filled)}]"
+
+
+def _tg_sl_tp_bar(
+    live_px: float | None,
+    sl_px: float | None,
+    tp_px: float | None,
+    is_trend: bool = False,
+    fl_pct: float = 0.0,
+    width: int = 10,
+) -> str:
+    """Render visual price position bar between SL and TP1/Runner: SL [▓▓▓▓●░░░░░] TP1."""
+    if not live_px or not sl_px:
+        return ""
+    if (not is_trend) and tp_px and float(tp_px) > float(sl_px):
+        ratio = max(0.0, min(1.0, (float(live_px) - float(sl_px)) / (float(tp_px) - float(sl_px))))
+        r_lbl = "TP1"
+    else:
+        ratio = max(0.05, min(0.95, 0.45 + (float(fl_pct) / 40.0)))
+        r_lbl = "RUN" if is_trend else "TP"
+    idx = min(width - 1, max(0, int(round(ratio * (width - 1)))))
+    bar = ("▓" * idx) + "●" + ("░" * (width - 1 - idx))
+    l_lbl = "CH" if is_trend else "SL"
+    return f"{l_lbl} <code>[{bar}]</code> {r_lbl}"
+
+
 def _format_telegram_html(
     now_str: str,
     macro_status: dict[str, Any],
@@ -8418,8 +8462,9 @@ def _format_telegram_html(
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
+    equity_curve: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
-    """Build insightful, live mark-to-market HTML & plain-text Telegram briefing (Daily Decision, Market Compass, Exact Dynamic PnL & Position Targets)."""
+    """Build visual Rich-Card HTML (blockquotes, sparkline, gauges, SL->TP1 bars) & plain-text Telegram briefing."""
     e = html.escape
     short_ts = now_str[:16].replace("T", " ")
     regime = str((macro_status or {}).get("regime") or "NORMAL_SPOT_SCAN")
@@ -8475,10 +8520,13 @@ def _format_telegram_html(
     hdr_title = "⏱️ <b>MONITOR POSISI SPOT (3H)</b>" if is_intraday_monitor else f"🧭 <b>QUANT SCIENCE v{e(SCANNER_VERSION)} — BRIEF HARIAN</b>"
     plain_hdr = f"MONITOR POSISI SPOT ({short_ts})" if is_intraday_monitor else f"QUANT SCIENCE v{SCANNER_VERSION} — BRIEF HARIAN ({short_ts})"
 
-    tg_lines: list[str] = [
-        f"{hdr_title} • <code>{e(short_ts)}</code>",
-        "",
-        f"💎 <b>Ekuitas Net Live:</b> <b>${eq_net:,.2f}</b> ({cum_ico} <b>{_s_pct(roi_net)}</b> / <code>{e(_s_usd(cum_pnl_usd))}</code>)",
+    eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in (equity_curve or []) if pt.get("equity_usd") is not None]
+    if eq_vals:
+        eq_vals[-1] = eq_net
+    spark_s = f"  <code>{_tg_sparkline(eq_vals, 14)}</code>" if len(eq_vals) >= 2 else ""
+
+    wallet_card: list[str] = [
+        f"💎 <b>Ekuitas Net Live:</b> <b>${eq_net:,.2f}</b> ({cum_ico} <b>{_s_pct(roi_net)}</b> / <code>{e(_s_usd(cum_pnl_usd))}</code>){spark_s}",
     ]
     plain_lines: list[str] = [
         plain_hdr,
@@ -8486,15 +8534,15 @@ def _format_telegram_html(
     ]
 
     if "daily_pnl_delta_usd" in paper_summary or "cycle_pnl_delta_usd" in paper_summary:
-        tg_lines.append(
+        wallet_card.append(
             f"📊 <b>Gerak P/L:</b> Hari Ini {day_ico} <code>{e(_s_usd(day_d_usd))}</code> (<code>{_s_pct(day_d_pct)}</code>) • Δ Cek <code>{e(_s_usd(cyc_d_usd))}</code> (<code>{_s_pct(cyc_d_pct)}</code>)"
         )
         plain_lines.append(
             f"Gerak P/L: Hari Ini {_s_usd(day_d_usd)} ({_s_pct(day_d_pct)}) | Delta Cek {_s_usd(cyc_d_usd)} ({_s_pct(cyc_d_pct)})"
         )
 
-    tg_lines.extend([
-        f"💵 <b>Cash:</b> ${cash_bal:,.2f} (<code>{cash_pct:.1f}%</code>) • <b>Realized:</b> <code>{e(_s_usd(realized_net))}</code> (Fee ${fees_paid:,.2f})",
+    wallet_card.extend([
+        f"💵 <b>Cash:</b> ${cash_bal:,.2f} <code>{_tg_gauge_bar(cash_pct, 8)}</code> <code>{cash_pct:.1f}%</code> • <b>Realized:</b> <code>{e(_s_usd(realized_net))}</code>",
         f"📦 <b>Di Aset (Live MTM):</b> Modal ${cost_basis:,.2f} → Kini <b>${unr_val:,.2f}</b> ({act_ico} <b>{e(_s_usd(unr_pnl))}</b> / <code>{_s_pct(float_pct_tot)}</code>)",
     ])
     plain_lines.extend([
@@ -8506,14 +8554,20 @@ def _format_telegram_html(
     if heat.get("current_heat_pct") is not None:
         h_cur = float(heat.get("current_heat_pct") or 0.0)
         h_max = float(heat.get("max_heat_pct") or 10.0)
+        h_ratio = (h_cur / h_max * 100.0) if h_max > 0.0 else 0.0
         max_slots = int(heat.get("max_active_positions") or 8)
         iso_str = ""
         if heat.get("isolated_sleeve_heat") and heat.get("dip_heat_pct") is not None:
             iso_str = f" (Dip Iso <code>{float(heat['dip_heat_pct']):.2f}%/{float(heat.get('dip_max_heat_pct') or 3.0):.1f}%</code>)"
         cb_str = " • ⚠️ <b>DD Breaker 0.5x</b>" if heat.get("circuit_breaker_active") else ""
-        tg_lines.append(
-            f"🛡️ <b>Risiko Aktif:</b> Heat <code>{h_cur:.2f}%/{h_max:.1f}%</code>{iso_str} • Slot <code>{len(active_pos)}/{max_slots}</code>{cb_str}"
+        wallet_card.append(
+            f"🛡️ <b>Risiko:</b> Heat <code>{_tg_gauge_bar(h_ratio, 6)}</code> <code>{h_cur:.2f}%/{h_max:.1f}%</code>{iso_str} • Slot <code>{len(active_pos)}/{max_slots}</code>{cb_str}"
         )
+
+    tg_lines: list[str] = [
+        f"{hdr_title} • <code>{e(short_ts)}</code>",
+        "<blockquote>" + "\n".join(wallet_card) + "</blockquote>",
+    ]
 
     # Section 2: Market Compass (BTC, EMA50 gate, Sentiment, Liquidity)
     if isinstance(btc, dict) and btc.get("price") is not None:
@@ -8701,6 +8755,16 @@ def _format_telegram_html(
                 detail_parts.append(f"TP2 <code>{e(fmt_price(tp2_f))}</code>{e(tp2_d)}")
             if detail_parts:
                 tg_lines.append("   └ " + " • ".join(detail_parts))
+            prog_bar = _tg_sl_tp_bar(
+                float(live_p) if live_p else None,
+                float(sl_p) if sl_p else None,
+                float(tp1_p or tp2_p) if (tp1_p or tp2_p) else None,
+                is_trend=is_trend_p,
+                fl_pct=fl_pct,
+                width=10,
+            )
+            if prog_bar:
+                tg_lines.append(f"   └ {prog_bar}")
 
     tg_html = "\n".join(tg_lines)
     plain_text = "\n".join(plain_lines)
@@ -8762,6 +8826,35 @@ def _split_telegram_chunks(text: str, max_len: int = 3800) -> list[str]:
     return [f"<b>[Part {idx}/{total}]</b>\n{chunk}" for idx, chunk in enumerate(raw_chunks, start=1)]
 
 
+def _send_telegram_photo(tg_token: str, tg_chat: str, png_bytes: bytes, caption: str = "") -> None:
+    """Upload a PNG image to Telegram Bot API sendPhoto using pure stdlib multipart/form-data."""
+    boundary = "----AntigravityQuantDashboardBoundary"
+    parts: list[bytes] = []
+    for name, val in (("chat_id", tg_chat), ("parse_mode", "HTML"), ("caption", caption[:950])):
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode("utf-8")
+        )
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"dashboard.png\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode("utf-8")
+        + png_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{tg_token}/sendPhoto",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": USER_AGENT,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=12):
+        pass
+
+
 def dispatch_notifications(
     config: dict[str, Any],
     now_str: str,
@@ -8779,6 +8872,7 @@ def dispatch_notifications(
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
+    equity_curve: list[dict[str, Any]] | None = None,
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -8823,9 +8917,45 @@ def dispatch_notifications(
         ranked_pool=ranked_pool,
         discovery_status=discovery_status,
         trend_top3=trend_top3,
+        equity_curve=equity_curve,
     )
 
     if tg_token and tg_chat:
+        # Optional Visual Dark-Mode PNG Dashboard (sendPhoto) before rich-card HTML briefing
+        if bool(notif.get("send_dashboard_image", True)):
+            try:
+                import telegram_visuals as _tg_vis
+
+                png_bytes = _tg_vis.render_dashboard_png(
+                    now_str=now_str,
+                    version=SCANNER_VERSION,
+                    macro_status=macro_status,
+                    stand_aside_info=stand_aside_info,
+                    paper_summary=paper_summary,
+                    audited_positions=audited_positions,
+                    portfolio_heat=portfolio_heat,
+                    fng=fng,
+                    btc=btc,
+                    equity_curve=equity_curve,
+                    top3=top3,
+                    trend_top3=trend_top3,
+                )
+                if png_bytes:
+                    try:
+                        (REPORTS_DIR / "telegram_dashboard_latest.png").write_bytes(png_bytes)
+                    except Exception:
+                        pass
+                    eq_n = float(paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0)))
+                    roi_n = float(paper_summary.get("net_after_fees_roi_pct", paper_summary.get("total_roi_pct", 0.0)))
+                    day_d = float(paper_summary.get("daily_pnl_delta_usd", 0.0))
+                    cap = (
+                        f"📊 <b>Quant Science v{SCANNER_VERSION} Dashboard</b> • "
+                        f"Ekuitas Net <b>${eq_n:,.2f}</b> (<code>{roi_n:+.2f}%</code>) • Hari Ini <code>{day_d:+,.2f}$</code>"
+                    )
+                    _send_telegram_photo(tg_token, tg_chat, png_bytes, caption=cap)
+            except Exception:
+                pass
+
         html_chunks = _split_telegram_chunks(tg_html, max_len=3800)
         try:
             for chunk in html_chunks:
@@ -9402,6 +9532,7 @@ def run_scan(
             ranked_pool=pool_candidates,
             discovery_status=discovery_status,
             trend_top3=trend_top3,
+            equity_curve=paper_wallet.get("equity_curve"),
         )
         paper_wallet["last_notified_net_equity_usd"] = float(
             paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
@@ -11360,6 +11491,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
                 audited_positions=audited_positions,
                 portfolio_heat=heat_info,
                 btc=assets_by_sym.get("BTC"),
+                equity_curve=paper_wallet.get("equity_curve"),
             )
             new_warns = [w for w in warnings[warn_before:] if "[WEBHOOK WARNING]" in w]
             tg_status = f"FAILED ({'; '.join(new_warns)})" if new_warns else "SENT"
