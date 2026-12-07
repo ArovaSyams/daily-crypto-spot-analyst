@@ -1514,31 +1514,86 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
             "net_after_fees_roi_pct": 0.63,
             "total_fees_paid_usd": 2.0,
             "net_realized_pnl_usd": 0.0,
+            "daily_pnl_delta_usd": 18.45,
+            "daily_pnl_delta_pct": 0.18,
+            "cycle_pnl_delta_usd": -4.20,
+            "cycle_pnl_delta_pct": -0.04,
         }
         stand_aside = {"active": True, "reason": "BTC < S1 & spread < 35 bps"}
         tg_html, plain = ms._format_telegram_html(
             "2026-11-20T19:30:00+03:00",
-            {"regime": "EXTREME_RISK_OFF"},
+            {"regime": "EXTREME_RISK_OFF", "btc_above_ema50": False},
             stand_aside,
             [],
-            ["[BOOTSTRAP DISCOVERY TRIGGERED] Uji <html & escape>"],
+            ["[STATE TRANSITION - TRX] TP1 tercapai <html & escape>"],
             paper_sum,
             audited_positions=audited_pos,
-            portfolio_heat={"turbulence_index": 0.22, "turbulence_percentile": 25.0, "turbulence_shock": False},
+            portfolio_heat={"current_heat_pct": 1.85, "max_heat_pct": 10.0, "isolated_sleeve_heat": True, "dip_heat_pct": 1.85, "dip_max_heat_pct": 3.0},
             fng={"value": 12, "classification": "Extreme Fear"},
-            btc={"price": 59630.0, "rsi_1d_closed": 20.4, "zscore_50d": -2.6},
+            btc={"price": 59630.0, "change_24h_pct": -5.4, "rsi_1d_closed": 20.4, "zscore_50d": -2.6},
             ic_audit={"snapshots_evaluated": 3, "min_required_snapshots": 10},
             ranked_pool=[{"symbol": "RENDER", "price": 5.0, "scores": {"total": 82.2}, "posterior_win_prob_pct": 66.9, "ff3_alpha_annual_pct": 42.1, "eligibility_reject_reasons": ["Extreme Risk-Off BTC aktif"]}],
             discovery_status={"triggered": True, "reason": "Reset dari 0", "top_candidates": [{"symbol": "KAS"}]},
         )
-        self.assertIn("PORTOFOLIO SPOT", tg_html)
+        self.assertIn("BRIEF HARIAN", tg_html)
+        self.assertIn("<b>Ekuitas Net Live:</b> <b>$10,063.00</b>", tg_html)
+        self.assertIn("+$18.45", tg_html)
+        self.assertIn("-$4.20", tg_html)
         self.assertIn("<b>Cash:</b> $8,400.00", tg_html)
-        self.assertIn("<b>Di Aset:</b> $1,600.00 (🟢 <code>+4.06%</code>)", tg_html)
-        self.assertIn("<b>P/L Kumulatif:</b> 🟢 <b>+0.63%</b> (+$63.00)", tg_html)
-        self.assertIn("1. 🟢 <b>TRX</b> — $1,000.00 (<b>+12.50%</b>)", tg_html)
-        self.assertIn("2. 🔴 <b>NEAR</b> — $600.00 (<b>-10.00%</b>)", tg_html)
-        self.assertLessEqual(len(tg_html), 1000)
-        self.assertLessEqual(len(plain), 500)
+        self.assertIn("Modal $1,600.00 → Kini <b>$1,665.00</b> (🟢 <b>+$65.00</b> / <code>+4.06%</code>)", tg_html)
+        self.assertIn("KEPUTUSAN TRADE HARIAN: TAHAN KAS (STAND ASIDE)", tg_html)
+        self.assertIn("BTC &lt; S1 &amp; spread &lt; 35 bps", tg_html)
+        self.assertIn("Pantauan Terdekat:", tg_html)
+        self.assertIn("<b>RENDER</b>", tg_html)
+        self.assertIn("Modal $1,000.00 → <b>$1,125.00</b> (<b>+$125.00</b> / <b>+12.50%</b>)", tg_html)
+        self.assertIn("Modal $600.00 → <b>$540.00</b> (<b>-$60.00</b> / <b>-10.00%</b>)", tg_html)
+        self.assertLessEqual(len(tg_html), 3800)
+
+        # Actionable Dual-Engine BUY decision + Intraday 3H Monitor mode + Wallet Delta PnL calculation
+        buy_html, _ = ms._format_telegram_html(
+            "2026-11-21T07:05:00+03:00",
+            {"regime": "NORMAL_SPOT_SCAN", "btc_above_ema50": True},
+            {"active": False},
+            [{"symbol": "LINK", "price": 14.5, "max_position_size_pct": 6.0, "alg_cut_loss": 12.8, "alg_tp1_price": 17.2, "alg_tp2_price": 19.8, "conviction_index": 71.2, "scores": {"total": 77.5}, "posterior_win_prob_pct": 64.0}],
+            [],
+            paper_sum,
+            audited_positions=[],
+            trend_top3=[{"symbol": "SOL", "price": 148.0, "chandelier_stop_price": 131.5, "donchian_breakout_pct": 2.85, "cmf_20d": 0.19}],
+        )
+        self.assertIn("KEPUTUSAN TRADE HARIAN: SINYAL ENTRY LOLOS GATE", buy_html)
+        self.assertIn("[TREND BREAKOUT]", buy_html)
+        self.assertIn("<b>SOL</b>", buy_html)
+        self.assertIn("[DIP REVERSION]", buy_html)
+        self.assertIn("<b>LINK</b>", buy_html)
+
+        mon_html, _ = ms._format_telegram_html(
+            "2026-11-21T10:05:00+03:00",
+            {"regime": "INTRADAY_POSITION_MONITOR"},
+            {"active": False},
+            [],
+            [],
+            paper_sum,
+            audited_positions=audited_pos,
+        )
+        self.assertIn("MONITOR POSISI SPOT (3H)", mon_html)
+        self.assertNotIn("KEPUTUSAN TRADE HARIAN", mon_html)
+
+        w_delta = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 9000.0,
+            "total_fees_paid_usd": 1.25,
+            "last_notified_net_equity_usd": 10010.0,
+            "equity_curve": [{"date": "2026-11-20", "equity_usd": 9980.0, "roi_pct": -0.2}],
+        }
+        s_delta = ms.summarize_paper_wallet(
+            date(2026, 11, 21),
+            w_delta,
+            [{"cost_basis_remaining_usd": 1000.0, "unrealized_value_usd": 1035.50}],
+        )
+        # Net equity = 9000 + 1035.50 - 1.25 = 10034.25; prev_day_net = 9980 - 1.25 = 9978.75 -> daily delta = +55.50; cycle delta = +24.25
+        self.assertAlmostEqual(s_delta["net_after_fees_equity_usd"], 10034.25, places=2)
+        self.assertAlmostEqual(s_delta["daily_pnl_delta_usd"], 55.50, places=2)
+        self.assertAlmostEqual(s_delta["cycle_pnl_delta_usd"], 24.25, places=2)
 
         # Empty portfolio renders cleanly without active positions
         empty_html, _ = ms._format_telegram_html(
@@ -1551,8 +1606,8 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
             audited_positions=[],
         )
         self.assertIn("<b>Cash:</b> $10,000.00", empty_html)
-        self.assertIn("<b>Di Aset:</b> $0.00 (🟢 <code>+0.00%</code>)", empty_html)
-        self.assertIn("Belum ada aset aktif.", empty_html)
+        self.assertIn("Modal $0.00 → Kini <b>$0.00</b>", empty_html)
+        self.assertIn("Belum ada aset aktif", empty_html)
 
         # HTML escaping works for symbol strings
         esc_html, _ = ms._format_telegram_html(
@@ -2838,7 +2893,8 @@ class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
                 self.assertFalse(res["state_changed"])
                 self.assertEqual(res["telegram_status"], "SENT")
                 self.assertEqual(len(captured_payloads), 1)
-                self.assertIn("PORTOFOLIO SPOT", captured_payloads[0]["text"])
+                self.assertIn("MONITOR POSISI SPOT (3H)", captured_payloads[0]["text"])
+                self.assertIn("Modal $184.00 → <b>$187.76</b>", captured_payloads[0]["text"])
                 self.assertIn("SOL", captured_payloads[0]["text"])
                 self.assertIn("### [MONITOR STATUS & RINGKASAN EKSEKUSI]", out)
                 self.assertIn("### [DOMPET VIRTUAL $10,000]", out)

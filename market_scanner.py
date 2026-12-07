@@ -6696,9 +6696,25 @@ def summarize_paper_wallet(
     total_fees_paid = round(float(wallet.get("total_fees_paid_usd", 0.0)), 2)
     total_slippage_usd = round(float(wallet.get("total_slippage_usd", 0.0)), 2)
     deducted = bool(wallet.get("deduct_fees_from_cash", False))
+    fee_adj = 0.0 if deducted else total_fees_paid
     net_after_fees_pnl = round(net_realized - total_fees_paid, 2)
-    net_after_fees_equity = round(total_equity - (0.0 if deducted else total_fees_paid), 2)
+    net_after_fees_equity = round(total_equity - fee_adj, 2)
     net_after_fees_roi_pct = round(((net_after_fees_equity - init_bal) / init_bal) * 100.0, 2) if init_bal > 0.0 else 0.0
+
+    # Daily & cycle mark-to-market equity delta (down to exact cent)
+    prev_day_gross_eq = init_bal
+    for pt in reversed(curve):
+        if str(pt.get("date") or "") < today_iso:
+            prev_day_gross_eq = float(pt.get("equity_usd", init_bal))
+            break
+    prev_day_net_eq = round(prev_day_gross_eq - fee_adj, 2) if prev_day_gross_eq != init_bal else init_bal
+    daily_pnl_delta_usd = round(net_after_fees_equity - prev_day_net_eq, 2)
+    daily_pnl_delta_pct = round((daily_pnl_delta_usd / prev_day_net_eq) * 100.0, 2) if prev_day_net_eq > 0.0 else 0.0
+
+    prev_notif_raw = wallet.get("last_notified_net_equity_usd")
+    prev_check_net_eq = float(prev_notif_raw) if prev_notif_raw is not None else prev_day_net_eq
+    cycle_pnl_delta_usd = round(net_after_fees_equity - prev_check_net_eq, 2)
+    cycle_pnl_delta_pct = round((cycle_pnl_delta_usd / prev_check_net_eq) * 100.0, 2) if prev_check_net_eq > 0.0 else 0.0
 
     wallet["last_updated"] = today_iso
     return {
@@ -6718,6 +6734,10 @@ def summarize_paper_wallet(
         "total_roi_pct": total_roi_pct,
         "net_after_fees_equity_usd": net_after_fees_equity,
         "net_after_fees_roi_pct": net_after_fees_roi_pct,
+        "daily_pnl_delta_usd": daily_pnl_delta_usd,
+        "daily_pnl_delta_pct": daily_pnl_delta_pct,
+        "cycle_pnl_delta_usd": cycle_pnl_delta_usd,
+        "cycle_pnl_delta_pct": cycle_pnl_delta_pct,
         "profit_factor": profit_factor,
         "equity_max_drawdown_pct": round(max_eq_dd_pct, 2),
         "tp1_partial_hits_count": int(wallet.get("tp1_partial_hits_count", 0)),
@@ -8397,10 +8417,13 @@ def _format_telegram_html(
     ic_audit: dict[str, Any] | None = None,
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
+    trend_top3: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
-    """Build compact HTML Telegram summary (Cash, Deployed Assets, Cumulative P/L, and per-asset list)."""
+    """Build insightful, live mark-to-market HTML & plain-text Telegram briefing (Daily Decision, Market Compass, Exact Dynamic PnL & Position Targets)."""
     e = html.escape
     short_ts = now_str[:16].replace("T", " ")
+    regime = str((macro_status or {}).get("regime") or "NORMAL_SPOT_SCAN")
+    is_intraday_monitor = regime == "INTRADAY_POSITION_MONITOR"
 
     def _s_usd(val: float) -> str:
         v = round(float(val), 2)
@@ -8416,17 +8439,31 @@ def _format_telegram_html(
 
     init_bal = float(paper_summary.get("initial_balance_usd", 10000.0))
     cash_bal = float(paper_summary.get("cash_balance_usd", init_bal))
+    cash_pct = (cash_bal / init_bal * 100.0) if init_bal > 0.0 else 0.0
     cost_basis = float(paper_summary.get("invested_cost_basis_usd", 0.0))
-    unr_pnl = float(paper_summary.get("unrealized_pnl_usd", 0.0))
+    unr_val = float(paper_summary.get("unrealized_value_usd", cost_basis))
+    if "unrealized_pnl_usd" in paper_summary:
+        unr_pnl = float(paper_summary.get("unrealized_pnl_usd") or 0.0)
+        if "unrealized_value_usd" not in paper_summary:
+            unr_val = cost_basis + unr_pnl
+    else:
+        unr_pnl = unr_val - cost_basis
     float_pct_tot = (unr_pnl / cost_basis * 100.0) if cost_basis > 0.0 else 0.0
-    eq_gross = float(paper_summary.get("total_equity_usd", init_bal))
-    roi_gross = float(paper_summary.get("total_roi_pct", 0.0))
+    eq_gross = float(paper_summary.get("total_equity_usd", cash_bal + unr_val))
+    roi_gross = float(paper_summary.get("total_roi_pct", ((eq_gross - init_bal) / init_bal * 100.0) if init_bal > 0 else 0.0))
     eq_net = float(paper_summary.get("net_after_fees_equity_usd", eq_gross))
     roi_net = float(paper_summary.get("net_after_fees_roi_pct", roi_gross))
     cum_pnl_usd = eq_net - init_bal
+    realized_net = float(paper_summary.get("net_realized_pnl_usd", 0.0))
+    fees_paid = float(paper_summary.get("total_fees_paid_usd", 0.0))
+    day_d_usd = float(paper_summary.get("daily_pnl_delta_usd", 0.0))
+    day_d_pct = float(paper_summary.get("daily_pnl_delta_pct", 0.0))
+    cyc_d_usd = float(paper_summary.get("cycle_pnl_delta_usd", 0.0))
+    cyc_d_pct = float(paper_summary.get("cycle_pnl_delta_pct", 0.0))
 
-    act_ico = "🟢" if round(float_pct_tot, 2) >= 0.0 else "🔴"
-    cum_ico = "🟢" if round(roi_net, 2) >= 0.0 else "🔴"
+    act_ico = "🟢" if round(unr_pnl, 2) >= 0.0 else "🔴"
+    cum_ico = "🟢" if round(cum_pnl_usd, 2) >= 0.0 else "🔴"
+    day_ico = "🟢" if round(day_d_usd, 2) >= 0.0 else "🔴"
 
     open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
     active_pos = [
@@ -8435,32 +8472,184 @@ def _format_telegram_html(
         if p.get("status") in open_statuses and not p.get("closed_at")
     ]
 
+    hdr_title = "⏱️ <b>MONITOR POSISI SPOT (3H)</b>" if is_intraday_monitor else f"🧭 <b>QUANT SCIENCE v{e(SCANNER_VERSION)} — BRIEF HARIAN</b>"
+    plain_hdr = f"MONITOR POSISI SPOT ({short_ts})" if is_intraday_monitor else f"QUANT SCIENCE v{SCANNER_VERSION} — BRIEF HARIAN ({short_ts})"
+
     tg_lines: list[str] = [
-        f"📊 <b>PORTOFOLIO SPOT</b> • <code>{e(short_ts)}</code>",
+        f"{hdr_title} • <code>{e(short_ts)}</code>",
         "",
-        f"💵 <b>Cash:</b> ${cash_bal:,.2f}",
-        f"📦 <b>Di Aset:</b> ${cost_basis:,.2f} ({act_ico} <code>{_s_pct(float_pct_tot)}</code>)",
-        f"📈 <b>P/L Kumulatif:</b> {cum_ico} <b>{_s_pct(roi_net)}</b> ({e(_s_usd(cum_pnl_usd))})",
-        "",
-        f"<b>Aset Aktif ({len(active_pos)}):</b>",
+        f"💎 <b>Ekuitas Net Live:</b> <b>${eq_net:,.2f}</b> ({cum_ico} <b>{_s_pct(roi_net)}</b> / <code>{e(_s_usd(cum_pnl_usd))}</code>)",
+    ]
+    plain_lines: list[str] = [
+        plain_hdr,
+        f"Ekuitas Net Live: ${eq_net:,.2f} ({_s_pct(roi_net)} / {_s_usd(cum_pnl_usd)})",
     ]
 
-    plain_lines: list[str] = [
-        f"PORTOFOLIO SPOT ({short_ts})",
-        f"Cash: ${cash_bal:,.2f}",
-        f"Di Aset: ${cost_basis:,.2f} ({_s_pct(float_pct_tot)})",
-        f"P/L Kumulatif: {_s_pct(roi_net)} ({_s_usd(cum_pnl_usd)})",
-        f"Aset Aktif ({len(active_pos)}):",
-    ]
+    if "daily_pnl_delta_usd" in paper_summary or "cycle_pnl_delta_usd" in paper_summary:
+        tg_lines.append(
+            f"📊 <b>Gerak P/L:</b> Hari Ini {day_ico} <code>{e(_s_usd(day_d_usd))}</code> (<code>{_s_pct(day_d_pct)}</code>) • Δ Cek <code>{e(_s_usd(cyc_d_usd))}</code> (<code>{_s_pct(cyc_d_pct)}</code>)"
+        )
+        plain_lines.append(
+            f"Gerak P/L: Hari Ini {_s_usd(day_d_usd)} ({_s_pct(day_d_pct)}) | Delta Cek {_s_usd(cyc_d_usd)} ({_s_pct(cyc_d_pct)})"
+        )
+
+    tg_lines.extend([
+        f"💵 <b>Cash:</b> ${cash_bal:,.2f} (<code>{cash_pct:.1f}%</code>) • <b>Realized:</b> <code>{e(_s_usd(realized_net))}</code> (Fee ${fees_paid:,.2f})",
+        f"📦 <b>Di Aset (Live MTM):</b> Modal ${cost_basis:,.2f} → Kini <b>${unr_val:,.2f}</b> ({act_ico} <b>{e(_s_usd(unr_pnl))}</b> / <code>{_s_pct(float_pct_tot)}</code>)",
+    ])
+    plain_lines.extend([
+        f"Cash: ${cash_bal:,.2f} ({cash_pct:.1f}%) | Realized: {_s_usd(realized_net)} (Fee ${fees_paid:,.2f})",
+        f"Di Aset (Live MTM): Modal ${cost_basis:,.2f} -> Kini ${unr_val:,.2f} ({_s_usd(unr_pnl)} / {_s_pct(float_pct_tot)})",
+    ])
+
+    heat = portfolio_heat or {}
+    if heat.get("current_heat_pct") is not None:
+        h_cur = float(heat.get("current_heat_pct") or 0.0)
+        h_max = float(heat.get("max_heat_pct") or 10.0)
+        max_slots = int(heat.get("max_active_positions") or 8)
+        iso_str = ""
+        if heat.get("isolated_sleeve_heat") and heat.get("dip_heat_pct") is not None:
+            iso_str = f" (Dip Iso <code>{float(heat['dip_heat_pct']):.2f}%/{float(heat.get('dip_max_heat_pct') or 3.0):.1f}%</code>)"
+        cb_str = " • ⚠️ <b>DD Breaker 0.5x</b>" if heat.get("circuit_breaker_active") else ""
+        tg_lines.append(
+            f"🛡️ <b>Risiko Aktif:</b> Heat <code>{h_cur:.2f}%/{h_max:.1f}%</code>{iso_str} • Slot <code>{len(active_pos)}/{max_slots}</code>{cb_str}"
+        )
+
+    # Section 2: Market Compass (BTC, EMA50 gate, Sentiment, Liquidity)
+    if isinstance(btc, dict) and btc.get("price") is not None:
+        b_px = float(btc["price"])
+        b_chg = btc.get("change_24h_pct")
+        if b_chg is None and btc.get("ret1d") is not None:
+            b_chg = float(btc["ret1d"]) * 100.0
+        b_chg_s = f" ({_s_pct(float(b_chg))} 24h)" if b_chg is not None else ""
+        b_rsi = btc.get("rsi_1d_closed")
+        b_rsi_s = f" • RSI <code>{float(b_rsi):.1f}</code>" if b_rsi is not None else ""
+        b_ema_s = ""
+        if (macro_status or {}).get("btc_above_ema50") is True:
+            b_ema_s = " • <code>BTC &gt; EMA50</code> ✅"
+        elif (macro_status or {}).get("btc_above_ema50") is False:
+            b_ema_s = " • <code>BTC &lt; EMA50</code> ⚠️ (Dip Pause)"
+        fng_s = ""
+        if isinstance(fng, dict) and fng.get("value") is not None:
+            fng_s = f" • F&amp;G <code>{e(str(fng['value']))}</code> (<i>{e(str(fng.get('classification') or ''))}</i>)"
+        tg_lines.extend(["", f"🌍 <b>Kompas Pasar:</b> BTC <b>{e(fmt_price(b_px))}</b>{e(b_chg_s)}{b_ema_s}{b_rsi_s}{fng_s}"])
+        plain_lines.append(f"Kompas Pasar: BTC {fmt_price(b_px)}{b_chg_s}")
+
+    if not is_intraday_monitor:
+        reg_labels = {
+            "NORMAL_SPOT_SCAN": "🟢 NORMAL SPOT — Pasar sehat, kedua mesin seleksi aktif",
+            "CAUTIOUS_MACRO_WATCH": "🟡 WASPADA MAKRO — Rilis FOMC/CPI dekat, entry selektif",
+            "OVERHEATED_BULL_PEAK": "🟠 PUNCAK EUFORIA — Dip ditahan, hanya Trend Breakout valid",
+            "EXTREME_RISK_OFF": "🔴 EXTREME RISK-OFF — Proteksi modal, tahan entry baru",
+            "MACRO_EVENT_BLACKOUT": "🔴 BLACKOUT FOMC/CPI (H-2) — Parkir kas, tunggu volatilitas reda",
+        }
+        reg_desc = reg_labels.get(regime, f"<code>{e(regime)}</code>")
+        br_pct = (macro_status or {}).get("breadth_above_ema50_pct")
+        hmm_p = ((macro_status or {}).get("hmm_regime") or {}).get("hmm_stress_prob_pct")
+        extra_m: list[str] = []
+        if br_pct is not None:
+            extra_m.append(f"Breadth &gt;EMA50 <code>{float(br_pct):.0f}%</code>")
+        if hmm_p is not None:
+            extra_m.append(f"HMM Stress <code>{float(hmm_p):.0f}%</code>")
+        sc_d30 = (macro_status or {}).get("stablecoin_supply_30d_delta_pct")
+        if sc_d30 is not None:
+            extra_m.append(f"Stablecoin 30D <code>{_s_pct(float(sc_d30))}</code>")
+        extra_s = (" • " + " • ".join(extra_m)) if extra_m else ""
+        tg_lines.append(f"🧭 <b>Rezim:</b> {reg_desc}{extra_s}")
+
+        # Section 3: Daily Trade Decision & Actionable Reasoning
+        tr_picks = list(trend_top3 or [])
+        dp_picks = list(top3 or [])
+        sa_active = bool((stand_aside_info or {}).get("active", not (tr_picks or dp_picks)))
+        sa_reason = str((stand_aside_info or {}).get("reason") or "").strip()
+
+        tg_lines.append("")
+        if not sa_active and (tr_picks or dp_picks):
+            tg_lines.append("🎯 <b>KEPUTUSAN TRADE HARIAN: SINYAL ENTRY LOLOS GATE</b>")
+            plain_lines.append("KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE")
+            for c in tr_picks[:2]:
+                csym = str(c.get("symbol") or "?")
+                cpx = c.get("price")
+                csl = c.get("chandelier_stop_price")
+                cbo = c.get("donchian_breakout_pct")
+                ccmf = c.get("cmf_20d")
+                sl_pct_s = f" ({((float(csl) - float(cpx)) / float(cpx) * 100.0):.1f}%)" if (cpx and csl) else ""
+                bo_s = f"+{float(cbo):.2f}% di atas High 20D" if cbo is not None else "Donchian 20D Breakout"
+                cmf_s = f" • CMF {float(ccmf):+.2f}" if ccmf is not None else ""
+                tg_lines.append(
+                    f"• 🚀 <b>{e(csym)}</b> <code>[TREND BREAKOUT]</code> @ <b>{e(fmt_price(cpx))}</b>\n"
+                    f"  └ Alasan: {e(bo_s)}{e(cmf_s)} | Chandelier SL <code>{e(fmt_price(csl))}</code>{e(sl_pct_s)} (Runner tanpa batas TP)"
+                )
+                plain_lines.append(f"- [TREND] {csym} @ {fmt_price(cpx)} | Chandelier SL {fmt_price(csl)}")
+            for c in dp_picks[:2]:
+                csym = str(c.get("symbol") or "?")
+                cpx = c.get("price")
+                calloc = c.get("max_position_size_pct")
+                csl = c.get("alg_cut_loss")
+                ctp1 = c.get("alg_tp1_price")
+                ctp2 = c.get("alg_tp2_price")
+                cconv = c.get("conviction_index")
+                cscore = (c.get("scores") or {}).get("total")
+                cpw = c.get("posterior_win_prob_pct")
+                tg_lines.append(
+                    f"• 🎯 <b>{e(csym)}</b> <code>[DIP REVERSION]</code> @ <b>{e(fmt_price(cpx))}</b> (Alokasi <code>{calloc}%</code>)\n"
+                    f"  └ Kualitas: Conv <code>{cconv}</code> • Skor <code>{cscore}/100</code> • WinProb <code>{cpw}%</code>\n"
+                    f"  └ Rencana: SL <code>{e(fmt_price(csl))}</code> • TP1 <code>{e(fmt_price(ctp1))}</code> • TP2 <code>{e(fmt_price(ctp2))}</code>"
+                )
+                plain_lines.append(f"- [DIP] {csym} @ {fmt_price(cpx)} (Alloc {calloc}% | SL {fmt_price(csl)} | TP1 {fmt_price(ctp1)})")
+        else:
+            why_txt = sa_reason or "Belum ada koin yang lolos seluruh filter kualitas & mikrostruktur hari ini."
+            tg_lines.append("⏸️ <b>KEPUTUSAN TRADE HARIAN: TAHAN KAS (STAND ASIDE)</b>")
+            tg_lines.append(f"• <b>Mengapa tidak beli:</b> {e(why_txt)}")
+            plain_lines.append(f"KEPUTUSAN HARIAN: TAHAN KAS — {why_txt}")
+            open_sym_set = {str(p.get("symbol") or "").upper() for p in active_pos}
+            watch_pool = [
+                a for a in (ranked_pool or [])
+                if not a.get("benchmark") and str(a.get("symbol") or "").upper() not in open_sym_set
+            ][:2]
+            if watch_pool:
+                w_parts: list[str] = []
+                for wa in watch_pool:
+                    wsym = str(wa.get("symbol") or "?")
+                    wpx = fmt_price(wa.get("price"))
+                    wsc = (wa.get("scores") or {}).get("total")
+                    wpw = wa.get("posterior_win_prob_pct")
+                    wrej = (wa.get("eligibility_reject_reasons") or ["Menunggu konfirmasi sinyal"])[0]
+                    w_parts.append(f"<b>{e(wsym)}</b> ({e(wpx)}, Skor <code>{wsc}</code>, Win <code>{wpw}%</code> — <i>{e(str(wrej))}</i>)")
+                tg_lines.append("• 👀 <b>Pantauan Terdekat:</b> " + " | ".join(w_parts))
+
+    # Section 4: Key Execution Events & Intraday Alerts (auto-paper buy, TP, SL, DCA, Chandelier ratchet, DCA freeze)
+    notable_tags = (
+        "[AUTO-PAPER REGISTER",
+        "[STATE TRANSITION",
+        "[CHANDELIER TRAIL",
+        "[TRAILING STOP LOCK",
+        "[PAPER SIM DCA",
+        "[DCA FREEZE",
+        "[WICK WARNING",
+        "[MACRO RECOVERY SIGNAL",
+    )
+    action_events = [a for a in (radar_alerts or []) if any(t in a for t in notable_tags)]
+    if action_events:
+        tg_lines.extend(["", f"⚡ <b>Aksi &amp; Event Siklus Ini ({len(action_events)}):</b>"])
+        plain_lines.append(f"Aksi & Event ({len(action_events)}):")
+        for ev in action_events[:4]:
+            tg_lines.append(f"• {e(ev)}")
+            plain_lines.append(f"- {ev}")
+
+    # Section 5: Active Positions with full Live MTM $ Value, $ PnL, Price Path & SL/TP Distances
+    tg_lines.extend(["", f"📌 <b>Aset Aktif ({len(active_pos)}):</b>"])
+    plain_lines.append(f"Aset Aktif ({len(active_pos)}):")
 
     if not active_pos:
-        tg_lines.append("• Belum ada aset aktif.")
+        tg_lines.append("• Belum ada aset aktif — 100% modal aman di Cash menunggu sinyal berikutnya.")
         plain_lines.append("- Belum ada aset aktif.")
     else:
         for idx_p, pos in enumerate(active_pos, start=1):
             sym = str(pos.get("symbol", "?"))
             pos_cost = float(pos.get("cost_basis_remaining_usd") or pos.get("invested_usd") or 0.0)
             fl_usd = float(pos.get("unrealized_pnl_usd") or 0.0)
+            pos_val = float(pos.get("unrealized_value_usd") if pos.get("unrealized_value_usd") is not None else (pos_cost + fl_usd))
             if pos.get("floating_pnl_pct") is not None:
                 fl_pct = float(pos["floating_pnl_pct"])
             elif pos_cost > 0.0:
@@ -8468,8 +8657,50 @@ def _format_telegram_html(
             else:
                 fl_pct = 0.0
             fl_ico = "🟢" if round(fl_pct, 2) >= 0.0 else "🔴"
-            tg_lines.append(f"{idx_p}. {fl_ico} <b>{e(sym)}</b> — ${pos_cost:,.2f} (<b>{_s_pct(fl_pct)}</b>)")
-            plain_lines.append(f"{idx_p}. {sym} — ${pos_cost:,.2f} ({_s_pct(fl_pct)})")
+
+            slv_raw = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
+            is_trend_p = slv_raw == "TREND_BREAKOUT"
+            tranches = pos.get("tranches_filled") or [1]
+            tr_tag = "TREND" if is_trend_p else f"DIP T{len(tranches)}/3"
+            if pos.get("tp1_partial_executed") or pos.get("status") == "TP1_HIT":
+                tr_tag += "•TP1✅"
+            age_d = pos.get("days_since_added")
+            age_s = f" • H+{int(age_d)}d" if age_d is not None else ""
+
+            avg_p = pos.get("avg_entry_price") or pos.get("reference_spot_price")
+            live_p = pos.get("live_price")
+            sl_p = pos.get("cut_loss")
+            tp1_p = pos.get("tp1")
+            tp2_p = pos.get("tp2")
+
+            tg_lines.append(
+                f"{idx_p}. {fl_ico} <b>{e(sym)}</b> <code>[{e(tr_tag)}{e(age_s)}]</code> — "
+                f"Modal ${pos_cost:,.2f} → <b>${pos_val:,.2f}</b> (<b>{e(_s_usd(fl_usd))}</b> / <b>{_s_pct(fl_pct)}</b>)"
+            )
+            plain_lines.append(
+                f"{idx_p}. {sym} [{tr_tag}] — Modal ${pos_cost:,.2f} -> ${pos_val:,.2f} ({_s_usd(fl_usd)} / {_s_pct(fl_pct)})"
+            )
+
+            detail_parts: list[str] = []
+            if avg_p and live_p:
+                detail_parts.append(f"Harga <code>{e(fmt_price(float(avg_p)))}</code>→<b>{e(fmt_price(float(live_p)))}</b>")
+            if sl_p:
+                sl_f = float(sl_p)
+                sl_lbl = "Chandelier" if is_trend_p else "SL"
+                sl_d = f" ({((sl_f - float(live_p)) / float(live_p) * 100.0):+.1f}%)" if live_p else ""
+                detail_parts.append(f"{sl_lbl} <code>{e(fmt_price(sl_f))}</code>{e(sl_d)}")
+            if is_trend_p:
+                detail_parts.append("Runner <i>Uncapped</i>")
+            elif tp1_p and not pos.get("tp1_partial_executed"):
+                tp1_f = float(tp1_p)
+                tp1_d = f" ({((tp1_f - float(live_p)) / float(live_p) * 100.0):+.1f}%)" if live_p else ""
+                detail_parts.append(f"TP1 <code>{e(fmt_price(tp1_f))}</code>{e(tp1_d)}")
+            elif tp2_p:
+                tp2_f = float(tp2_p)
+                tp2_d = f" ({((tp2_f - float(live_p)) / float(live_p) * 100.0):+.1f}%)" if live_p else ""
+                detail_parts.append(f"TP2 <code>{e(fmt_price(tp2_f))}</code>{e(tp2_d)}")
+            if detail_parts:
+                tg_lines.append("   └ " + " • ".join(detail_parts))
 
     tg_html = "\n".join(tg_lines)
     plain_text = "\n".join(plain_lines)
@@ -8547,6 +8778,7 @@ def dispatch_notifications(
     ic_audit: dict[str, Any] | None = None,
     ranked_pool: list[dict[str, Any]] | None = None,
     discovery_status: dict[str, Any] | None = None,
+    trend_top3: list[dict[str, Any]] | None = None,
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -8561,9 +8793,11 @@ def dispatch_notifications(
         a
         for a in radar_alerts
         if "[STATE TRANSITION" in a
+        or "[CHANDELIER TRAIL" in a
         or "[TRAILING STOP LOCK" in a
         or "[AUTO-PAPER REGISTER" in a
         or "[PAPER SIM DCA" in a
+        or "[DCA FREEZE" in a
         or "[WICK WARNING" in a
         or "[TIME-STOP" in a
         or "[TURBULENCE SHOCK" in a
@@ -8588,6 +8822,7 @@ def dispatch_notifications(
         ic_audit=ic_audit,
         ranked_pool=ranked_pool,
         discovery_status=discovery_status,
+        trend_top3=trend_top3,
     )
 
     if tg_token and tg_chat:
@@ -9166,7 +9401,12 @@ def run_scan(
             ic_audit=ic_audit,
             ranked_pool=pool_candidates,
             discovery_status=discovery_status,
+            trend_top3=trend_top3,
         )
+        paper_wallet["last_notified_net_equity_usd"] = float(
+            paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
+        )
+        save_json(PAPER_WALLET_PATH, paper_wallet)
 
         write_dashboard(
             now_str,
@@ -11021,6 +11261,13 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         atr_v = calc_atr(highs[-20:], lows[-20:], closes[-20:], 14)
         prev_low20 = min(lows[-21:-1]) if len(lows) >= 21 else (min(lows) if lows else None)
         ret1d = ((closes[-1] - closes[-2]) / closes[-2]) if len(closes) >= 2 and closes[-2] > 0 else 0.0
+        dc_info = calc_donchian_chandelier(
+            closed,
+            atr_14=atr_v,
+            donchian_days=int(config.get("trend_donchian_days", 20)),
+            chandelier_days=int(config.get("trend_chandelier_days", 22)),
+            atr_mult=float(config.get("trend_chandelier_atr_mult", 3.0)),
+        )
         return sym, {
             "symbol": sym,
             "price": float(k1d[-1]["close"]),
@@ -11029,7 +11276,11 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
             "high_24h": float(k1d[-1]["high"]),
             "prev_low20": prev_low20,
             "ret1d": ret1d,
+            "change_24h_pct": round(((float(k1d[-1]["close"]) - float(closed[-1]["close"])) / float(closed[-1]["close"])) * 100.0, 2)
+            if float(closed[-1]["close"]) > 0.0
+            else 0.0,
             "atr_14": round(atr_v, 4) if atr_v is not None else None,
+            "chandelier_stop_price": dc_info.get("chandelier_stop_price"),
             "orderbook": ob,
             "bullish_divergence": False,
         }
@@ -11072,9 +11323,11 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         )
     ]
 
-    if state_changed and not dry_run:
-        watchlist["last_updated"] = now_str
-        save_json(WATCHLIST_PATH, watchlist)
+    if not dry_run:
+        if state_changed:
+            watchlist["last_updated"] = now_str
+            save_json(WATCHLIST_PATH, watchlist)
+        # Always persist live intraday mark-to-market equity curve & cache so PnL deltas update on every 3H check
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
 
@@ -11110,6 +11363,11 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
             )
             new_warns = [w for w in warnings[warn_before:] if "[WEBHOOK WARNING]" in w]
             tg_status = f"FAILED ({'; '.join(new_warns)})" if new_warns else "SENT"
+            if not new_warns:
+                paper_wallet["last_notified_net_equity_usd"] = float(
+                    paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
+                )
+                save_json(PAPER_WALLET_PATH, paper_wallet)
 
     print(
         f"[MONITOR POSITIONS] Active: {len(open_positions)} | Equity: ${paper_summary['total_equity_usd']:,.2f} "
