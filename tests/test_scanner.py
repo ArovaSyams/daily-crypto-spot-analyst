@@ -4457,6 +4457,24 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertLessEqual(mc["final_equity_p5_usd"], mc["final_equity_median_usd"])
         self.assertLessEqual(mc["final_equity_median_usd"], mc["final_equity_p95_usd"])
 
+        # 6. Telegram visual PNG renders in mobile portrait orientation (height > width, 900x1440)
+        import telegram_visuals as tv
+        if tv.PIL_AVAILABLE:
+            import io as _io
+            from PIL import Image as _Img
+
+            png_b = tv.render_dashboard_png(
+                "2026-12-09T12:00:00+03:00",
+                ms.SCANNER_VERSION,
+                {"regime": "NORMAL_SPOT_SCAN"},
+                {"active": True, "reason": "Stand aside"},
+                {"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0, "net_after_fees_equity_usd": 10000.0},
+            )
+            self.assertIsNotNone(png_b)
+            w_px, h_px = _Img.open(_io.BytesIO(png_b)).size
+            self.assertGreater(h_px, w_px)
+            self.assertEqual((w_px, h_px), (900, 1440))
+
 
 if __name__ == "__main__":
     unittest.main()

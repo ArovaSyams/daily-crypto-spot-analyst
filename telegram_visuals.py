@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Dark-Mode Quant Dashboard PNG Renderer for Telegram sendPhoto notifications.
+"""Dark-Mode Mobile Portrait Quant Dashboard PNG Renderer for Telegram sendPhoto notifications.
 
+Renders a crisp 900x1440 vertical (portrait) card optimized for mobile Telegram viewing.
 Uses Pillow (PIL) when available; gracefully returns None if PIL is not installed.
 """
 
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import io
 import os
+import textwrap
 from typing import Any
 
 try:
@@ -25,11 +27,13 @@ TEXT_PRI = (241, 245, 249)
 TEXT_SEC = (148, 163, 184)
 TEXT_MUT = (100, 116, 139)
 GREEN = (16, 185, 129)
-GREEN_SOFT = (16, 185, 129, 48)
+GREEN_SOFT = (18, 56, 52)
 RED = (239, 68, 68)
-RED_SOFT = (239, 68, 68, 48)
+RED_SOFT = (58, 25, 36)
 AMBER = (245, 158, 11)
+AMBER_SOFT = (56, 42, 22)
 BLUE = (56, 189, 248)
+BLUE_SOFT = (20, 44, 66)
 GRID = (30, 41, 59)
 
 
@@ -90,40 +94,49 @@ def render_dashboard_png(
     top3: list[dict[str, Any]] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
 ) -> bytes | None:
-    """Render a 1080x720 dark-mode Quant Dashboard PNG and return raw PNG bytes."""
+    """Render a 900x1440 mobile-first portrait dark-mode Quant Dashboard PNG and return raw PNG bytes."""
     if not PIL_AVAILABLE:
         return None
 
-    W, H = 1080, 720
+    W, H = 900, 1440
+    PAD = 24
     img = Image.new("RGBA", (W, H), BG + (255,))
     draw = ImageDraw.Draw(img, "RGBA")
 
-    f_title = _load_font(24, bold=True)
-    f_sub = _load_font(14, bold=False)
-    f_lbl = _load_font(13, bold=True)
-    f_big = _load_font(26, bold=True)
-    f_med = _load_font(16, bold=True)
-    f_sm = _load_font(13, bold=False)
-    f_xs = _load_font(11, bold=False)
+    f_title = _load_font(28, bold=True)
+    f_big = _load_font(32, bold=True)
+    f_med = _load_font(19, bold=True)
+    f_lbl = _load_font(15, bold=True)
+    f_sm = _load_font(15, bold=False)
+    f_xs = _load_font(13, bold=False)
 
     regime = str((macro_status or {}).get("regime") or "NORMAL_SPOT_SCAN")
     is_monitor = regime == "INTRADAY_POSITION_MONITOR"
     short_ts = now_str[:16].replace("T", " ")
 
-    # ── 1. HEADER BAR ──
-    draw.rounded_rectangle((24, 18, W - 24, 82), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    title_txt = f"QUANT SCIENCE v{version}  |  {'MONITOR POSISI 3H' if is_monitor else 'DAILY SPOT BRIEF'}"
-    draw.text((42, 30), title_txt, font=f_title, fill=TEXT_PRI)
-    draw.text((42, 58), f"Updated: {short_ts}  •  100% Pure Spot Halal Tri-Engine (6T+2M+2D)", font=f_xs, fill=TEXT_SEC)
+    # ── 1. HEADER BAR (y: 20 .. 124) ──
+    draw.rounded_rectangle((PAD, 20, W - PAD, 124), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
+    title_txt = f"QUANT SCIENCE v{version}"
+    mode_txt = "MONITOR POSISI 3H" if is_monitor else "DAILY SPOT BRIEF"
+    draw.text((44, 34), f"{title_txt}  •  {mode_txt}", font=f_title, fill=TEXT_PRI)
+    draw.text((44, 72), f"Updated: {short_ts}  •  Pure Spot Halal Tri-Engine + BTC/ETH", font=f_xs, fill=TEXT_SEC)
+    draw.text((44, 94), "EqCurve EMA30 (0.65×)  •  DynComp 75/50/35%", font=f_xs, fill=BLUE)
 
-    reg_color = GREEN if regime == "NORMAL_SPOT_SCAN" else (BLUE if is_monitor else (AMBER if "CAUTIOUS" in regime or "OVERHEATED" in regime else RED))
+    if regime == "NORMAL_SPOT_SCAN":
+        reg_color, reg_bg = GREEN, GREEN_SOFT
+    elif is_monitor:
+        reg_color, reg_bg = BLUE, BLUE_SOFT
+    elif "CAUTIOUS" in regime or "OVERHEATED" in regime:
+        reg_color, reg_bg = AMBER, AMBER_SOFT
+    else:
+        reg_color, reg_bg = RED, RED_SOFT
     reg_pill = "3H LIVE MONITOR" if is_monitor else regime.replace("_", " ")
-    pill_w = min(280, max(160, len(reg_pill) * 9 + 34))
-    draw.rounded_rectangle((W - 42 - pill_w, 34, W - 42, 66), radius=16, fill=reg_color + (35,), outline=reg_color, width=1)
-    draw.ellipse((W - 30 - pill_w, 45, W - 20 - pill_w, 55), fill=reg_color)
-    draw.text((W - 12 - pill_w, 42), _trunc(reg_pill, 24), font=f_lbl, fill=reg_color)
+    pill_w = min(260, max(165, len(reg_pill) * 10 + 36))
+    draw.rounded_rectangle((W - 44 - pill_w, 76, W - 44, 110), radius=17, fill=reg_bg, outline=reg_color, width=1)
+    draw.ellipse((W - 30 - pill_w, 88, W - 20 - pill_w, 98), fill=reg_color)
+    draw.text((W - 12 - pill_w, 84), _trunc(reg_pill, 22), font=f_lbl, fill=reg_color)
 
-    # ── 2. FOUR KPI METRIC CARDS ──
+    # ── 2. 2x2 KPI METRIC CARDS (y: 142 .. 394) ──
     init_bal = float(paper_summary.get("initial_balance_usd", 10000.0))
     cash_bal = float(paper_summary.get("cash_balance_usd", init_bal))
     cash_pct = (cash_bal / init_bal * 100.0) if init_bal > 0.0 else 0.0
@@ -137,7 +150,6 @@ def render_dashboard_png(
     day_d_usd = float(paper_summary.get("daily_pnl_delta_usd", 0.0))
     day_d_pct = float(paper_summary.get("daily_pnl_delta_pct", 0.0))
     cyc_d_usd = float(paper_summary.get("cycle_pnl_delta_usd", 0.0))
-    cyc_d_pct = float(paper_summary.get("cycle_pnl_delta_pct", 0.0))
     heat = portfolio_heat or {}
     h_cur = float(heat.get("current_heat_pct") or 0.0)
     h_max = float(heat.get("max_heat_pct") or 10.0)
@@ -173,22 +185,27 @@ def render_dashboard_png(
             BLUE,
         ),
     ]
-    card_w = (W - 48 - 36) // 4
-    for i, (lbl, big_v, sub_v, col) in enumerate(kpis):
-        x0 = 24 + i * (card_w + 12)
-        y0, x1, y1 = 98, x0 + card_w, 206
-        draw.rounded_rectangle((x0, y0, x1, y1), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
-        draw.rectangle((x0 + 1, y0 + 12, x0 + 5, y1 - 12), fill=col)
-        draw.text((x0 + 16, y0 + 14), lbl, font=f_xs, fill=TEXT_SEC)
-        draw.text((x0 + 16, y0 + 38), big_v, font=f_big, fill=TEXT_PRI)
-        draw.text((x0 + 16, y0 + 76), _trunc(sub_v, 34), font=f_xs, fill=col)
+    gap = 16
+    card_w = (W - 2 * PAD - gap) // 2
+    card_h = 118
+    for idx, (lbl, big_v, sub_v, col) in enumerate(kpis):
+        r, c = divmod(idx, 2)
+        x0 = PAD + c * (card_w + gap)
+        y0 = 142 + r * (card_h + gap)
+        x1, y1 = x0 + card_w, y0 + card_h
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
+        draw.rectangle((x0 + 1, y0 + 14, x0 + 6, y1 - 14), fill=col)
+        draw.text((x0 + 20, y0 + 16), lbl, font=f_xs, fill=TEXT_SEC)
+        draw.text((x0 + 20, y0 + 42), big_v, font=f_big, fill=TEXT_PRI)
+        draw.text((x0 + 20, y0 + 86), _trunc(sub_v, 44), font=f_xs, fill=col)
 
-    # ── 3. MIDDLE LEFT: EQUITY CURVE CHART ──
-    lx0, ly0, lx1, ly1 = 24, 222, 590, 566
-    draw.rounded_rectangle((lx0, ly0, lx1, ly1), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((lx0 + 18, ly0 + 14), "KURVA EKUITAS VIRTUAL ($10,000)", font=f_lbl, fill=TEXT_PRI)
+    # ── 3. FULL-WIDTH EQUITY CURVE vs EMA_30 CHART (y: 412 .. 742) ──
+    cx0, cy0, cx1, cy1 = PAD, 412, W - PAD, 742
+    draw.rounded_rectangle((cx0, cy0, cx1, cy1), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
+    draw.text((cx0 + 22, cy0 + 16), "KURVA EKUITAS VIRTUAL ($10,000)  vs  EMA 30", font=f_lbl, fill=TEXT_PRI)
+    draw.text((cx1 - 210, cy0 + 18), "— Equity   --- EMA30", font=f_xs, fill=BLUE)
 
-    pts = list(equity_curve or [])[-30:]
+    pts = list(equity_curve or [])[-45:]
     if not pts:
         pts = [{"date": short_ts[:10], "equity_usd": init_bal}, {"date": short_ts[:10], "equity_usd": eq_net}]
     elif len(pts) == 1:
@@ -197,61 +214,70 @@ def render_dashboard_png(
         pts = pts[:-1] + [{"date": pts[-1].get("date", short_ts[:10]), "equity_usd": eq_net}]
 
     vals = [float(p.get("equity_usd", init_bal)) for p in pts]
-    v_min = min(min(vals), init_bal) * 0.995
-    v_max = max(max(vals), init_bal) * 1.005
+    alpha_e = 2.0 / 31.0
+    ema_vals: list[float] = []
+    ecur = vals[0]
+    for v in vals:
+        ecur = alpha_e * v + (1.0 - alpha_e) * ecur
+        ema_vals.append(ecur)
+
+    v_min = min(min(vals), min(ema_vals), init_bal) * 0.995
+    v_max = max(max(vals), max(ema_vals), init_bal) * 1.005
     if v_max - v_min < 20.0:
         v_min -= 25.0
         v_max += 25.0
 
-    gx0, gy0, gx1, gy1 = lx0 + 68, ly0 + 48, lx1 - 22, ly1 - 38
-    # Horizontal gridlines
+    gx0, gy0, gx1, gy1 = cx0 + 82, cy0 + 54, cx1 - 26, cy1 - 42
     for g_i in range(4):
         gy = gy0 + int((gy1 - gy0) * g_i / 3.0)
         gv = v_max - (v_max - v_min) * g_i / 3.0
         draw.line((gx0, gy, gx1, gy), fill=GRID, width=1)
-        draw.text((lx0 + 12, gy - 7), f"${gv:,.0f}", font=f_xs, fill=TEXT_MUT)
+        draw.text((cx0 + 14, gy - 8), f"${gv:,.0f}", font=f_xs, fill=TEXT_MUT)
 
     # $10,000 baseline
     base_y = gy0 + int(((v_max - init_bal) / (v_max - v_min)) * (gy1 - gy0))
-    for dx in range(gx0, gx1, 10):
-        draw.line((dx, base_y, min(dx + 5, gx1), base_y), fill=TEXT_MUT, width=1)
+    for dx in range(gx0, gx1, 12):
+        draw.line((dx, base_y, min(dx + 6, gx1), base_y), fill=TEXT_MUT, width=1)
 
-    # Curve polygon & line
     line_col = GREEN if vals[-1] >= init_bal else RED
     fill_col = GREEN_SOFT if vals[-1] >= init_bal else RED_SOFT
-    coords: list[tuple[int, int]] = []
     n_p = len(vals)
-    for idx, v in enumerate(vals):
+    coords: list[tuple[int, int]] = []
+    ema_coords: list[tuple[int, int]] = []
+    for idx, (v, ev) in enumerate(zip(vals, ema_vals)):
         px = gx0 + int((gx1 - gx0) * idx / max(1, n_p - 1))
         py = gy0 + int(((v_max - v) / (v_max - v_min)) * (gy1 - gy0))
+        epy = gy0 + int(((v_max - ev) / (v_max - v_min)) * (gy1 - gy0))
         coords.append((px, py))
+        ema_coords.append((px, epy))
 
-    poly = coords + [(gx1, gy1), (gx0, gy1)]
-    draw.polygon(poly, fill=fill_col)
+    draw.polygon(coords + [(gx1, gy1), (gx0, gy1)], fill=fill_col)
+    if len(ema_coords) >= 2:
+        draw.line(ema_coords, fill=BLUE, width=2)
     if len(coords) >= 2:
         draw.line(coords, fill=line_col, width=3)
-    # Highlight latest point
     ex, ey = coords[-1]
-    draw.ellipse((ex - 5, ey - 5, ex + 5, ey + 5), fill=line_col, outline=TEXT_PRI, width=1)
+    draw.ellipse((ex - 6, ey - 6, ex + 6, ey + 6), fill=line_col, outline=TEXT_PRI, width=2)
 
     d_start = str(pts[0].get("date") or "")[:10]
     d_end = str(pts[-1].get("date") or "")[:10]
-    draw.text((gx0, gy1 + 10), d_start, font=f_xs, fill=TEXT_MUT)
-    draw.text((gx1 - 68, gy1 + 10), d_end, font=f_xs, fill=TEXT_MUT)
+    draw.text((gx0, gy1 + 12), d_start, font=f_xs, fill=TEXT_MUT)
+    draw.text((gx1 - 80, gy1 + 12), d_end, font=f_xs, fill=TEXT_MUT)
 
-    # ── 4. MIDDLE RIGHT: ACTIVE POSITIONS P/L BAR & SL->TP1 GAUGE ──
-    rx0, ry0, rx1, ry1 = 604, 222, W - 24, 566
-    draw.rounded_rectangle((rx0, ry0, rx1, ry1), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((rx0 + 18, ry0 + 14), f"ASET AKTIF LIVE ({len(active_pos)}) — P/L & POSISI TARGET", font=f_lbl, fill=TEXT_PRI)
+    # ── 4. FULL-WIDTH ACTIVE POSITIONS PANEL (y: 760 .. 1186) ──
+    px0, py0, px1, py1 = PAD, 760, W - PAD, 1186
+    draw.rounded_rectangle((px0, py0, px1, py1), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
+    draw.text((px0 + 22, py0 + 16), f"ASET AKTIF LIVE ({len(active_pos)}) — P/L & POSISI TARGET", font=f_lbl, fill=TEXT_PRI)
 
     if not active_pos:
-        draw.rounded_rectangle((rx0 + 24, ry0 + 120, rx1 - 24, ry0 + 220), radius=10, fill=(24, 34, 54), outline=CARD_BORDER, width=1)
-        draw.text((rx0 + 110, ry0 + 148), "100% TUNAI DI CASH", font=f_med, fill=BLUE)
-        draw.text((rx0 + 78, ry0 + 178), "Menunggu setup probabilitas tinggi berikutnya.", font=f_sm, fill=TEXT_SEC)
+        draw.rounded_rectangle((px0 + 36, py0 + 130, px1 - 36, py0 + 275), radius=12, fill=(24, 34, 54), outline=CARD_BORDER, width=1)
+        draw.text((px0 + 290, py0 + 172), "100% TUNAI DI CASH", font=f_title, fill=BLUE)
+        draw.text((px0 + 225, py0 + 216), "Menunggu setup probabilitas tinggi berikutnya.", font=f_sm, fill=TEXT_SEC)
     else:
-        row_y = ry0 + 50
-        row_h = min(68, (ry1 - ry0 - 60) // max(1, min(4, len(active_pos))))
-        for pos in active_pos[:4]:
+        shown = active_pos[:5]
+        row_y = py0 + 54
+        row_h = min(74, (py1 - py0 - 64) // max(1, len(shown)))
+        for pos in shown:
             sym = str(pos.get("symbol") or "?")
             slv_u = str(pos.get("strategy_sleeve") or "").upper()
             slv = "TREND" if slv_u == "TREND_BREAKOUT" else ("MOM" if slv_u == "MOM_ROTATION" else "DIP")
@@ -261,13 +287,12 @@ def render_dashboard_png(
             p_pct = float(pos["floating_pnl_pct"]) if pos.get("floating_pnl_pct") is not None else ((p_pnl / p_cost * 100.0) if p_cost > 0 else 0.0)
             p_col = GREEN if p_pct >= 0 else RED
 
-            draw.text((rx0 + 18, row_y), f"{sym}  [{slv}]", font=f_med, fill=TEXT_PRI)
-            pnl_txt = f"${p_cost:,.0f} -> ${p_val:,.2f}  ({_s_usd(p_pnl)} / {_s_pct(p_pct)})"
-            draw.text((rx0 + 148, row_y + 2), _trunc(pnl_txt, 36), font=f_sm, fill=p_col)
+            draw.text((px0 + 22, row_y), f"{sym}  [{slv}]", font=f_med, fill=TEXT_PRI)
+            pnl_txt = f"${p_cost:,.0f} -> ${p_val:,.2f}   ({_s_usd(p_pnl)} / {_s_pct(p_pct)})"
+            draw.text((px0 + 215, row_y + 3), _trunc(pnl_txt, 54), font=f_sm, fill=p_col)
 
-            # SL -> Live -> TP1 progress bar
-            bx0, by0, bx1, by1 = rx0 + 18, row_y + 28, rx1 - 18, row_y + 40
-            draw.rounded_rectangle((bx0, by0, bx1, by1), radius=5, fill=GRID)
+            bx0, by0, bx1, by1 = px0 + 22, row_y + 32, px1 - 22, row_y + 46
+            draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill=GRID)
             live_p = pos.get("live_price")
             sl_p = pos.get("cut_loss")
             tp_p = pos.get("tp1") or pos.get("tp2")
@@ -277,14 +302,14 @@ def render_dashboard_png(
             elif live_p and sl_p and float(live_p) > float(sl_p):
                 ratio = max(0.20, min(0.92, 0.5 + (p_pct / 40.0)))
             fill_x = bx0 + int((bx1 - bx0) * ratio)
-            draw.rounded_rectangle((bx0, by0, fill_x, by1), radius=5, fill=p_col)
-            draw.ellipse((fill_x - 6, by0 - 2, fill_x + 6, by1 + 2), fill=TEXT_PRI, outline=p_col, width=2)
-            draw.text((bx0, by1 + 3), "SL", font=f_xs, fill=RED)
-            draw.text((bx1 - 36, by1 + 3), "RUNNER" if slv == "TREND" else "TP1", font=f_xs, fill=GREEN)
+            draw.rounded_rectangle((bx0, by0, fill_x, by1), radius=6, fill=p_col)
+            draw.ellipse((fill_x - 7, by0 - 2, fill_x + 7, by1 + 2), fill=TEXT_PRI, outline=p_col, width=2)
+            draw.text((bx0, by1 + 4), "SL", font=f_xs, fill=RED)
+            draw.text((bx1 - 56, by1 + 4), "RUNNER" if slv == "TREND" else "TP1", font=f_xs, fill=GREEN)
             row_y += row_h
 
-    # ── 5. BOTTOM BANNER: MARKET COMPASS & DAILY DECISION ──
-    draw.rounded_rectangle((24, 582, W - 24, H - 18), radius=12, fill=CARD_BG, outline=CARD_BORDER, width=1)
+    # ── 5. BOTTOM BANNER: MARKET COMPASS & DAILY DECISION (y: 1204 .. 1416) ──
+    draw.rounded_rectangle((PAD, 1204, W - PAD, H - 24), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
     btc_px = float(btc["price"]) if isinstance(btc, dict) and btc.get("price") else None
     btc_chg = (btc.get("change_24h_pct") if isinstance(btc, dict) else None)
     fng_v = fng.get("value") if isinstance(fng, dict) else None
@@ -313,9 +338,16 @@ def render_dashboard_png(
         dec_txt = str((stand_aside_info or {}).get("reason") or "Belum ada kandidat lolos seluruh hard gate hari ini.")
         dec_col = AMBER
 
-    draw.text((42, 596), f"KOMPAS PASAR:  {btc_line}", font=f_sm, fill=TEXT_SEC)
-    draw.text((42, 624), dec_lbl, font=f_med, fill=dec_col)
-    draw.text((42, 650), _trunc(dec_txt, 118), font=f_sm, fill=TEXT_PRI)
+    draw.text((44, 1222), "KOMPAS PASAR", font=f_xs, fill=TEXT_MUT)
+    draw.text((44, 1242), _trunc(btc_line, 86), font=f_sm, fill=TEXT_PRI)
+    draw.line((44, 1274, W - 44, 1274), fill=GRID, width=1)
+    draw.text((44, 1288), dec_lbl, font=f_med, fill=dec_col)
+
+    wrapped = textwrap.wrap(dec_txt, width=78)[:3]
+    dy = 1322
+    for line in wrapped:
+        draw.text((44, dy), line, font=f_sm, fill=TEXT_PRI)
+        dy += 24
 
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
