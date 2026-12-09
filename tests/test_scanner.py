@@ -4254,7 +4254,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
             "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
         }
-        bt_comp = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        bt_comp = ms.run_portfolio_walk_forward_backtest(kl, config={**ms.DEFAULT_CONFIG, "dynamic_compounding_enabled": False})
         self.assertIn("Comp 50%", bt_comp["execution_model"])
         bt_static = ms.run_portfolio_walk_forward_backtest(kl, config={**ms.DEFAULT_CONFIG, "compounding_profit_fraction": 0.0})
         self.assertNotIn("Comp 50%", bt_static["execution_model"])
@@ -4304,6 +4304,91 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         }
         bt_eq = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
         self.assertIn("EqCurve EMA30 (0.65x)", bt_eq["execution_model"])
+
+    def test_v1260_btc_eth_trend_and_dynamic_compounding_ladder(self):
+        # 1. Config defaults & Dynamic Compounding Ladder (75% Bull+HotHand / 50% Neutral / 35% Below EMA)
+        self.assertTrue(ms.DEFAULT_CONFIG["trend_include_btc_eth"])
+        self.assertTrue(ms.DEFAULT_CONFIG["dynamic_compounding_enabled"])
+        self.assertAlmostEqual(ms.resolve_dynamic_compounding_fraction(ms.DEFAULT_CONFIG, eq_above_ema=True, btc_above_ema50=True), 0.75, places=2)
+        self.assertAlmostEqual(ms.resolve_dynamic_compounding_fraction(ms.DEFAULT_CONFIG, eq_above_ema=True, btc_above_ema50=False), 0.50, places=2)
+        self.assertAlmostEqual(ms.resolve_dynamic_compounding_fraction(ms.DEFAULT_CONFIG, eq_above_ema=False, btc_above_ema50=True), 0.35, places=2)
+
+        # 2. Live evaluate_trend_breakout_eligibility allows BTC/ETH when trend_include_btc_eth=True
+        btc_asset = {
+            "symbol": "BTC",
+            "benchmark": True,
+            "price": 100000.0,
+            "donchian_breakout_bull": True,
+            "chandelier_stop_price": 90000.0,
+            "data_degraded": False,
+            "data_stale": False,
+            "sector_cap_exceeded": False,
+            "ar_spread_illiquid_alert": False,
+            "microstructure_gate_reject": False,
+        }
+        macro_ok = {"macro_blackout": False, "btc_risk_off": False}
+        elig_on = ms.evaluate_trend_breakout_eligibility(btc_asset, macro_ok, config=ms.DEFAULT_CONFIG)
+        self.assertTrue(elig_on["trend_eligible"])
+        elig_off = ms.evaluate_trend_breakout_eligibility(btc_asset, macro_ok, config={**ms.DEFAULT_CONFIG, "trend_include_btc_eth": False})
+        self.assertFalse(elig_off["trend_eligible"])
+
+        # 3. Live auto_register_daily_paper_picks scales BTC breakout with 75% DynComp ($16k eq -> $14.5k base -> 22% = $3,190)
+        wallet_bull = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 16000.0,
+            "trades": [],
+            "equity_curve": [
+                {"date": "2026-11-01", "equity_usd": 12000.0},
+                {"date": "2026-12-08", "equity_usd": 16000.0},
+            ],
+        }
+        wl = {"positions": []}
+        btc_cand = {
+            "symbol": "BTC",
+            "name": "Bitcoin",
+            "coingecko_id": "bitcoin",
+            "binance_symbol": "BTCUSDT",
+            "price": 100000.0,
+            "closed_1d_close": 100000.0,
+            "ema50": 90000.0,
+            "chandelier_stop_price": 90000.0,
+            "atr_14": 2800.0,
+            "donchian_high_20d": 98000.0,
+            "donchian_breakout_pct": 2.04,
+            "cmf_20d": 0.15,
+            "ar_spread_21d_bps": 10.0,
+            "shariah_tier": "TIER 1",
+            "sector_group": "L1_BTC",
+            "orderbook": {"spread_bps": 2.0, "bid_depth_2pct_usd": 5000000.0},
+        }
+        with tempfile.TemporaryDirectory() as tmpd:
+            orig_base = ms.BASE_DIR
+            try:
+                ms.BASE_DIR = Path(tmpd)
+                added = ms.auto_register_daily_paper_picks(
+                    date(2026, 12, 9),
+                    [],
+                    wl,
+                    wallet_bull,
+                    {"BTC": btc_cand},
+                    dict(ms.DEFAULT_CONFIG),
+                    [],
+                    trend_candidates=[btc_cand],
+                )
+            finally:
+                ms.BASE_DIR = orig_base
+        self.assertEqual(added, 1)
+        self.assertEqual(wl["positions"][0]["symbol"], "BTC")
+        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 3190.0, places=2)
+
+        # 4. Backtest exposes DynComp 75/50/35% and BTC/ETH Trend tags
+        kl = {
+            "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+            "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        self.assertIn("DynComp 75/50/35%", bt["execution_model"])
+        self.assertIn("BTC/ETH Trend", bt["execution_model"])
 
 
 if __name__ == "__main__":

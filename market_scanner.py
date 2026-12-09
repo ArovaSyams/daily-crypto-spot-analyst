@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.5.0"
+SCANNER_VERSION = "12.6.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -80,7 +80,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "vol_target_min_alloc_pct": 6.0,
     "vol_target_max_alloc_pct": 22.0,
     "compounding_profit_fraction": 0.50,
+    "dynamic_compounding_enabled": True,
+    "compounding_bull_fraction": 0.75,
+    "compounding_bear_fraction": 0.35,
     "compounding_floor_ratio": 0.25,
+    "trend_include_btc_eth": True,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
@@ -1492,6 +1496,25 @@ def calc_equity_curve_ema(eq_values: list[float], span: int = 30) -> float | Non
     for v in eq_values[1:]:
         ema = alpha * float(v) + (1.0 - alpha) * ema
     return round(ema, 2)
+
+
+def resolve_dynamic_compounding_fraction(
+    config: dict[str, Any] | None = None,
+    eq_above_ema: bool | None = None,
+    btc_above_ema50: bool | None = None,
+) -> float:
+    """Resolve regime-adaptive profit compounding fraction (Quant Science v12.6.0): 75% Bull+HotHand / 50% Neutral / 35% Below EMA."""
+    cfg = config or DEFAULT_CONFIG
+    base_frac = max(0.0, min(1.0, float(cfg.get("compounding_profit_fraction", DEFAULT_CONFIG["compounding_profit_fraction"]))))
+    if base_frac <= 0.0 or not bool(cfg.get("dynamic_compounding_enabled", DEFAULT_CONFIG["dynamic_compounding_enabled"])):
+        return base_frac
+    bull_frac = max(0.0, min(1.0, float(cfg.get("compounding_bull_fraction", DEFAULT_CONFIG["compounding_bull_fraction"]))))
+    bear_frac = max(0.0, min(1.0, float(cfg.get("compounding_bear_fraction", DEFAULT_CONFIG["compounding_bear_fraction"]))))
+    if eq_above_ema is False:
+        return bear_frac
+    if eq_above_ema is True and btc_above_ema50 is True:
+        return bull_frac
+    return base_frac
 
 
 def calc_compounding_capital_base(
@@ -4658,10 +4681,15 @@ def evaluate_trade_eligibility(
     }
 
 
-def evaluate_trend_breakout_eligibility(asset: dict[str, Any], macro_status: dict[str, Any]) -> dict[str, Any]:
+def evaluate_trend_breakout_eligibility(
+    asset: dict[str, Any],
+    macro_status: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Enforce Dual-Engine Sleeve 1 (Trend-Breakout Donchian 20D + Chandelier Exit) hard gates."""
+    cfg = config or DEFAULT_CONFIG
     reasons: list[str] = []
-    if asset.get("benchmark"):
+    if asset.get("benchmark") and not bool(cfg.get("trend_include_btc_eth", DEFAULT_CONFIG["trend_include_btc_eth"])):
         reasons.append("Aset benchmark (BTC/ETH)")
     if macro_status.get("macro_blackout"):
         reasons.append("Macro Event Blackout aktif")
@@ -8493,7 +8521,29 @@ def auto_register_daily_paper_picks(
     today_str = today.isoformat()
     init_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
     live_eq_est = _estimate_live_paper_equity(paper_wallet, open_positions, assets_by_sym)
-    comp_base_cap = calc_compounding_capital_base(init_cap, live_eq_est, config=config)
+    eq_ema_days_live = int(config.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"]))
+    eq_curve_live = paper_wallet.get("equity_curve") or []
+    eq_above_ema_live: bool | None = None
+    if eq_ema_days_live > 0 and eq_curve_live:
+        eq_ema_v = calc_equity_curve_ema(
+            [float(pt.get("equity_usd", init_cap)) for pt in eq_curve_live], span=eq_ema_days_live
+        )
+        if eq_ema_v is not None:
+            eq_above_ema_live = bool(live_eq_est >= eq_ema_v)
+    btc_live_rec = assets_by_sym.get("BTC") or {}
+    btc_px_l = btc_live_rec.get("closed_1d_close") or btc_live_rec.get("price")
+    btc_e50_l = btc_live_rec.get("ema50") or btc_live_rec.get("ema50_1d")
+    btc_above_ema50_live: bool | None = (
+        bool(float(btc_px_l) > float(btc_e50_l))
+        if (btc_px_l is not None and btc_e50_l is not None)
+        else None
+    )
+    eff_comp_frac_live = resolve_dynamic_compounding_fraction(
+        config, eq_above_ema=eq_above_ema_live, btc_above_ema50=btc_above_ema50_live
+    )
+    comp_base_cap = calc_compounding_capital_base(
+        init_cap, live_eq_est, config={**config, "compounding_profit_fraction": eff_comp_frac_live}
+    )
     fee_mult = 1.0 + max(0.0, float(config.get("paper_fee_bps", DEFAULT_CONFIG["paper_fee_bps"]))) / 10000.0
 
     # Sleeve 1: TREND_BREAKOUT (Donchian 20D + Chandelier Exit)
@@ -9525,7 +9575,7 @@ def run_scan(
     macro_status.update(calc_universe_market_breadth(assets))
     for a in assets:
         a.update(evaluate_trade_eligibility(a, macro_status, config=config))
-        a.update(evaluate_trend_breakout_eligibility(a, macro_status))
+        a.update(evaluate_trend_breakout_eligibility(a, macro_status, config=config))
 
     macro_blocked_now = bool(
         macro_status.get("macro_blackout")
@@ -9705,7 +9755,7 @@ def run_scan(
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(to_enr_t)) as pool:
                 list(pool.map(lambda item: enrich_top_finalist(item, config), to_enr_t))
         for item in t_short:
-            item.update(evaluate_trend_breakout_eligibility(item, macro_status))
+            item.update(evaluate_trend_breakout_eligibility(item, macro_status, config=config))
         trend_top3 = [c for c in t_short if c.get("trend_eligible")][:3]
 
     mom_slots_cfg = int(config.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"]))
@@ -10407,6 +10457,10 @@ def run_portfolio_walk_forward_backtest(
     vol_target_risk = float(cfg.get("vol_target_risk_pct", DEFAULT_CONFIG["vol_target_risk_pct"]))
     vol_target_max = float(cfg.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
     comp_frac = max(0.0, min(1.0, float(cfg.get("compounding_profit_fraction", DEFAULT_CONFIG["compounding_profit_fraction"]))))
+    dyn_comp_on = bool(cfg.get("dynamic_compounding_enabled", DEFAULT_CONFIG["dynamic_compounding_enabled"])) and comp_frac > 0.0
+    comp_bull_frac = max(0.0, min(1.0, float(cfg.get("compounding_bull_fraction", DEFAULT_CONFIG["compounding_bull_fraction"]))))
+    comp_bear_frac = max(0.0, min(1.0, float(cfg.get("compounding_bear_fraction", DEFAULT_CONFIG["compounding_bear_fraction"]))))
+    trend_include_btc_eth = bool(cfg.get("trend_include_btc_eth", DEFAULT_CONFIG["trend_include_btc_eth"]))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
@@ -10429,12 +10483,17 @@ def run_portfolio_walk_forward_backtest(
     tradable_syms = sorted(s for s in aligned if s not in benchmarks)
     if not tradable_syms:
         tradable_syms = sorted(aligned.keys())
+    trend_syms = (
+        sorted(set(tradable_syms) | ({"BTC", "ETH"} & set(aligned.keys())))
+        if trend_include_btc_eth
+        else list(tradable_syms)
+    )
 
     cash = float(initial_capital)
     fees_paid = 0.0
     slippage_paid = 0.0
     open_pos: dict[str, dict[str, Any]] = {}
-    pending_entries: list[tuple[str, str, dict[str, Any], float, float, str]] = []
+    pending_entries: list[tuple[str, str, dict[str, Any], float, float, str, float]] = []
     pending_pyramids: list[tuple[str, float]] = []
     pending_rot_exits: set[str] = set()
     cooldown_until: dict[str, int] = {}
@@ -10537,7 +10596,10 @@ def run_portfolio_walk_forward_backtest(
 
         # 0C. Execute queued Next-Bar Open[t] signals generated on prior bar close[t-1]
         if pending_entries:
-            eq_base = calc_compounding_capital_base(initial_capital, prev_eq, config=cfg)
+            eff_comp_t = pending_entries[0][6]
+            eq_base = calc_compounding_capital_base(
+                initial_capital, prev_eq, config={**cfg, "compounding_profit_fraction": eff_comp_t}
+            )
             cur_heat_open = 0.0
             sec_counts_open: dict[str, int] = {}
             tr_open_cnt = 0
@@ -10560,7 +10622,7 @@ def run_portfolio_walk_forward_backtest(
             rem_heat_open = max(0.0, eff_dip_heat_cap - cur_heat_open)
 
             for item_p in pending_entries:
-                sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig = item_p
+                sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig, _ = item_p
                 if sym in open_pos:
                     continue
                 if sleeve_sig != "MOM_ROTATION" and (tr_open_cnt + dp_open_cnt) >= max_pos:
@@ -10840,10 +10902,12 @@ def run_portfolio_walk_forward_backtest(
             equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
 
         # Live-parity Risk Throttle: Self-Adaptive Equity-Curve EMA_30 (v12.5.0) or legacy Rolling-90D DD CB
+        eq_above_ema_t: bool | None = None
         if eq_ema_days > 0:
             alpha_eq = 2.0 / (float(eq_ema_days) + 1.0)
             eq_ema = alpha_eq * eq_t + (1.0 - alpha_eq) * eq_ema
-            cb_mult = eq_ema_mult if eq_t < eq_ema else 1.0
+            eq_above_ema_t = bool(eq_t >= eq_ema)
+            cb_mult = eq_ema_mult if not eq_above_ema_t else 1.0
         else:
             ref_pk = peak_eq if cb_window_days <= 0 else max(eq_hist[-cb_window_days:])
             cb_dd = ((eq_t - ref_pk) / ref_pk) * 100.0 if ref_pk > 0.0 else 0.0
@@ -10895,7 +10959,7 @@ def run_portfolio_walk_forward_backtest(
         )
         trend_cands: list[tuple[float, str, dict[str, Any]]] = []
         if dual_engine_on and trend_slots > 0 and not btc_crash_t:
-            for sym in tradable_syms:
+            for sym in trend_syms:
                 if sym in open_pos or t < cooldown_until.get(sym, 0):
                     continue
                 bar = aligned[sym][t]
@@ -10992,10 +11056,13 @@ def run_portfolio_walk_forward_backtest(
                         cands.append((prio, sym, bar))
                 cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
+        comp_frac_t = resolve_dynamic_compounding_fraction(
+            cfg, eq_above_ema=eq_above_ema_t, btc_above_ema50=btc_above_ema50
+        )
         pending_entries = (
-            [("TREND_BREAKOUT", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in trend_cands]
-            + [("MOM_ROTATION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in rot_cands]
-            + [("DIP_REVERSION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t) for _, sym, bar in cands]
+            [("TREND_BREAKOUT", sym, bar, btc_stress_mult, cb_mult, entry_reg_t, comp_frac_t) for _, sym, bar in trend_cands]
+            + [("MOM_ROTATION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t, comp_frac_t) for _, sym, bar in rot_cands]
+            + [("DIP_REVERSION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t, comp_frac_t) for _, sym, bar in cands]
         )
 
     # Liquidate any open positions cleanly at final bar for end-of-sample accounting
@@ -11163,9 +11230,15 @@ def run_portfolio_walk_forward_backtest(
         dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag}{iso_tag}{ema50_tag})"
     else:
         dual_lbl = ""
-    comp_lbl = f" | Comp {int(round(comp_frac * 100.0))}%" if comp_frac > 0.0 else ""
+    if dyn_comp_on:
+        comp_lbl = f" | DynComp {int(round(comp_bull_frac * 100.0))}/{int(round(comp_frac * 100.0))}/{int(round(comp_bear_frac * 100.0))}%"
+    elif comp_frac > 0.0:
+        comp_lbl = f" | Comp {int(round(comp_frac * 100.0))}%"
+    else:
+        comp_lbl = ""
+    btc_eth_lbl = " | BTC/ETH Trend" if trend_include_btc_eth else ""
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],
