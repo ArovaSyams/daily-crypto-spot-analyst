@@ -1,39 +1,39 @@
-# 📈 Quant Science v12.6.0 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)
+# 📈 Quant Science v12.8.0 — Institutional Portfolio Walk-Forward & CPCV Overfit Audit (1500 Hari)
 
 - **Periode:** `2022-12-21` → `2026-12-08` (`1449` hari, `25` aset) | **Time-Stop:** `OFF (Pure Spot — keluar hanya via SL 1D-Close / TP1 / TP2 / ATR Trailing)`
-- **Model Eksekusi Realistis:** `Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | EqCurve EMA30 (0.65x) | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Tri-Engine (6T+2M+2D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50) | DynComp 75/50/35% | BTC/ETH Trend`
-- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`$10,000.00`** → **`$31,270.15`** (`+212.70%`, CAGR `+33.27%`)
-- **Risk-Adjusted & Signifikansi:** `MaxDD -39.04%` | `Ulcer 23.42` | `Calmar 0.85` | `Sharpe 0.93` (`t=1.85`, `PSR 96.9%`) | `True Sortino 1.43` | `Profit Factor 1.63`
-- **Statistik Trade & Biaya:** `273` trade selesai | `Win Rate 34.4%` | `Avg Hold 21.1d` | `Avg Capital Deployed 45.4%` | Fee `$1,365.61` • Slippage `$1,727.84` | Disaring Causal EV<0 (`n≥3`): `671` • AR-CHL Spread Gate: `1677` • DCA Freeze: `4` • DD Circuit Breaker aktif: `851` hari
-- **Breakdown Exit:** `TP1 Parsial 23` • `TP2 Penuh 14` • `Trailing Profit 66` • `Breakeven 4` • `Stop-Loss 158` • `Time-Stop 0`
-- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ -22.61% , +1494.48% ]` | Sharpe `[ 0.01 , 1.95 ]` | Tail 95% MaxDD `-62.91%`
-- **Kontributor PnL Terbesar:** `ZEC` ($+14,342.06), `SUI` ($+4,452.07), `ICP` ($+4,395.41), `BCH` ($+2,247.34), `BTC` ($+2,144.93)
+- **Model Eksekusi Realistis:** `Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | EqCurve EMA30 (0.65x) | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Tri-Engine (6T+2M+2D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50) | DynComp 75/50/35% | BTC/ETH Trend | ER20>=0.25 + BE1.8x`
+- **Modal Awal → Akhir (Net After-Fee & Slippage):** **`$10,000.00`** → **`$29,124.23`** (`+191.24%`, CAGR `+30.90%`)
+- **Risk-Adjusted & Signifikansi:** `MaxDD -39.85%` | `Ulcer 21.11` | `Calmar 0.78` | `Sharpe 0.92` (`t=1.83`, `PSR 96.7%`) | `True Sortino 1.41` | `Profit Factor 1.79`
+- **Statistik Trade & Biaya:** `266` trade selesai | `Win Rate 31.2%` | `Avg Hold 18.7d` | `Avg Capital Deployed 42.1%` | Fee `$1,149.04` • Slippage `$1,459.83` | Disaring Causal EV<0 (`n≥3`): `1173` • AR-CHL Spread Gate: `1824` • DCA Freeze: `2` • DD Circuit Breaker aktif: `909` hari
+- **Breakdown Exit:** `TP1 Parsial 26` • `TP2 Penuh 15` • `Trailing Profit 51` • `Breakeven 3` • `Stop-Loss 169` • `Time-Stop 0`
+- **Circular Block Bootstrap 95% CI (400x, block=20d):** ROI `[ -26.62% , +1371.08% ]` | Sharpe `[ -0.04 , 1.90 ]` | Tail 95% MaxDD `-60.58%`
+- **Kontributor PnL Terbesar:** `ZEC` ($+12,834.80), `LINK` ($+4,247.69), `XRP` ($+2,186.39), `ADA` ($+2,092.69), `BTC` ($+1,796.54)
 
 ## 📊 Perbandingan Benchmark (Periode Identik)
 | Strategi / Benchmark | Net ROI | CAGR | Max Drawdown | Calmar | Sharpe |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Quant Science v12.6.0 (Net Fee+Slippage)** | **+212.70%** | **+33.27%** | **-39.04%** | **0.85** | **0.93** |
+| **Quant Science v12.8.0 (Net Fee+Slippage)** | **+191.24%** | **+30.90%** | **-39.85%** | **0.78** | **0.92** |
 | Equal-Weight 25 Altcoins (Buy & Hold) | +43.70% | +9.56% | -72.18% | 0.13 | 0.47 |
 | Bitcoin (BTC Buy & Hold) | +181.30% | +29.76% | -65.44% | 0.45 | 0.79 |
 
 ## 📅 Kinerja Per Tahun & Per Rezim BTC (`EMA50` / `EMA200`)
-- **Yearly Net ROI:** `2022`: **`+0.00%`** | `2023`: **`+111.14%`** | `2024`: **`+9.93%`** | `2025`: **`+24.48%`** | `2026`: **`+8.23%`**
-- **Daily MTM Rezim Bull (`BTC > EMA50`, `820` hari):** Cum Return `+795.88%` | Sharpe `2.35`
-- **Daily MTM Rezim Bear (`BTC <= EMA50`, `629` hari):** Cum Return `-65.10%` | Sharpe `-2.14`
+- **Yearly Net ROI:** `2022`: **`+0.00%`** | `2023`: **`+61.53%`** | `2024`: **`+10.59%`** | `2025`: **`+24.98%`** | `2026`: **`+30.45%`**
+- **Daily MTM Rezim Bull (`BTC > EMA50`, `820` hari):** Cum Return `+537.69%` | Sharpe `2.07`
+- **Daily MTM Rezim Bear (`BTC <= EMA50`, `629` hari):** Cum Return `-54.33%` | Sharpe `-2.01`
 
 ### 🎯 Autopsi Trade Berdasarkan Rezim BTC Pada Hari ENTRY (Contrarian Edge Proof)
 | Rezim BTC Saat Entry | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |
 | :--- | :---: | :---: | :---: | :---: | ---: |
-| `BULL_ABOVE_EMA50` | `207` | `37.2%` | `+1.07%` | `1.46` | `$+11,512.92` |
-| `PULLBACK_EMA200_TO_EMA50` | `25` | `36.0%` | `+27.95%` | `5.82` | `$+12,965.52` |
-| `FULL_BEAR_BELOW_EMA200` | `41` | `19.5%` | `-5.41%` | `0.48` | `$-3,208.30` |
+| `BULL_ABOVE_EMA50` | `222` | `33.3%` | `+1.43%` | `1.62` | `$+12,388.62` |
+| `PULLBACK_EMA200_TO_EMA50` | `14` | `21.4%` | `+37.12%` | `7.85` | `$+7,254.41` |
+| `FULL_BEAR_BELOW_EMA200` | `30` | `20.0%` | `-4.39%` | `0.84` | `$-518.80` |
 
 ### 🚀 Breakdown Dual-Engine Portfolio (`TREND_BREAKOUT` vs `DIP_REVERSION`)
 | Strategy Sleeve | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |
 | :--- | :---: | :---: | :---: | :---: | ---: |
-| `TREND_BREAKOUT` | `176` | `34.1%` | `+4.11%` | `1.99` | `$+22,498.78` |
-| `MOM_ROTATION` | `49` | `22.4%` | `-0.14%` | `0.86` | `$-770.88` |
-| `DIP_REVERSION` | `48` | `47.9%` | `-0.35%` | `0.92` | `$-457.75` |
+| `TREND_BREAKOUT` | `161` | `24.8%` | `+3.22%` | `2.14` | `$+17,118.74` |
+| `MOM_ROTATION` | `52` | `32.7%` | `+3.16%` | `1.4` | `$+1,830.50` |
+| `DIP_REVERSION` | `53` | `49.1%` | `+0.43%` | `1.04` | `$+174.99` |
 
 ## 🛡️ Combinatorial Purged Cross-Validation (CPCV) & PBO Anti-Overfitting Audit
 

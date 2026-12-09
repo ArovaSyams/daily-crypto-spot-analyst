@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.7.0"
+SCANNER_VERSION = "12.8.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -93,6 +93,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
     "trend_chandelier_atr_mult": 3.5,
+    "trend_min_kaufman_er20": 0.25,
+    "trend_breakeven_shield_atr": 1.8,
     "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
@@ -1848,10 +1850,15 @@ def calc_ttm_squeeze_and_kaufman_er(
     """Compute Bollinger-inside-Keltner TTM Squeeze fire direction and 14D Kaufman Efficiency Ratio."""
     n = len(closes)
     er: float | None = None
+    er20: float | None = None
     if n >= 15 and len(highs) == n and len(lows) == n:
         net = abs(closes[-1] - closes[-15])
         path = sum(abs(closes[k] - closes[k - 1]) for k in range(n - 14, n))
         er = round(net / path, 3) if path > 0 else 0.0
+    if n >= 21 and len(highs) == n and len(lows) == n:
+        net20 = abs(closes[-1] - closes[-21])
+        path20 = sum(abs(closes[k] - closes[k - 1]) for k in range(n - 20, n))
+        er20 = round(net20 / path20, 3) if path20 > 1e-12 else 0.0
 
     if n < 35 or len(highs) != n or len(lows) != n:
         return {
@@ -1860,6 +1867,7 @@ def calc_ttm_squeeze_and_kaufman_er(
             "ttm_squeeze_state": "NEUTRAL",
             "ttm_momentum_slope": None,
             "kaufman_er_14": er,
+            "kaufman_er_20": er20,
         }
 
     squeeze_flags: list[bool] = []
@@ -1912,6 +1920,7 @@ def calc_ttm_squeeze_and_kaufman_er(
         "ttm_squeeze_state": state,
         "ttm_momentum_slope": slope_pct,
         "kaufman_er_14": er,
+        "kaufman_er_20": er20,
     }
 
 
@@ -4701,6 +4710,10 @@ def evaluate_trend_breakout_eligibility(
         reasons.append("Extreme Risk-Off BTC aktif")
     if not asset.get("donchian_breakout_bull"):
         reasons.append("Belum menembus Donchian 20D High")
+    min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
+    er20_val = asset.get("kaufman_er_20")
+    if min_er20 > 0.0 and er20_val is not None and float(er20_val) < min_er20:
+        reasons.append(f"Kaufman ER_20 terlalu berisik ({float(er20_val):.2f} < {min_er20:.2f})")
     if asset.get("chandelier_stop_price") is None or float(asset.get("price") or 0.0) <= float(asset.get("chandelier_stop_price") or 0.0):
         reasons.append("Chandelier Exit stop tidak valid")
     if asset.get("data_degraded"):
@@ -6457,6 +6470,25 @@ def evaluate_portfolio(
                 pos_alerts.append(
                     f"[CHANDELIER TRAIL - {sym}] Chandelier Stop dinaikkan ke {fmt_price(cut_loss)} (mengunci tren {sleeve})."
                 )
+
+            # Live Breakeven Shield for TREND_BREAKOUT (v12.8.0): lock SL >= avg_entry * 1.002 after +1.8x ATR gain
+            be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
+            if sleeve == "TREND_BREAKOUT" and be_shield_atr > 0.0:
+                avg_be = float(pos.get("avg_entry_price") or ref_price or 0.0)
+                atr_be = float(pos.get("atr_entry") or live.get("atr_14") or 0.0)
+                hi_be = max(float(pos.get("high_since_entry") or 0.0), float(eff_high or 0.0))
+                if hi_be > float(pos.get("high_since_entry") or 0.0):
+                    pos["high_since_entry"] = round(hi_be, 6)
+                if avg_be > 0.0 and atr_be > 0.0 and hi_be >= avg_be + be_shield_atr * atr_be:
+                    be_floor = round(avg_be * 1.002, 6)
+                    if cut_loss is None or be_floor > float(cut_loss):
+                        pos["cut_loss"] = be_floor
+                        cut_loss = be_floor
+                        pos["trailing_stop_active"] = True
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[BREAKEVEN SHIELD - {sym}] Profit >= +{be_shield_atr:.1f}×ATR — SL dikunci ke impas {fmt_price(cut_loss)}."
+                        )
 
             # Live Anti-Martingale Winner Pyramiding (+50% add-on on proven TREND_BREAKOUT winners, max 1x)
             if (
@@ -10280,6 +10312,12 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
             sd_28 = statistics.stdev(d_r) if len(d_r) >= 10 else 0.0
             sharpe_mom28[k] = (r28_v / (sd_28 * math.sqrt(28.0))) if sd_28 > 1e-9 else 0.0
 
+    er20_arr: list[float | None] = [None] * n
+    for k in range(20, n):
+        net20 = abs(closes[k] - closes[k - 20])
+        path20 = sum(abs(closes[j] - closes[j - 1]) for j in range(k - 19, k + 1))
+        er20_arr[k] = (net20 / path20) if path20 > 1e-12 else 0.0
+
     return {
         "opens": opens,
         "highs": highs,
@@ -10287,6 +10325,7 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "closes": closes,
         "rsi": rsi,
         "atr": atr,
+        "er20": er20_arr,
         "low20": low20,
         "high10_prev": high10_prev,
         "high20_prev": high20_prev,
@@ -10325,6 +10364,7 @@ def _align_klines_chronologically(
             "prev_close": pre["closes"][idx - 1],
             "rsi": pre["rsi"][idx],
             "atr": pre["atr"][idx],
+            "er20": pre["er20"][idx],
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
             "high10_prev": pre["high10_prev"][idx],
@@ -10524,6 +10564,8 @@ def run_portfolio_walk_forward_backtest(
     trend_include_btc_eth = bool(cfg.get("trend_include_btc_eth", DEFAULT_CONFIG["trend_include_btc_eth"]))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
+    trend_min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
+    trend_be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
@@ -10811,6 +10853,15 @@ def run_portfolio_walk_forward_backtest(
                 if ch_sl > p["active_sl"]:
                     p["active_sl"] = ch_sl
                     p["trailing_active"] = True
+                if (
+                    trend_be_shield_atr > 0.0
+                    and p.get("sleeve") == "TREND_BREAKOUT"
+                    and p["high_since"] >= p["avg_entry"] + trend_be_shield_atr * p["atr_entry"]
+                ):
+                    be_lvl = p["avg_entry"] * 1.002
+                    if be_lvl > p["active_sl"]:
+                        p["active_sl"] = be_lvl
+                        p["trailing_active"] = True
                 if close_t <= p["active_sl"]:
                     exit_px = close_t * (1.0 - sl_slip)
                     gross = p["shares"] * exit_px
@@ -11034,6 +11085,9 @@ def run_portfolio_walk_forward_backtest(
                 ar_sp_t = bar.get("ar_spread_21d")
                 if max_ar_bps > 0.0 and ar_sp_t is not None and float(ar_sp_t) >= max_ar_bps:
                     ar_spread_blocked += 1
+                    continue
+                er20_t = bar.get("er20")
+                if trend_min_er20 > 0.0 and er20_t is not None and float(er20_t) < trend_min_er20:
                     continue
                 if close_t > float(h20p):
                     bo_pct = ((close_t - float(h20p)) / max(1e-9, float(h20p))) * 100.0
@@ -11298,8 +11352,14 @@ def run_portfolio_walk_forward_backtest(
     else:
         comp_lbl = ""
     btc_eth_lbl = " | BTC/ETH Trend" if trend_include_btc_eth else ""
+    rob_tags: list[str] = []
+    if trend_min_er20 > 0.0:
+        rob_tags.append(f"ER20>={trend_min_er20:.2f}")
+    if trend_be_shield_atr > 0.0:
+        rob_tags.append(f"BE{trend_be_shield_atr:.1f}x")
+    rob_lbl = f" | {' + '.join(rob_tags)}" if rob_tags else ""
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}{rob_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],

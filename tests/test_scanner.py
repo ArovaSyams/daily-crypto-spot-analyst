@@ -4475,6 +4475,66 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertGreater(h_px, w_px)
             self.assertEqual((w_px, h_px), (900, 1440))
 
+    def test_v1280_kaufman_er20_and_breakeven_shield_live_and_backtest(self):
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_min_kaufman_er20"], 0.25, places=2)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_breakeven_shield_atr"], 1.8, places=2)
+
+        # 1. Kaufman ER_20 separates clean trends (>0.25) from noisy chop (<0.25)
+        clean_c = [100.0 + i * 1.5 for i in range(30)]
+        res_clean = ms.calc_ttm_squeeze_and_kaufman_er([c + 1 for c in clean_c], [c - 1 for c in clean_c], clean_c)
+        self.assertGreater(res_clean["kaufman_er_20"], 0.90)
+        chop_c = [100.0 + (2.0 if i % 2 == 0 else -2.0) for i in range(30)]
+        res_chop = ms.calc_ttm_squeeze_and_kaufman_er([c + 1 for c in chop_c], [c - 1 for c in chop_c], chop_c)
+        self.assertLess(res_chop["kaufman_er_20"], 0.25)
+
+        # 2. Live evaluate_trend_breakout_eligibility blocks noisy ER_20 < 0.25 and allows >= 0.25
+        base_a = {
+            "symbol": "SOL",
+            "benchmark": False,
+            "price": 150.0,
+            "donchian_breakout_bull": True,
+            "chandelier_stop_price": 135.0,
+            "data_degraded": False,
+            "data_stale": False,
+            "sector_cap_exceeded": False,
+            "ar_spread_illiquid_alert": False,
+            "microstructure_gate_reject": False,
+        }
+        macro_ok = {"macro_blackout": False, "btc_risk_off": False}
+        self.assertFalse(ms.evaluate_trend_breakout_eligibility({**base_a, "kaufman_er_20": 0.15}, macro_ok, ms.DEFAULT_CONFIG)["trend_eligible"])
+        self.assertTrue(ms.evaluate_trend_breakout_eligibility({**base_a, "kaufman_er_20": 0.42}, macro_ok, ms.DEFAULT_CONFIG)["trend_eligible"])
+
+        # 3. Live evaluate_portfolio locks Breakeven Shield (+0.2%) once TREND_BREAKOUT reaches +1.8x ATR
+        pos_be = {
+            "id": "2026-12-01-SOL",
+            "date_added": "2026-12-01",
+            "strategy_sleeve": "TREND_BREAKOUT",
+            "symbol": "SOL",
+            "status": "PAPER_TRACKED",
+            "reference_spot_price": 100.0,
+            "avg_entry_price": 100.0,
+            "high_since_entry": 109.5,  # >= 100 + 1.8 * 5.0 = 109.0
+            "cut_loss": 92.0,
+            "atr_entry": 5.0,
+            "sim_initialized": True,
+            "remaining_qty": 10.0,
+            "cost_basis_remaining_usd": 1000.0,
+        }
+        wl = {"cooldown_days": 5, "positions": [pos_be]}
+        assets_be = {"SOL": {"symbol": "SOL", "price": 108.0, "closed_1d_close": 108.0, "high_24h": 109.5, "atr_14": 5.0, "chandelier_stop_price": 92.0}}
+        _, alerts, _, changed = ms.evaluate_portfolio(date(2026, 12, 9), wl, assets_be, config=dict(ms.DEFAULT_CONFIG))
+        self.assertTrue(changed)
+        self.assertAlmostEqual(pos_be["cut_loss"], 100.2, places=2)
+        self.assertTrue(any("BREAKEVEN SHIELD" in a for a in alerts))
+
+        # 4. Backtest exposes ER20>=0.25 + BE1.8x in execution_model
+        kl = {
+            "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+            "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        self.assertIn("ER20>=0.25 + BE1.8x", bt["execution_model"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,7 @@ def _align_klines_max(klines_by_symbol: dict[str, list[dict[str, Any]]], max_bar
             "prev_close": pre["closes"][idx - 1],
             "rsi": pre["rsi"][idx],
             "atr": pre["atr"][idx],
+            "er20": pre["er20"][idx],
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
             "high10_prev": pre["high10_prev"][idx],
