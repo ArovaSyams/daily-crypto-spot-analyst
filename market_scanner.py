@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.3.0"
+SCANNER_VERSION = "12.4.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -79,6 +79,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "vol_target_risk_pct": 2.5,
     "vol_target_min_alloc_pct": 6.0,
     "vol_target_max_alloc_pct": 22.0,
+    "compounding_profit_fraction": 0.50,
+    "compounding_floor_ratio": 0.25,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
@@ -1477,6 +1479,57 @@ def calc_abdi_ranaldo_and_cgw(
         "cgw_vol_reversal": cgw_vol_reversal,
         "cgw_capitulation_reversal": cgw_capitulation_reversal,
     }
+
+
+def calc_compounding_capital_base(
+    initial_capital: float,
+    current_equity: float,
+    config: dict[str, Any] | None = None,
+) -> float:
+    """Compute Half-Kelly / Fractional Profit Compounding capital base (Quant Science v12.4.0).
+
+    - When compounding_profit_fraction <= 0: static initial_capital (v12.3.0 behavior).
+    - When current_equity >= initial_capital: initial_capital + frac * (current_equity - initial_capital),
+      compounding 50% of realized/MTM gains while locking 50% as cash cushion.
+    - When current_equity < initial_capital: shrinks sizing base proportionally during drawdowns,
+      floored at compounding_floor_ratio * initial_capital (default 25%).
+    """
+    cfg = config or DEFAULT_CONFIG
+    init_c = max(1.0, float(initial_capital))
+    frac = max(0.0, min(1.0, float(cfg.get("compounding_profit_fraction", DEFAULT_CONFIG["compounding_profit_fraction"]))))
+    if frac <= 0.0:
+        return round(init_c, 2)
+    eq = float(current_equity)
+    floor_ratio = max(0.10, min(1.0, float(cfg.get("compounding_floor_ratio", DEFAULT_CONFIG["compounding_floor_ratio"]))))
+    if eq >= init_c:
+        return round(init_c + frac * (eq - init_c), 2)
+    return round(max(init_c * floor_ratio, eq), 2)
+
+
+def _estimate_live_paper_equity(
+    paper_wallet: dict[str, Any],
+    open_positions: list[dict[str, Any]],
+    assets_by_sym: dict[str, dict[str, Any]] | None = None,
+) -> float:
+    """Estimate current live Mark-to-Market equity (cash + open positions) for compounding sizing."""
+    init_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+    cash = float(paper_wallet.get("cash_balance_usd", init_cap))
+    by_sym = assets_by_sym or {}
+    mtm = 0.0
+    for p in open_positions:
+        sym = (p.get("symbol") or "").upper()
+        rem_qty = float(p.get("remaining_qty") or 0.0)
+        live_px = float(
+            (by_sym.get(sym) or {}).get("price")
+            or p.get("avg_entry_price")
+            or p.get("reference_spot_price")
+            or 0.0
+        )
+        if rem_qty > 0.0 and live_px > 0.0:
+            mtm += rem_qty * live_px
+        else:
+            mtm += float(p.get("cost_basis_remaining_usd") or 0.0)
+    return round(max(0.0, cash + mtm), 2)
 
 
 def calc_vol_target_alloc_pct(
@@ -6035,33 +6088,39 @@ def _init_paper_position(
     live: dict[str, Any],
     wallet: dict[str, Any],
     pos_alerts: list[str],
+    capital_base_usd: float | None = None,
 ) -> None:
-    """Initialize virtual $10,000 paper allocation and execute Tranche 1 buy (100% for TREND_BREAKOUT, 40% T1 for DIP_REVERSION)."""
+    """Initialize virtual $10,000 paper allocation and execute Tranche 1 buy (100% for TREND_BREAKOUT/MOM_ROTATION, 40% T1 for DIP_REVERSION)."""
     sym = (pos.get("symbol") or "").upper()
     sleeve = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
     alloc_pct = float(pos.get("sim_alloc_pct") or live.get("max_position_size_pct") or 5.0)
     tp1_exit_pct = float(pos.get("tp1_exit_pct") or live.get("alg_tp1_exit_pct") or 50.0)
-    base_cap = float(wallet.get("initial_balance_usd", 10000.0))
+    base_cap = float(capital_base_usd) if (capital_base_usd is not None and float(capital_base_usd) > 0.0) else float(wallet.get("initial_balance_usd", 10000.0))
     budget_usd = round(base_cap * (alloc_pct / 100.0), 2)
     entry_t1 = float(pos.get("reference_spot_price") or live.get("price") or 1.0)
-    t1_frac = 1.0 if sleeve == "TREND_BREAKOUT" else 0.40
+    t1_frac = 1.0 if sleeve in {"TREND_BREAKOUT", "MOM_ROTATION"} else 0.40
     t1_usd = round(budget_usd * t1_frac, 2)
     t1_qty = (t1_usd / entry_t1) if entry_t1 > 0.0 else 0.0
 
     _debit_virtual_cash(wallet, t1_usd)
     slip_bps = calc_orderbook_slippage_bps(t1_usd, live.get("orderbook"), is_market_order=True)
+    buy_action = (
+        "BUY_TREND_BREAKOUT"
+        if sleeve == "TREND_BREAKOUT"
+        else ("BUY_MOM_ROTATION" if sleeve == "MOM_ROTATION" else "BUY_TRANCHE_1")
+    )
     _log_paper_trade(
         wallet,
         f"{pos.get('id')}:BUY_T1",
         pos.get("date_added") or today.isoformat(),
         sym,
-        "BUY_TREND_BREAKOUT" if sleeve == "TREND_BREAKOUT" else "BUY_TRANCHE_1",
+        buy_action,
         entry_t1,
         t1_qty,
         t1_usd,
         note=(
-            f"Trend-Breakout 100% entry ({alloc_pct:.1f}% / ${budget_usd:.2f}, Chandelier SL {fmt_price(pos.get('cut_loss'))})"
-            if sleeve == "TREND_BREAKOUT"
+            f"{sleeve} 100% entry ({alloc_pct:.1f}% / ${budget_usd:.2f}, Chandelier SL {fmt_price(pos.get('cut_loss'))})"
+            if sleeve in {"TREND_BREAKOUT", "MOM_ROTATION"}
             else f"Alloc {alloc_pct:.1f}% (${budget_usd:.2f} budget), Alg TP1 Exit {tp1_exit_pct:.1f}%"
         ),
         slippage_bps=slip_bps,
@@ -8405,6 +8464,10 @@ def auto_register_daily_paper_picks(
     active_count = len(open_positions)
     added_count = 0
     today_str = today.isoformat()
+    init_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+    live_eq_est = _estimate_live_paper_equity(paper_wallet, open_positions, assets_by_sym)
+    comp_base_cap = calc_compounding_capital_base(init_cap, live_eq_est, config=config)
+    fee_mult = 1.0 + max(0.0, float(config.get("paper_fee_bps", DEFAULT_CONFIG["paper_fee_bps"]))) / 10000.0
 
     # Sleeve 1: TREND_BREAKOUT (Donchian 20D + Chandelier Exit)
     trend_added = 0
@@ -8429,10 +8492,10 @@ def auto_register_daily_paper_picks(
             alloc_pct *= float(config.get("drawdown_alloc_multiplier", 0.50))
         max_vt = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
         alloc_pct = round(max(2.0, min(max_vt, alloc_pct)), 1)
-        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        base_cap = comp_base_cap
         req_usd = round(base_cap * (alloc_pct / 100.0), 2)
         avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
-        if avail_cash < max(25.0, req_usd):
+        if avail_cash < max(25.0, req_usd * fee_mult):
             radar_alerts.append(
                 f"[CASH GUARD - {sym}] Auto-Paper Trend dilewati (kas ${avail_cash:.2f} < butuh ${req_usd:.2f}; Pure Spot)."
             )
@@ -8489,7 +8552,7 @@ def auto_register_daily_paper_picks(
         positions = [p for p in positions if p.get("id") != pos_id]
         positions.insert(0, new_pos)
         watchlist["positions"] = positions
-        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts, capital_base_usd=base_cap)
         radar_alerts.append(
             f"[AUTO-PAPER TREND - {sym}] Breakout Donchian 20D dicatat ke Virtual $10,000 Paper Wallet ({alloc_pct:.1f}% budget, Chandelier SL {fmt_price(ch_sl)})."
         )
@@ -8520,10 +8583,10 @@ def auto_register_daily_paper_picks(
             alloc_m *= float(config.get("drawdown_alloc_multiplier", 0.50))
         max_vt_m = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
         alloc_m = round(max(2.0, min(max_vt_m, alloc_m)), 1)
-        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        base_cap = comp_base_cap
         req_usd = round(base_cap * (alloc_m / 100.0), 2)
         avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
-        if avail_cash < max(25.0, req_usd):
+        if avail_cash < max(25.0, req_usd * fee_mult):
             continue
         pos_id = f"{today_str}-{sym}"
         unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
@@ -8564,7 +8627,7 @@ def auto_register_daily_paper_picks(
         positions = [p for p in positions if p.get("id") != pos_id]
         positions.insert(0, new_pos_m)
         watchlist["positions"] = positions
-        _init_paper_position(today, new_pos_m, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        _init_paper_position(today, new_pos_m, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts, capital_base_usd=base_cap)
         radar_alerts.append(
             f"[AUTO-PAPER ROTATION - {sym}] Pemimpin Sharpe-Momentum 28D ({cand.get('sharpe_mom_28d')}) dicatat ke Paper Wallet ({alloc_m:.1f}% budget, SL {fmt_price(ch_sl_m)})."
         )
@@ -8591,10 +8654,10 @@ def auto_register_daily_paper_picks(
             continue
 
         alloc_pct = float(cand.get("max_position_size_pct") or 5.0)
-        base_cap = float(paper_wallet.get("initial_balance_usd", 10000.0))
+        base_cap = comp_base_cap
         req_t1_usd = round(base_cap * (alloc_pct / 100.0) * 0.40, 2)
         avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
-        if avail_cash < max(25.0, req_t1_usd):
+        if avail_cash < max(25.0, req_t1_usd * fee_mult):
             radar_alerts.append(
                 f"[CASH GUARD - {sym}] Auto-Paper dilewati (kas ${avail_cash:.2f} < T1 dibutuhkan ${req_t1_usd:.2f}; anti-margin Pure Spot)."
             )
@@ -8652,7 +8715,7 @@ def auto_register_daily_paper_picks(
         positions = [p for p in positions if p.get("id") != pos_id]
         positions.insert(0, new_pos)
         watchlist["positions"] = positions
-        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts)
+        _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts, capital_base_usd=base_cap)
         radar_alerts.append(
             f"[AUTO-PAPER REGISTER - {sym}] Finalis lolos Gate otomatis dicatat ke Virtual $10,000 Paper Wallet ({new_pos['sim_alloc_pct']:.1f}% budget)."
         )
@@ -10304,6 +10367,7 @@ def run_portfolio_walk_forward_backtest(
     vol_target_on = bool(cfg.get("vol_target_sizing_enabled", DEFAULT_CONFIG["vol_target_sizing_enabled"])) and dual_engine_on
     vol_target_risk = float(cfg.get("vol_target_risk_pct", DEFAULT_CONFIG["vol_target_risk_pct"]))
     vol_target_max = float(cfg.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
+    comp_frac = max(0.0, min(1.0, float(cfg.get("compounding_profit_fraction", DEFAULT_CONFIG["compounding_profit_fraction"]))))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     cd_bars = 5
@@ -10433,6 +10497,7 @@ def run_portfolio_walk_forward_backtest(
 
         # 0C. Execute queued Next-Bar Open[t] signals generated on prior bar close[t-1]
         if pending_entries:
+            eq_base = calc_compounding_capital_base(initial_capital, prev_eq, config=cfg)
             cur_heat_open = 0.0
             sec_counts_open: dict[str, int] = {}
             tr_open_cnt = 0
@@ -10450,7 +10515,7 @@ def run_portfolio_walk_forward_backtest(
                 else:
                     dp_open_cnt += 1
                 if (not isolated_heat or not is_runner_o) and po["avg_entry"] > 0 and po["active_sl"] < po["avg_entry"]:
-                    cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / initial_capital) * 100.0
+                    cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / eq_base) * 100.0
             eff_dip_heat_cap = dip_max_heat_pct if isolated_heat else max_heat_pct
             rem_heat_open = max(0.0, eff_dip_heat_cap - cur_heat_open)
 
@@ -10489,7 +10554,7 @@ def run_portfolio_walk_forward_backtest(
                     if vol_target_on:
                         base_alloc_use = calc_vol_target_alloc_pct(exec_px, sl_px, config=cfg, fallback_alloc_pct=base_alloc_use)
                     alloc_tr = min(vol_target_max, base_alloc_use * gk_mult * cb_mult_sig)
-                    t1_usd = round(initial_capital * (alloc_tr / 100.0), 2)
+                    t1_usd = round(eq_base * (alloc_tr / 100.0), 2)
                     t1_fee = t1_usd * fee_side
                     if t1_usd < 150.0 or cash < (t1_usd + t1_fee):
                         continue
@@ -10521,12 +10586,12 @@ def run_portfolio_walk_forward_backtest(
                     else:
                         tr_open_cnt += 1
                     if not isolated_heat:
-                        rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                        rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / eq_base)))
                 else:
                     sl_px = max(0.0001, exec_px - 1.8 * atr_t)
                     stop_dist_pct = max(2.0, (exec_px - sl_px) / exec_px * 100.0)
                     allowed_pct = min(20.0, (rem_heat_open / stop_dist_pct) * 100.0) * btc_stress_mult * gk_mult * cb_mult_sig
-                    budget = round(initial_capital * (allowed_pct / 100.0), 2)
+                    budget = round(eq_base * (allowed_pct / 100.0), 2)
                     t1_usd = round(budget * 0.40, 2)
                     t1_fee = t1_usd * fee_side
                     if budget < 150.0 or cash < (t1_usd + t1_fee):
@@ -10557,7 +10622,7 @@ def run_portfolio_walk_forward_backtest(
                         "realized_partial": 0.0,
                     }
                     dp_open_cnt += 1
-                    rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / initial_capital)))
+                    rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / eq_base)))
                 if sec != "UNCLASSIFIED":
                     sec_counts_open[sec] = sec_counts_open.get(sec, 0) + 1
                 sector_trade_counts[sec] = sector_trade_counts.get(sec, 0) + 1
@@ -11050,8 +11115,9 @@ def run_portfolio_walk_forward_backtest(
         dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag}{iso_tag}{ema50_tag})"
     else:
         dual_lbl = ""
+    comp_lbl = f" | Comp {int(round(comp_frac * 100.0))}%" if comp_frac > 0.0 else ""
     return {
-        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}",
+        "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}",
         "bars_simulated": n_bars - start_bar,
         "period_start": timeline[start_bar],
         "period_end": timeline[-1],

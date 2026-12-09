@@ -4189,6 +4189,73 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertAlmostEqual(flat_a, 12.0, places=2)
         self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_chandelier_atr_mult"], 3.5, places=2)
 
+    def test_v1240_half_compounding_live_and_backtest(self):
+        # 1. Half Compounding formula: profit compounds 50%, drawdown shrinks proportionally to 25% floor
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["compounding_profit_fraction"], 0.50, places=2)
+        self.assertAlmostEqual(ms.calc_compounding_capital_base(10000.0, 16000.0, ms.DEFAULT_CONFIG), 13000.0, places=2)
+        self.assertAlmostEqual(ms.calc_compounding_capital_base(10000.0, 10000.0, ms.DEFAULT_CONFIG), 10000.0, places=2)
+        self.assertAlmostEqual(ms.calc_compounding_capital_base(10000.0, 8000.0, ms.DEFAULT_CONFIG), 8000.0, places=2)
+        self.assertAlmostEqual(ms.calc_compounding_capital_base(10000.0, 1000.0, ms.DEFAULT_CONFIG), 2500.0, places=2)
+        self.assertAlmostEqual(
+            ms.calc_compounding_capital_base(10000.0, 16000.0, {**ms.DEFAULT_CONFIG, "compounding_profit_fraction": 0.0}),
+            10000.0,
+            places=2,
+        )
+
+        # 2. Live auto_register_daily_paper_picks scales budget with Half Compounding base ($16k eq -> $13k base)
+        wallet = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 16000.0,
+            "trades": [],
+            "equity_curve": [],
+        }
+        wl = {"positions": []}
+        cand = {
+            "symbol": "SOL",
+            "name": "Solana",
+            "coingecko_id": "solana",
+            "binance_symbol": "SOLUSDT",
+            "price": 100.0,
+            "chandelier_stop_price": 90.0,  # 10% stop -> 22.0% Carver VolTarget alloc
+            "atr_14": 2.8,
+            "donchian_high_20d": 98.0,
+            "donchian_breakout_pct": 2.04,
+            "cmf_20d": 0.15,
+            "ar_spread_21d_bps": 25.0,
+            "shariah_tier": "TIER 1",
+            "sector_group": "L1",
+            "orderbook": {"spread_bps": 5.0, "bid_depth_2pct_usd": 500000.0},
+        }
+        alerts = []
+        with tempfile.TemporaryDirectory() as tmpd:
+            orig_base = ms.BASE_DIR
+            try:
+                ms.BASE_DIR = Path(tmpd)
+                added = ms.auto_register_daily_paper_picks(
+                    date(2026, 12, 9),
+                    [],
+                    wl,
+                    wallet,
+                    {"SOL": cand},
+                    dict(ms.DEFAULT_CONFIG),
+                    alerts,
+                    trend_candidates=[cand],
+                )
+            finally:
+                ms.BASE_DIR = orig_base
+        self.assertEqual(added, 1)
+        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 2860.0, places=2)
+
+        # 3. Portfolio backtest parity tags Comp 50% when active and omits when 0%
+        kl = {
+            "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+            "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+        }
+        bt_comp = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        self.assertIn("Comp 50%", bt_comp["execution_model"])
+        bt_static = ms.run_portfolio_walk_forward_backtest(kl, config={**ms.DEFAULT_CONFIG, "compounding_profit_fraction": 0.0})
+        self.assertNotIn("Comp 50%", bt_static["execution_model"])
+
 
 if __name__ == "__main__":
     unittest.main()
