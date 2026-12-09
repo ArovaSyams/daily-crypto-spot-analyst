@@ -57,7 +57,7 @@ _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": SCANNER_VERSION,
     "auto_paper_enabled": True,
-    "auto_paper_top_n": 1,
+    "auto_paper_top_n": 2,
     "dca_freeze_on_macro_block": True,
     "dual_engine_enabled": True,
     "trend_sleeve_max_slots": 6,
@@ -10566,6 +10566,7 @@ def run_portfolio_walk_forward_backtest(
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     trend_min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     trend_be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
+    daily_top_n = max(1, int(cfg.get("auto_paper_top_n", DEFAULT_CONFIG["auto_paper_top_n"])))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
     max_hold = 20
@@ -10723,6 +10724,9 @@ def run_portfolio_walk_forward_backtest(
                     cur_heat_open += ((po["avg_entry"] - po["active_sl"]) / po["avg_entry"]) * (po["cost_rem"] / eq_base) * 100.0
             eff_dip_heat_cap = dip_max_heat_pct if isolated_heat else max_heat_pct
             rem_heat_open = max(0.0, eff_dip_heat_cap - cur_heat_open)
+            tr_added_day = 0
+            dp_added_day = 0
+            mom_added_day = 0
 
             for item_p in pending_entries:
                 sleeve_sig, sym, sig_bar, btc_stress_mult, cb_mult_sig, entry_reg_sig, _ = item_p
@@ -10730,11 +10734,11 @@ def run_portfolio_walk_forward_backtest(
                     continue
                 if sleeve_sig != "MOM_ROTATION" and (tr_open_cnt + dp_open_cnt) >= max_pos:
                     continue
-                if sleeve_sig == "TREND_BREAKOUT" and tr_open_cnt >= trend_slots:
+                if sleeve_sig == "TREND_BREAKOUT" and (tr_open_cnt >= trend_slots or tr_added_day >= daily_top_n):
                     continue
-                if sleeve_sig == "MOM_ROTATION" and mom_open_cnt >= mom_rot_slots:
+                if sleeve_sig == "MOM_ROTATION" and (mom_open_cnt >= mom_rot_slots or mom_added_day >= daily_top_n):
                     continue
-                if sleeve_sig == "DIP_REVERSION" and (dp_open_cnt >= dip_slots or rem_heat_open < 0.5):
+                if sleeve_sig == "DIP_REVERSION" and (dp_open_cnt >= dip_slots or dp_added_day >= daily_top_n or rem_heat_open < 0.5):
                     continue
                 sec = _sector_for_symbol(sym)
                 if sleeve_sig != "MOM_ROTATION" and sec != "UNCLASSIFIED" and sec_counts_open.get(sec, 0) >= max_per_sec:
@@ -10788,8 +10792,10 @@ def run_portfolio_walk_forward_backtest(
                     }
                     if is_mom:
                         mom_open_cnt += 1
+                        mom_added_day += 1
                     else:
                         tr_open_cnt += 1
+                        tr_added_day += 1
                     if not isolated_heat:
                         rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / eq_base)))
                 else:
@@ -10827,6 +10833,7 @@ def run_portfolio_walk_forward_backtest(
                         "realized_partial": 0.0,
                     }
                     dp_open_cnt += 1
+                    dp_added_day += 1
                     rem_heat_open = max(0.0, rem_heat_open - (stop_dist_pct * (t1_usd / eq_base)))
                 if sec != "UNCLASSIFIED":
                     sec_counts_open[sec] = sec_counts_open.get(sec, 0) + 1
