@@ -1,0 +1,358 @@
+"""Quant Science v12.7.0 — Self-Contained Interactive Local Web Dashboard Generator.
+
+Generates `reports/dashboard.html` using pure Python stdlib (zero external CDN or pip dependencies).
+Opens directly in any browser with dark-mode institutional UI, interactive SVG Equity Curve vs EMA_30
+& Underwater Drawdown tooltips, active position SL/TP progress bars, live-vs-backtest drift scorecard,
+extreme stress-test survival summary, and customizable Real-Money Order Ticket calculator (USD/IDR).
+"""
+from __future__ import annotations
+
+import html
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+DASHBOARD_HTML_PATH = BASE_DIR / "reports" / "dashboard.html"
+
+
+def _load_json_safe(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def generate_web_dashboard(
+    base_dir: Path | None = None,
+    output_path: Path | None = None,
+    order_tickets: list[dict[str, Any]] | None = None,
+    drift_info: dict[str, Any] | None = None,
+    backup_info: dict[str, Any] | None = None,
+) -> Path:
+    """Build self-contained interactive HTML dashboard from latest live state, scan, backtest, and stress test."""
+    root = base_dir or BASE_DIR
+    out_file = output_path or (root / "reports" / "dashboard.html")
+
+    wallet = _load_json_safe(root / "state" / "paper_wallet.json", {"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0, "trades": [], "equity_curve": []})
+    watchlist = _load_json_safe(root / "state" / "watchlist_state.json", {"positions": []})
+    latest_scan = _load_json_safe(root / "data" / "latest_scan.json", {})
+    bt = _load_json_safe(root / "data" / "portfolio_backtest_latest.json", {})
+    stress = _load_json_safe(root / "data" / "stress_test_latest.json", {})
+    cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
+
+    init_bal = float(wallet.get("initial_balance_usd", 10000.0))
+    cash_bal = float(wallet.get("cash_balance_usd", init_bal))
+    curve = wallet.get("equity_curve") or [{"date": datetime.now(timezone.utc).date().isoformat(), "equity_usd": init_bal}]
+    eq_vals = [float(p.get("equity_usd", init_bal)) for p in curve]
+    dates = [str(p.get("date") or "")[:10] for p in curve]
+
+    # Compute EMA_30 & underwater drawdown series
+    ema_span = max(1, int(cfg.get("equity_curve_ema_days", 30)))
+    alpha = 2.0 / (float(ema_span) + 1.0)
+    ema_series: list[float] = []
+    dd_series: list[float] = []
+    ema_cur = eq_vals[0]
+    pk = init_bal
+    for v in eq_vals:
+        ema_cur = alpha * v + (1.0 - alpha) * ema_cur
+        ema_series.append(round(ema_cur, 2))
+        if v > pk:
+            pk = v
+        dd_series.append(round(((v - pk) / pk) * 100.0, 2) if pk > 0 else 0.0)
+
+    live_eq = eq_vals[-1]
+    live_roi = ((live_eq / init_bal) - 1.0) * 100.0 if init_bal > 0 else 0.0
+    eq_above_ema = live_eq >= ema_series[-1]
+
+    # Active positions
+    open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    live_prices = {
+        str(a.get("symbol") or "").upper(): float(a.get("price") or 0.0)
+        for a in (latest_scan.get("assets") or [])
+        if a.get("price")
+    }
+    open_positions = [p for p in (watchlist.get("positions") or []) if p.get("status") in open_statuses and not p.get("closed_at")]
+
+    # Real-money config
+    rm_cap = float(cfg.get("real_money_capital_usd", 1000.0))
+    fx_idr = float(cfg.get("usd_to_idr_rate", 16000.0))
+    tickets = order_tickets if order_tickets is not None else (latest_scan.get("real_money_order_tickets") or [])
+    drift = drift_info if drift_info is not None else (latest_scan.get("live_vs_backtest_drift") or {})
+    bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
+
+    # Prepare compact JSON payload embedded safely for interactive JS charts & live modal calculator
+    payload = {
+        "dates": dates[-120:],
+        "equity": [round(v, 2) for v in eq_vals[-120:]],
+        "ema30": ema_series[-120:],
+        "drawdown": dd_series[-120:],
+        "tickets": tickets,
+        "default_capital_usd": rm_cap,
+        "usd_to_idr": fx_idr,
+    }
+    payload_json = json.dumps(payload).replace("</", "<\\/")
+
+    # Render active position cards
+    pos_cards_html = ""
+    if not open_positions:
+        pos_cards_html = '<div class="empty-box">Tidak ada posisi aktif saat ini — 100% Kas Aman ($' + f"{cash_bal:,.2f}" + ").</div>"
+    else:
+        for p in open_positions:
+            sym = html.escape(str(p.get("symbol") or "?").upper())
+            sleeve = html.escape(str(p.get("strategy_sleeve") or "DIP_REVERSION"))
+            avg_p = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
+            cur_p = live_prices.get(sym, avg_p)
+            sl_p = float(p.get("cut_loss") or 0.0)
+            tp1_p = p.get("tp1")
+            cost = float(p.get("cost_basis_remaining_usd") or p.get("invested_usd") or 0.0)
+            qty = float(p.get("remaining_qty") or 0.0)
+            mtm = qty * cur_p if (qty > 0 and cur_p > 0) else cost
+            pnl_usd = mtm - cost
+            pnl_pct = ((cur_p / avg_p) - 1.0) * 100.0 if avg_p > 0 else 0.0
+            pnl_cls = "pos" if pnl_usd >= 0 else "neg"
+            hi_ref = float(tp1_p) if tp1_p else (avg_p * 1.25 if avg_p > 0 else cur_p * 1.1)
+            prog = 50.0
+            if hi_ref > sl_p > 0:
+                prog = max(0.0, min(100.0, ((cur_p - sl_p) / (hi_ref - sl_p)) * 100.0))
+            tp_lbl = f"TP1 ${float(tp1_p):.4g}" if tp1_p else "Chandelier 3.5×ATR"
+            pos_cards_html += f"""
+            <div class="pos-card">
+              <div class="pos-head">
+                <div><span class="sym">{sym}</span> <span class="badge">{sleeve}</span></div>
+                <div class="{pnl_cls}"><b>{pnl_usd:+,.2f}$ ({pnl_pct:+.2f}%)</b></div>
+              </div>
+              <div class="pos-meta">Entry <code>${avg_p:.4g}</code> · Live <code>${cur_p:.4g}</code> · Value <code>${mtm:,.2f}</code></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:{prog:.1f}%"></div></div>
+              <div class="pos-foot"><span>SL ${sl_p:.4g}</span><span>{tp_lbl}</span></div>
+            </div>"""
+
+    # Render Stress Test table
+    stress_html = '<div class="empty-box">Jalankan <code>python stress_test_suite.py</code> untuk mengisi audit stress test 8 tahun.</div>'
+    if stress and stress.get("baseline_8y"):
+        b8 = stress["baseline_8y"]
+        nz = stress.get("leave_zec_out_8y") or {}
+        cl = stress.get("luna_ftt_collapse_8y") or {}
+        fr = stress.get("friction_2x_shock_8y") or {}
+        mc = stress.get("monte_carlo_1000x") or {}
+        stress_html = f"""
+        <div class="verdict-pill">{html.escape(str(stress.get('survival_verdict', 'N/A')))} · MC 1000× Profit Prob: <b>{mc.get('prob_profit_pct', '—')}%</b> · P5 Equity: <b>${float(mc.get('final_equity_p5_usd') or 0):,.0f}</b></div>
+        <table>
+          <thead><tr><th>Skenario 8 Tahun</th><th>Ekuitas Akhir</th><th>ROI</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th></tr></thead>
+          <tbody>
+            <tr><td><b>Baseline 8Y</b></td><td><b>${float(b8.get('final_equity_usd') or 0):,.0f}</b></td><td>{float(b8.get('net_roi_pct') or 0):+.1f}%</td><td>{b8.get('max_drawdown_pct')}%</td><td>{b8.get('calmar_ratio')}</td><td>{b8.get('sharpe_ratio')}</td></tr>
+            <tr><td>Leave-ZEC-Out</td><td>${float(nz.get('final_equity_usd') or 0):,.0f}</td><td>{float(nz.get('net_roi_pct') or 0):+.1f}%</td><td>{nz.get('max_drawdown_pct')}%</td><td>{nz.get('calmar_ratio')}</td><td>{nz.get('sharpe_ratio')}</td></tr>
+            <tr><td>LUNA/FTT Collapse (-95%)</td><td>${float(cl.get('final_equity_usd') or 0):,.0f}</td><td>{float(cl.get('net_roi_pct') or 0):+.1f}%</td><td>{cl.get('max_drawdown_pct')}%</td><td>{cl.get('calmar_ratio')}</td><td>{cl.get('sharpe_ratio')}</td></tr>
+            <tr><td>2× Friction Shock</td><td>${float(fr.get('final_equity_usd') or 0):,.0f}</td><td>{float(fr.get('net_roi_pct') or 0):+.1f}%</td><td>{fr.get('max_drawdown_pct')}%</td><td>{fr.get('calmar_ratio')}</td><td>{fr.get('sharpe_ratio')}</td></tr>
+          </tbody>
+        </table>"""
+
+    # Recent trades table
+    recent_trades = list(reversed((wallet.get("trades") or [])[-12:]))
+    trade_row_items: list[str] = []
+    for t in recent_trades:
+        rp = t.get("realized_pnl_usd")
+        rp_txt = f"${float(rp):+,.2f}" if rp is not None else "—"
+        rp_cls = "pos" if float(rp or 0.0) >= 0.0 else "neg"
+        trade_row_items.append(
+            f"<tr><td>{html.escape(str(t.get('date', ''))[:10])}</td><td><b>{html.escape(str(t.get('symbol', '')))}</b></td>"
+            f"<td><code>{html.escape(str(t.get('action', '')))}</code></td><td>${float(t.get('price') or 0):.4g}</td>"
+            f"<td>${float(t.get('usd_value') or 0):,.2f}</td><td class=\"{rp_cls}\">{rp_txt}</td></tr>"
+        )
+    trades_rows = "".join(trade_row_items) or '<tr><td colspan="6" style="text-align:center;color:#8b949e">Belum ada eksekusi trade tercatat.</td></tr>'
+
+    ver_str = html.escape(str(cfg.get("version") or "12.7.0"))
+    gen_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    drift_status = html.escape(str(drift.get("status") or "EARLY_SAMPLE"))
+    drift_notes = html.escape(" ".join(drift.get("notes") or ["Memantau keselarasan eksekusi live vs backtest."]))
+    bkp_cnt = int(bkp.get("total_snapshots") or 0)
+    dyn_badge = "75% (Bull+HotHand)" if eq_above_ema else "35% (Defensive)"
+
+    page_html = f"""<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quant Science v{ver_str} — Interactive Dashboard</title>
+<style>
+  :root {{ --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --blue:#58a6ff; --amber:#d29922; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }}
+  .wrap {{ max-width:1280px; margin:0 auto; }}
+  header {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:14px; }}
+  h1 {{ margin:0; font-size:1.45rem; }}
+  .sub {{ color:var(--muted); font-size:0.88rem; }}
+  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:20px; }}
+  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }}
+  .kpi .lbl {{ color:var(--muted); font-size:0.78rem; text-transform:uppercase; letter-spacing:.04em; }}
+  .kpi .val {{ font-size:1.35rem; font-weight:700; margin-top:4px; }}
+  .pos {{ color:var(--green); }} .neg {{ color:var(--red); }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(460px,1fr)); gap:16px; margin-bottom:18px; }}
+  .panel {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }}
+  .panel h2 {{ margin:0 0 12px 0; font-size:1.05rem; color:var(--blue); }}
+  canvas {{ width:100%; height:220px; display:block; }}
+  .pos-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }}
+  .pos-card {{ background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; }}
+  .pos-head {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }}
+  .sym {{ font-weight:700; font-size:1.05rem; }}
+  .badge {{ font-size:0.7rem; background:#1f6feb33; color:var(--blue); padding:2px 6px; border-radius:4px; }}
+  .pos-meta, .pos-foot {{ font-size:0.8rem; color:var(--muted); display:flex; justify-content:space-between; margin-top:6px; }}
+  .bar-wrap {{ height:8px; background:#21262d; border-radius:4px; overflow:hidden; margin-top:8px; }}
+  .bar-fill {{ height:100%; background:linear-gradient(90deg,var(--red),var(--amber),var(--green)); }}
+  table {{ width:100%; border-collapse:collapse; font-size:0.85rem; }}
+  th, td {{ padding:8px 10px; border-bottom:1px solid var(--border); text-align:left; }}
+  th {{ color:var(--muted); font-weight:600; }}
+  .empty-box {{ color:var(--muted); padding:14px; background:#0d1117; border-radius:8px; border:1px dashed var(--border); }}
+  .verdict-pill {{ display:inline-block; margin-bottom:10px; padding:6px 10px; border-radius:6px; background:#23863626; color:var(--green); border:1px solid #23863666; font-size:0.85rem; }}
+  .calc-bar {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }}
+  input[type=number] {{ background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>📊 Quant Science v{ver_str} — Interactive Spot Dashboard</h1>
+      <div class="sub">100% Pure Spot Halal • Tri-Engine (6T+2M+2D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated {gen_ts}</div>
+    </div>
+    <div class="sub">Backup 30D: <b>{bkp_cnt}</b> snapshot · Drift: <b>{drift_status}</b></div>
+  </header>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">${live_eq:,.2f}</div><div class="sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% ROI</div></div>
+    <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">${cash_bal:,.2f}</div><div class="sub">{(cash_bal/max(1.0,live_eq))*100:.1f}% dari ekuitas</div></div>
+    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">${ema_series[-1]:,.2f}</div><div class="sub {'pos' if eq_above_ema else 'neg'}">{'ABOVE EMA (100%)' if eq_above_ema else 'BELOW EMA (0.65×)'}</div></div>
+    <div class="kpi"><div class="lbl">DynComp Aktif</div><div class="val">{dyn_badge}</div><div class="sub">Auto-scaling profit</div></div>
+    <div class="kpi"><div class="lbl">Posisi Aktif</div><div class="val">{len(open_positions)} / 8</div><div class="sub">MaxDD Live: {min(dd_series):.2f}%</div></div>
+    <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">{float(bt.get('net_roi_pct') or 0):+.1f}%</div><div class="sub">CAGR {float(bt.get('cagr_pct') or 0):+.1f}% · Sharpe {bt.get('sharpe_ratio', '—')}</div></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>📈 Kurva Ekuitas Live vs EMA_30</h2>
+      <canvas id="eqCanvas"></canvas>
+    </div>
+    <div class="panel">
+      <h2>📉 Underwater Drawdown (%)</h2>
+      <canvas id="ddCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>🎯 Posisi Virtual Aktif ({len(open_positions)})</h2>
+    <div class="pos-grid">{pos_cards_html}</div>
+  </div>
+
+  <div class="panel">
+    <h2>💼 Kalkulator Real-Money Order Ticket (Manual Spot — Tanpa API Key)</h2>
+    <div class="calc-bar">
+      <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_cap:.0f}" min="50" step="50" /></label>
+      <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
+    </div>
+    <div id="ticketTable"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>🧪 Extreme Stress-Test Audit (8 Tahun)</h2>
+      {stress_html}
+    </div>
+    <div class="panel">
+      <h2>🔍 Live-vs-Backtest Drift Scorecard</h2>
+      <div class="verdict-pill">{drift_status}</div>
+      <p style="font-size:0.88rem;color:#c9d1d9;margin-top:4px">{drift_notes}</p>
+      <table>
+        <thead><tr><th>Metrik</th><th>Live</th><th>Backtest</th></tr></thead>
+        <tbody>
+          <tr><td>Win Rate</td><td>{drift.get('live_win_rate_pct', '—')}% ({drift.get('live_closed_trades', 0)} tr)</td><td>{drift.get('backtest_win_rate_pct', '—')}%</td></tr>
+          <tr><td>Avg Slippage</td><td>{drift.get('live_avg_slippage_bps', '—')} bps</td><td>{drift.get('backtest_entry_slippage_bps', 10.0)} bps</td></tr>
+          <tr><td>Max Drawdown</td><td>{drift.get('live_max_dd_pct', min(dd_series)):.2f}%</td><td>{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}%</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>📒 Riwayat Eksekusi Terbaru (12 Terakhir)</h2>
+    <table>
+      <thead><tr><th>Tanggal</th><th>Koin</th><th>Aksi</th><th>Harga</th><th>Nominal</th><th>Realized PnL</th></tr></thead>
+      <tbody>{trades_rows}</tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const DATA = {payload_json};
+function drawLineChart(canvasId, seriesList, ySuffix) {{
+  const c = document.getElementById(canvasId);
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth || 500, h = 220;
+  c.width = w * dpr; c.height = h * dpr;
+  const ctx = c.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const pad = {{l:54, r:16, t:14, b:24}};
+  const allVals = seriesList.flatMap(s => s.data);
+  if (!allVals.length) return;
+  let mn = Math.min(...allVals), mx = Math.max(...allVals);
+  if (mx === mn) {{ mx += 1; mn -= 1; }}
+  const xPos = i => pad.l + (i / Math.max(1, DATA.dates.length - 1)) * (w - pad.l - pad.r);
+  const yPos = v => pad.t + (1 - (v - mn) / (mx - mn)) * (h - pad.t - pad.b);
+  ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {{
+    const y = pad.t + (k / 4) * (h - pad.t - pad.b);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    const lv = mx - (k / 4) * (mx - mn);
+    ctx.fillStyle = '#8b949e'; ctx.font = '11px monospace';
+    ctx.fillText((ySuffix === '$' ? '$' + lv.toFixed(0) : lv.toFixed(1) + '%'), 4, y + 4);
+  }}
+  seriesList.forEach(s => {{
+    ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2;
+    if (s.dash) ctx.setLineDash(s.dash); else ctx.setLineDash([]);
+    ctx.beginPath();
+    s.data.forEach((v, i) => {{ const x = xPos(i), y = yPos(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }});
+    ctx.stroke();
+  }});
+  ctx.setLineDash([]);
+}}
+drawLineChart('eqCanvas', [
+  {{data: DATA.equity, color: '#3fb950', width: 2.2}},
+  {{data: DATA.ema30, color: '#58a6ff', width: 1.5, dash: [5, 4]}}
+], '$');
+drawLineChart('ddCanvas', [{{data: DATA.drawdown, color: '#f85149', width: 2}}], '%');
+
+function renderTickets() {{
+  const box = document.getElementById('ticketTable');
+  const cap = Math.max(10, parseFloat(document.getElementById('capUsd').value) || DATA.default_capital_usd);
+  const fx = Math.max(1, parseFloat(document.getElementById('fxIdr').value) || DATA.usd_to_idr);
+  if (!DATA.tickets || !DATA.tickets.length) {{
+    box.innerHTML = '<div class="empty-box">Tidak ada sinyal beli baru hari ini (STAND ASIDE — tahan 100% kas).</div>';
+    return;
+  }}
+  let rows = DATA.tickets.map(t => {{
+    const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
+    const buyUsd = cap * (t.alloc_pct / 100.0) * frac;
+    const buyIdr = Math.round(buyUsd * fx);
+    const qty = (buyUsd / t.entry_limit_price).toFixed(5);
+    return `<tr><td><b>${{t.pair}}</b></td><td><code>${{t.sleeve}}</code></td><td><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td><code>${{qty}}</code></td><td>$${{t.entry_limit_price}}</td><td>${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td></tr>`;
+  }}).join('');
+  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th></tr></thead><tbody>${{rows}}</tbody></table>`;
+}}
+document.getElementById('capUsd').addEventListener('input', renderTickets);
+document.getElementById('fxIdr').addEventListener('input', renderTickets);
+renderTickets();
+</script>
+</body>
+</html>
+"""
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(page_html, encoding="utf-8")
+    return out_file
+
+
+if __name__ == "__main__":
+    p = generate_web_dashboard()
+    print(f"Generated interactive web dashboard: {p}")

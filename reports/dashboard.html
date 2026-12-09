@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quant Science v12.7.0 — Interactive Dashboard</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --blue:#58a6ff; --amber:#d29922; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
+  .wrap { max-width:1280px; margin:0 auto; }
+  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:14px; }
+  h1 { margin:0; font-size:1.45rem; }
+  .sub { color:var(--muted); font-size:0.88rem; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:20px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }
+  .kpi .lbl { color:var(--muted); font-size:0.78rem; text-transform:uppercase; letter-spacing:.04em; }
+  .kpi .val { font-size:1.35rem; font-weight:700; margin-top:4px; }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(460px,1fr)); gap:16px; margin-bottom:18px; }
+  .panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }
+  .panel h2 { margin:0 0 12px 0; font-size:1.05rem; color:var(--blue); }
+  canvas { width:100%; height:220px; display:block; }
+  .pos-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
+  .pos-card { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; }
+  .pos-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .sym { font-weight:700; font-size:1.05rem; }
+  .badge { font-size:0.7rem; background:#1f6feb33; color:var(--blue); padding:2px 6px; border-radius:4px; }
+  .pos-meta, .pos-foot { font-size:0.8rem; color:var(--muted); display:flex; justify-content:space-between; margin-top:6px; }
+  .bar-wrap { height:8px; background:#21262d; border-radius:4px; overflow:hidden; margin-top:8px; }
+  .bar-fill { height:100%; background:linear-gradient(90deg,var(--red),var(--amber),var(--green)); }
+  table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--border); text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  .empty-box { color:var(--muted); padding:14px; background:#0d1117; border-radius:8px; border:1px dashed var(--border); }
+  .verdict-pill { display:inline-block; margin-bottom:10px; padding:6px 10px; border-radius:6px; background:#23863626; color:var(--green); border:1px solid #23863666; font-size:0.85rem; }
+  .calc-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }
+  input[type=number] { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>📊 Quant Science v12.7.0 — Interactive Spot Dashboard</h1>
+      <div class="sub">100% Pure Spot Halal • Tri-Engine (6T+2M+2D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-09 09:44 UTC</div>
+    </div>
+    <div class="sub">Backup 30D: <b>0</b> snapshot · Drift: <b>EARLY_SAMPLE</b></div>
+  </header>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,068.15</div><div class="sub neg">-9.32% ROI</div></div>
+    <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">$8,634.94</div><div class="sub">95.2% dari ekuitas</div></div>
+    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">$9,729.61</div><div class="sub neg">BELOW EMA (0.65×)</div></div>
+    <div class="kpi"><div class="lbl">DynComp Aktif</div><div class="val">35% (Defensive)</div><div class="sub">Auto-scaling profit</div></div>
+    <div class="kpi"><div class="lbl">Posisi Aktif</div><div class="val">2 / 8</div><div class="sub">MaxDD Live: -10.04%</div></div>
+    <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">+212.7%</div><div class="sub">CAGR +33.3% · Sharpe 0.93</div></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>📈 Kurva Ekuitas Live vs EMA_30</h2>
+      <canvas id="eqCanvas"></canvas>
+    </div>
+    <div class="panel">
+      <h2>📉 Underwater Drawdown (%)</h2>
+      <canvas id="ddCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>🎯 Posisi Virtual Aktif (2)</h2>
+    <div class="pos-grid">
+            <div class="pos-card">
+              <div class="pos-head">
+                <div><span class="sym">NEAR</span> <span class="badge">DIP_REVERSION</span></div>
+                <div class="neg"><b>-0.08$ (-0.11%)</b></div>
+              </div>
+              <div class="pos-meta">Entry <code>$2.836</code> · Live <code>$2.833</code> · Value <code>$75.92</code></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:42.7%"></div></div>
+              <div class="pos-foot"><span>SL $2.155</span><span>TP1 $3.744</span></div>
+            </div>
+            <div class="pos-card">
+              <div class="pos-head">
+                <div><span class="sym">ZEC</span> <span class="badge">DIP_REVERSION</span></div>
+                <div class="pos"><b>+0.29$ (+0.08%)</b></div>
+              </div>
+              <div class="pos-meta">Entry <code>$750.4</code> · Live <code>$751</code> · Value <code>$350.29</code></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:34.2%"></div></div>
+              <div class="pos-foot"><span>SL $600</span><span>TP1 $1042</span></div>
+            </div></div>
+  </div>
+
+  <div class="panel">
+    <h2>💼 Kalkulator Real-Money Order Ticket (Manual Spot — Tanpa API Key)</h2>
+    <div class="calc-bar">
+      <label>Modal Nyata (USD): <input id="capUsd" type="number" value="1000" min="50" step="50" /></label>
+      <label>Kurs IDR: <input id="fxIdr" type="number" value="16000" min="1000" step="100" /></label>
+    </div>
+    <div id="ticketTable"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>🧪 Extreme Stress-Test Audit (8 Tahun)</h2>
+      
+        <div class="verdict-pill">PASS_INSTITUTIONAL_RESILIENCE · MC 1000× Profit Prob: <b>100.0%</b> · P5 Equity: <b>$115,441</b></div>
+        <table>
+          <thead><tr><th>Skenario 8 Tahun</th><th>Ekuitas Akhir</th><th>ROI</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th></tr></thead>
+          <tbody>
+            <tr><td><b>Baseline 8Y</b></td><td><b>$751,973</b></td><td>+7419.7%</td><td>-35.34%</td><td>1.98</td><td>1.59</td></tr>
+            <tr><td>Leave-ZEC-Out</td><td>$494,706</td><td>+4847.1%</td><td>-35.55%</td><td>1.73</td><td>1.49</td></tr>
+            <tr><td>LUNA/FTT Collapse (-95%)</td><td>$729,141</td><td>+7191.4%</td><td>-36.26%</td><td>1.91</td><td>1.58</td></tr>
+            <tr><td>2× Friction Shock</td><td>$580,253</td><td>+5702.5%</td><td>-38.6%</td><td>1.68</td><td>1.51</td></tr>
+          </tbody>
+        </table>
+    </div>
+    <div class="panel">
+      <h2>🔍 Live-vs-Backtest Drift Scorecard</h2>
+      <div class="verdict-pill">EARLY_SAMPLE</div>
+      <p style="font-size:0.88rem;color:#c9d1d9;margin-top:4px">Memantau keselarasan eksekusi live vs backtest.</p>
+      <table>
+        <thead><tr><th>Metrik</th><th>Live</th><th>Backtest</th></tr></thead>
+        <tbody>
+          <tr><td>Win Rate</td><td>—% (0 tr)</td><td>—%</td></tr>
+          <tr><td>Avg Slippage</td><td>— bps</td><td>10.0 bps</td></tr>
+          <tr><td>Max Drawdown</td><td>-10.04%</td><td>-39.04%</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>📒 Riwayat Eksekusi Terbaru (12 Terakhir)</h2>
+    <table>
+      <thead><tr><th>Tanggal</th><th>Koin</th><th>Aksi</th><th>Harga</th><th>Nominal</th><th>Realized PnL</th></tr></thead>
+      <tbody><tr><td colspan="6" style="text-align:center;color:#8b949e">Belum ada eksekusi trade tercatat.</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const DATA = {"dates": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"], "equity": [10000.0, 10000.53, 10005.04, 10017.12, 9983.8, 9974.84, 10018.59, 10054.44, 9959.11, 9957.82, 10022.55, 10067.72, 10025.6, 9873.83, 9837.87, 9142.08, 9087.18, 9059.61, 9057.08, 9068.15], "ema30": [10000.0, 10000.03, 10000.36, 10001.44, 10000.3, 9998.66, 9999.94, 10003.46, 10000.6, 9997.84, 9999.43, 10003.84, 10005.24, 9996.76, 9986.51, 9932.03, 9877.53, 9824.76, 9775.23, 9729.61], "drawdown": [0.0, 0.0, 0.0, 0.0, -0.33, -0.42, 0.0, 0.0, -0.95, -0.96, -0.32, 0.0, -0.42, -1.93, -2.28, -9.19, -9.74, -10.01, -10.04, -9.93], "tickets": [], "default_capital_usd": 1000.0, "usd_to_idr": 16000.0};
+function drawLineChart(canvasId, seriesList, ySuffix) {
+  const c = document.getElementById(canvasId);
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth || 500, h = 220;
+  c.width = w * dpr; c.height = h * dpr;
+  const ctx = c.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const pad = {l:54, r:16, t:14, b:24};
+  const allVals = seriesList.flatMap(s => s.data);
+  if (!allVals.length) return;
+  let mn = Math.min(...allVals), mx = Math.max(...allVals);
+  if (mx === mn) { mx += 1; mn -= 1; }
+  const xPos = i => pad.l + (i / Math.max(1, DATA.dates.length - 1)) * (w - pad.l - pad.r);
+  const yPos = v => pad.t + (1 - (v - mn) / (mx - mn)) * (h - pad.t - pad.b);
+  ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {
+    const y = pad.t + (k / 4) * (h - pad.t - pad.b);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    const lv = mx - (k / 4) * (mx - mn);
+    ctx.fillStyle = '#8b949e'; ctx.font = '11px monospace';
+    ctx.fillText((ySuffix === '$' ? '$' + lv.toFixed(0) : lv.toFixed(1) + '%'), 4, y + 4);
+  }
+  seriesList.forEach(s => {
+    ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2;
+    if (s.dash) ctx.setLineDash(s.dash); else ctx.setLineDash([]);
+    ctx.beginPath();
+    s.data.forEach((v, i) => { const x = xPos(i), y = yPos(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+}
+drawLineChart('eqCanvas', [
+  {data: DATA.equity, color: '#3fb950', width: 2.2},
+  {data: DATA.ema30, color: '#58a6ff', width: 1.5, dash: [5, 4]}
+], '$');
+drawLineChart('ddCanvas', [{data: DATA.drawdown, color: '#f85149', width: 2}], '%');
+
+function renderTickets() {
+  const box = document.getElementById('ticketTable');
+  const cap = Math.max(10, parseFloat(document.getElementById('capUsd').value) || DATA.default_capital_usd);
+  const fx = Math.max(1, parseFloat(document.getElementById('fxIdr').value) || DATA.usd_to_idr);
+  if (!DATA.tickets || !DATA.tickets.length) {
+    box.innerHTML = '<div class="empty-box">Tidak ada sinyal beli baru hari ini (STAND ASIDE — tahan 100% kas).</div>';
+    return;
+  }
+  let rows = DATA.tickets.map(t => {
+    const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
+    const buyUsd = cap * (t.alloc_pct / 100.0) * frac;
+    const buyIdr = Math.round(buyUsd * fx);
+    const qty = (buyUsd / t.entry_limit_price).toFixed(5);
+    return `<tr><td><b>${t.pair}</b></td><td><code>${t.sleeve}</code></td><td><b>$${buyUsd.toFixed(2)}</b> (Rp ${buyIdr.toLocaleString('id-ID')})</td><td><code>${qty}</code></td><td>$${t.entry_limit_price}</td><td>${t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}</td></tr>`;
+  }).join('');
+  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+document.getElementById('capUsd').addEventListener('input', renderTickets);
+document.getElementById('fxIdr').addEventListener('input', renderTickets);
+renderTickets();
+</script>
+</body>
+</html>

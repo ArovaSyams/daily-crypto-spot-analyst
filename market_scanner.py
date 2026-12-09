@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.6.0"
+SCANNER_VERSION = "12.7.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -85,6 +85,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "compounding_bear_fraction": 0.35,
     "compounding_floor_ratio": 0.25,
     "trend_include_btc_eth": True,
+    "real_money_capital_usd": 1000.0,
+    "usd_to_idr_rate": 16000.0,
+    "backup_retention_days": 30,
+    "weekly_report_weekday": 6,
     "trend_sleeve_alloc_pct": 12.0,
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
@@ -9898,6 +9902,29 @@ def run_scan(
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
 
+        # Quant Science v12.7.0: Auto-Backup 30D, Live-vs-Backtest Drift Scorecard & Real-Money Order Tickets
+        state_backup_info: dict[str, Any] = {}
+        drift_scorecard: dict[str, Any] = {}
+        real_money_tickets: list[dict[str, Any]] = []
+        try:
+            import ops_analytics  # local stdlib module
+
+            state_backup_info = ops_analytics.backup_critical_state(
+                BASE_DIR, today=today, keep_days=int(config.get("backup_retention_days", DEFAULT_CONFIG["backup_retention_days"]))
+            )
+            bt_ref = portfolio_bt_summary or load_json(PORTFOLIO_BACKTEST_JSON_PATH, {})
+            drift_scorecard = ops_analytics.compute_live_vs_backtest_drift(paper_wallet, bt_ref, config=config)
+            real_money_tickets = ops_analytics.build_real_money_order_tickets(
+                trend_candidates=trend_top3,
+                mom_candidates=mom_top2,
+                dip_candidates=top3,
+                capital_usd=float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"])),
+                usd_to_idr=float(config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"])),
+                config=config,
+            )
+        except Exception as exc:
+            warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
+
         scan_payload = {
             "version": SCANNER_VERSION,
             "generated_at": now_str,
@@ -9908,6 +9935,9 @@ def run_scan(
             "discovery_status": discovery_status,
             "decision_audit": decision_audit,
             "portfolio_backtest_summary": portfolio_bt_summary,
+            "state_backup": state_backup_info,
+            "live_vs_backtest_drift": drift_scorecard,
+            "real_money_order_tickets": real_money_tickets,
             "stand_aside": stand_aside_info,
             "telemetry": telemetry,
             "paper_summary": paper_summary,
@@ -9923,6 +9953,37 @@ def run_scan(
             "assets": assets,
         }
         save_json(LATEST_SCAN_PATH, scan_payload)
+
+        try:
+            import web_dashboard  # local stdlib HTML generator
+
+            web_dashboard.generate_web_dashboard(
+                base_dir=BASE_DIR,
+                order_tickets=real_money_tickets,
+                drift_info=drift_scorecard,
+                backup_info=state_backup_info,
+            )
+        except Exception as exc:
+            warnings.append(f"[WEB DASHBOARD WARNING] {exc}")
+
+        if today.weekday() == int(config.get("weekly_report_weekday", DEFAULT_CONFIG["weekly_report_weekday"])):
+            try:
+                import ops_analytics
+
+                stress_ref = load_json(DATA_DIR / "stress_test_latest.json", {})
+                wk_msg = ops_analytics.format_weekly_telegram_summary(
+                    today=today,
+                    drift=drift_scorecard,
+                    backup_info=state_backup_info,
+                    stress_summary=stress_ref,
+                    active_count=len(audited_positions),
+                    version=SCANNER_VERSION,
+                )
+                tg_cfg = (config.get("notifications") or {}).get("telegram") or {}
+                if tg_cfg.get("enabled") and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):
+                    _send_telegram_message(str(tg_cfg["bot_token"]), str(tg_cfg["chat_id"]), wk_msg)
+            except Exception as exc:
+                warnings.append(f"[WEEKLY REPORT WARNING] {exc}")
 
         history_record = {
             "date": today.isoformat(),
@@ -12173,6 +12234,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-portfolio-backtest", action="store_true", help="Skip auto-refreshing 1500D PORTFOLIO_BACKTEST.md during daily scan")
     parser.add_argument("--monitor-positions", action="store_true", help="Lightweight check of open virtual positions only (DCA/TP1/SL/Trailing)")
     parser.add_argument("--backtest-portfolio", action="store_true", help="Run 1500-day multi-asset portfolio walk-forward backtest across UNIVERSE")
+    parser.add_argument("--web-dashboard", action="store_true", help="Regenerate interactive local HTML dashboard (reports/dashboard.html)")
+    parser.add_argument("--weekly-report", action="store_true", help="Generate & send Weekly Executive Report (drift, backup, stress test) to Telegram")
     parser.add_argument("--register-pick", action="store_true", help="Register a new virtual simulation spot pick in watchlist_state.json")
     parser.add_argument("--symbol", help="Ticker symbol (e.g., NEAR)")
     parser.add_argument("--status", default="PAPER_TRACKED", help="Position status (PAPER_TRACKED, ACTIVE_DCA, WAITING_DCA, WATCHLIST_ONLY, TP1_HIT, TP2_HIT, STOPPED_OUT)")
@@ -12208,6 +12271,31 @@ def main() -> int:
         return 0
     if args.backtest_portfolio:
         run_portfolio_backtest_cli(dry_run=args.dry_run)
+        return 0
+    if args.web_dashboard:
+        import web_dashboard
+
+        out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
+        print(f"Generated interactive web dashboard: {out_p}")
+        return 0
+    if args.weekly_report:
+        import ops_analytics
+
+        cfg_w = load_scanner_config()
+        today_w = datetime.now().date()
+        pw_w = load_json(PAPER_WALLET_PATH, default_paper_wallet())
+        wl_w = load_json(WATCHLIST_PATH, {"positions": []})
+        open_cnt_w = sum(1 for p in (wl_w.get("positions") or []) if not p.get("closed_at") and p.get("status") in {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"})
+        bkp_w = ops_analytics.backup_critical_state(BASE_DIR, today=today_w, keep_days=int(cfg_w.get("backup_retention_days", 30)))
+        bt_w = load_json(PORTFOLIO_BACKTEST_JSON_PATH, {})
+        dr_w = ops_analytics.compute_live_vs_backtest_drift(pw_w, bt_w, config=cfg_w)
+        st_w = load_json(DATA_DIR / "stress_test_latest.json", {})
+        msg_w = ops_analytics.format_weekly_telegram_summary(today_w, dr_w, bkp_w, st_w, active_count=open_cnt_w, version=SCANNER_VERSION)
+        print(msg_w)
+        tg_w = (cfg_w.get("notifications") or {}).get("telegram") or {}
+        if (not args.dry_run) and tg_w.get("enabled") and tg_w.get("bot_token") and tg_w.get("chat_id"):
+            _send_telegram_message(str(tg_w["bot_token"]), str(tg_w["chat_id"]), msg_w)
+            print("Weekly report dispatched to Telegram.")
         return 0
     run_scan(
         dry_run=args.dry_run,

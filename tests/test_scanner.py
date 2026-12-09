@@ -4390,6 +4390,73 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("DynComp 75/50/35%", bt["execution_model"])
         self.assertIn("BTC/ETH Trend", bt["execution_model"])
 
+    def test_v1270_ops_backup_drift_order_tickets_web_dashboard_and_stress(self):
+        import ops_analytics
+        import stress_test_suite
+        import web_dashboard
+
+        # 1. Auto-backup 30D with pruning
+        with tempfile.TemporaryDirectory() as tmpd:
+            td = Path(tmpd)
+            (td / "state").mkdir(parents=True)
+            (td / "history").mkdir(parents=True)
+            (td / "state" / "paper_wallet.json").write_text('{"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0}', encoding="utf-8")
+            (td / "state" / "watchlist_state.json").write_text('{"positions": []}', encoding="utf-8")
+            (td / "history" / "trade_journal.jsonl").write_text("", encoding="utf-8")
+            old_bkp = td / "state" / "backups" / "2026-10-01"
+            old_bkp.mkdir(parents=True)
+            bkp = ops_analytics.backup_critical_state(td, today=date(2026, 12, 9), keep_days=30)
+            self.assertIn("paper_wallet.json", bkp["files_backed_up"])
+            self.assertIn("2026-10-01", bkp["pruned_dirs"])
+            self.assertFalse(old_bkp.exists())
+
+            # 2. Web dashboard generates self-contained HTML offline
+            out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "reports" / "dashboard.html")
+            self.assertTrue(out_html.exists())
+            html_txt = out_html.read_text(encoding="utf-8")
+            self.assertIn("eqCanvas", html_txt)
+            self.assertIn("ddCanvas", html_txt)
+            self.assertIn("capUsd", html_txt)
+
+        # 3. Live-vs-Backtest Drift Scorecard
+        pw_ok = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [{"date": "2026-12-01", "equity_usd": 10000.0}, {"date": "2026-12-09", "equity_usd": 10800.0}],
+            "trades": [{"action": "SELL_TP1", "realized_pnl_usd": 100.0, "slippage_bps": 8.0}] * 10,
+        }
+        dr_ok = ops_analytics.compute_live_vs_backtest_drift(pw_ok, {"win_rate_pct": 35.0, "max_drawdown_pct": -35.0}, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(dr_ok["status"], "ON_TRACK")
+        self.assertTrue(dr_ok["equity_above_ema"])
+
+        pw_slip = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [{"date": "2026-12-09", "equity_usd": 9800.0}],
+            "trades": [{"action": "BUY_T1", "slippage_bps": 45.0}],
+        }
+        dr_alert = ops_analytics.compute_live_vs_backtest_drift(pw_slip, {"win_rate_pct": 35.0, "max_drawdown_pct": -35.0}, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(dr_alert["status"], "DRIFT_ALERT")
+
+        # 4. Real-Money Order Ticket calculator (USD + IDR)
+        tickets = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "BTC", "price": 100000.0, "chandelier_stop_price": 90000.0}],
+            dip_candidates=[{"symbol": "SOL", "price": 200.0, "max_position_size_pct": 10.0, "alg_cut_loss": 180.0, "alg_tp1_price": 230.0, "alg_tp2_price": 260.0}],
+            capital_usd=1000.0,
+            usd_to_idr=16000.0,
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertEqual(len(tickets), 2)
+        self.assertEqual(tickets[0]["pair"], "BTC/USDT")
+        self.assertAlmostEqual(tickets[0]["buy_now_usd"], 220.0, places=2)
+        self.assertEqual(tickets[0]["buy_now_idr"], 3520000)
+        self.assertEqual(tickets[1]["pair"], "SOL/USDT")
+        self.assertAlmostEqual(tickets[1]["buy_now_usd"], 40.0, places=2)  # 10% * 40% T1
+
+        # 5. Stress test Monte Carlo & LUNA/FTT collapse injector
+        mc = stress_test_suite.run_monte_carlo_block_bootstrap([0.002, -0.001, 0.003] * 30, n_sims=100, block_len=5, seed=7)
+        self.assertEqual(mc["n_sims"], 100)
+        self.assertLessEqual(mc["final_equity_p5_usd"], mc["final_equity_median_usd"])
+        self.assertLessEqual(mc["final_equity_median_usd"], mc["final_equity_p95_usd"])
+
 
 if __name__ == "__main__":
     unittest.main()
