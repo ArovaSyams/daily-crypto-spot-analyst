@@ -8999,6 +8999,8 @@ def _format_telegram_html(
     discovery_status: dict[str, Any] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
     equity_curve: list[dict[str, Any]] | None = None,
+    near_breakout_radar: list[dict[str, Any]] | None = None,
+    macro_countdown: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     """Build visual Rich-Card HTML (blockquotes, sparkline, gauges, SL->TP1 bars) & plain-text Telegram briefing."""
     e = html.escape
@@ -9310,6 +9312,21 @@ def _format_telegram_html(
             if prog_bar:
                 tg_lines.append(f"   └ {prog_bar}")
 
+    if not is_intraday_monitor:
+        if near_breakout_radar:
+            nb_items = []
+            for nb in near_breakout_radar[:3]:
+                t_ic = "🔥" if nb.get("tier") == "IMMINENT" else ("⚡" if nb.get("tier") == "HOT" else "👀")
+                nb_items.append(f"{t_ic}<b>{e(str(nb.get('symbol')))}</b> (<code>-{nb.get('dist_to_dc20_pct')}%</code>, ER <code>{nb.get('kaufman_er')}</code>)")
+            tg_lines.append(f"\n🔭 <b>Near-Breakout Radar (≤5% DC20):</b> " + " · ".join(nb_items))
+        if macro_countdown:
+            mc0 = macro_countdown[0]
+            mc_ic = "⛔" if mc0.get("status") == "BLACKOUT" else ("⚠️" if mc0.get("status") == "WARNING" else "📅")
+            tg_lines.append(
+                f"{mc_ic} <b>Next Macro:</b> <code>{e(str(mc0.get('countdown_label')))}</code> — "
+                f"{e(str(mc0.get('name')))} ({e(str(mc0.get('date')))})"
+            )
+
     tg_html = "\n".join(tg_lines)
     plain_text = "\n".join(plain_lines)
     return tg_html, plain_text
@@ -9417,6 +9434,8 @@ def dispatch_notifications(
     discovery_status: dict[str, Any] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
     equity_curve: list[dict[str, Any]] | None = None,
+    near_breakout_radar: list[dict[str, Any]] | None = None,
+    macro_countdown: list[dict[str, Any]] | None = None,
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -9462,6 +9481,8 @@ def dispatch_notifications(
         discovery_status=discovery_status,
         trend_top3=trend_top3,
         equity_curve=equity_curve,
+        near_breakout_radar=near_breakout_radar,
+        macro_countdown=macro_countdown,
     )
 
     if tg_token and tg_chat:
@@ -10009,10 +10030,12 @@ def run_scan(
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
 
-        # Quant Science v12.7.0: Auto-Backup 30D, Live-vs-Backtest Drift Scorecard & Real-Money Order Tickets
+        # Quant Science v12.7.0+: Auto-Backup 30D, Drift Scorecard, Real-Money Tickets, Near-Breakout Radar & Macro Countdown
         state_backup_info: dict[str, Any] = {}
         drift_scorecard: dict[str, Any] = {}
         real_money_tickets: list[dict[str, Any]] = []
+        near_breakout_radar: list[dict[str, Any]] = []
+        macro_countdown: list[dict[str, Any]] = []
         try:
             import ops_analytics  # local stdlib module
 
@@ -10029,6 +10052,11 @@ def run_scan(
                 usd_to_idr=float(config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"])),
                 config=config,
             )
+            held_syms = {str(p.get("symbol") or "").upper() for p in audited_positions if p.get("symbol")}
+            near_breakout_radar = ops_analytics.compute_near_breakout_radar(
+                assets, held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
+            )
+            macro_countdown = ops_analytics.get_upcoming_macro_countdown(BASE_DIR, today=today, limit=3)
         except Exception as exc:
             warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
 
@@ -10045,6 +10073,8 @@ def run_scan(
             "state_backup": state_backup_info,
             "live_vs_backtest_drift": drift_scorecard,
             "real_money_order_tickets": real_money_tickets,
+            "near_breakout_radar": near_breakout_radar,
+            "macro_countdown": macro_countdown,
             "stand_aside": stand_aside_info,
             "telemetry": telemetry,
             "paper_summary": paper_summary,
@@ -10153,6 +10183,8 @@ def run_scan(
             discovery_status=discovery_status,
             trend_top3=trend_top3,
             equity_curve=paper_wallet.get("equity_curve"),
+            near_breakout_radar=near_breakout_radar,
+            macro_countdown=macro_countdown,
         )
         paper_wallet["last_notified_net_equity_usd"] = float(
             paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
@@ -12163,6 +12195,21 @@ def _format_position_monitor_report(
     return "\n".join(lines)
 
 
+def _fetch_stablecoin_usdc_usdt() -> float | None:
+    """Lightweight live USDCUSDT spot price fetch for Stablecoin Depeg Guard (fails gracefully offline)."""
+    try:
+        req = urllib.request.Request(
+            "https://api.binance.com/api/v3/ticker/price?symbol=USDCUSDT",
+            headers={"User-Agent": USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        px = float(data.get("price") or 0.0)
+        return px if px > 0.0 else None
+    except Exception:
+        return None
+
+
 def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     """Lightweight intraday watcher: monitor ONLY open virtual positions for TP1/DCA/SL/Trailing transitions."""
     now = datetime.now(timezone.utc).astimezone()
@@ -12188,7 +12235,24 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     heat_info["max_per_sector"] = max_sec_cfg
     if not open_positions:
         empty_summary = summarize_paper_wallet(today, paper_wallet, [])
+        guard_res: dict[str, Any] = {"status": "SAFE", "alerts": []}
         if not dry_run:
+            try:
+                import ops_analytics
+
+                sc_px = _fetch_stablecoin_usdc_usdt()
+                guard_res = ops_analytics.evaluate_catastrophic_intraday_and_depeg(
+                    [], {}, stablecoin_price=sc_px, now_str=now_str
+                )
+                save_json(DATA_DIR / "intraday_guard_latest.json", guard_res)
+                if guard_res.get("alerts"):
+                    notif_c = config.get("notifications") or {}
+                    tg_t = os.environ.get("TELEGRAM_BOT_TOKEN") or notif_c.get("telegram_bot_token") or ""
+                    tg_c = os.environ.get("TELEGRAM_CHAT_ID") or notif_c.get("telegram_chat_id") or ""
+                    if tg_t and tg_c:
+                        _send_telegram_message(str(tg_t), str(tg_c), ops_analytics.format_emergency_guard_telegram(guard_res))
+            except Exception:
+                pass
             try:
                 import web_dashboard
 
@@ -12307,6 +12371,25 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         # Always persist live intraday mark-to-market equity curve & cache so PnL deltas update on every 3H check
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
+        guard_res = {"status": "SAFE", "alerts": []}
+        try:
+            import ops_analytics
+
+            sc_px = _fetch_stablecoin_usdc_usdt()
+            guard_res = ops_analytics.evaluate_catastrophic_intraday_and_depeg(
+                open_positions, assets_by_sym, stablecoin_price=sc_px, now_str=now_str
+            )
+            save_json(DATA_DIR / "intraday_guard_latest.json", guard_res)
+            if guard_res.get("alerts"):
+                for ga in guard_res["alerts"]:
+                    radar_alerts.append(str(ga.get("message") or ""))
+                notif_e = config.get("notifications") or {}
+                tg_te = os.environ.get("TELEGRAM_BOT_TOKEN") or notif_e.get("telegram_bot_token") or ""
+                tg_ce = os.environ.get("TELEGRAM_CHAT_ID") or notif_e.get("telegram_chat_id") or ""
+                if tg_te and tg_ce:
+                    _send_telegram_message(str(tg_te), str(tg_ce), ops_analytics.format_emergency_guard_telegram(guard_res))
+        except Exception as exc:
+            warnings.append(f"[INTRADAY GUARD WARNING] {exc}")
         try:
             import web_dashboard
 

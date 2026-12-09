@@ -35,6 +35,12 @@
   th { color:var(--muted); font-weight:600; }
   .empty-box { color:var(--muted); padding:14px; background:#0d1117; border-radius:8px; border:1px dashed var(--border); }
   .verdict-pill { display:inline-block; margin-bottom:10px; padding:6px 10px; border-radius:6px; background:#23863626; color:var(--green); border:1px solid #23863666; font-size:0.85rem; }
+  .guard-safe { margin-bottom:16px; padding:10px 14px; border-radius:8px; background:#2386361a; border:1px solid #23863666; color:#aff5b4; font-size:0.86rem; }
+  .guard-alert { margin-bottom:16px; padding:12px 14px; border-radius:8px; background:#da36332b; border:1px solid #f85149; color:#ffdcd7; font-size:0.88rem; line-height:1.5; }
+  .tier-pill { display:inline-block; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; }
+  .tier-imm { background:#da363333; color:#ff7b72; border:1px solid #f8514966; }
+  .tier-hot { background:#d2992233; color:#e3b341; border:1px solid #d2992266; }
+  .tier-watch { background:#1f6feb33; color:#79c0ff; border:1px solid #388bfd66; }
   .calc-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }
   input[type=number] { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }
 </style>
@@ -44,10 +50,12 @@
   <header>
     <div>
       <h1>📊 Quant Science v12.9.0 — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Tri-Engine (6T+2M+2D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 00:49 Turkey Standard Time</div>
+      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 01:10 Turkey Standard Time</div>
     </div>
     <div class="sub">Backup 30D: <b>0</b> snapshot · Drift: <b>EARLY_SAMPLE</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
+
+  <div class="guard-safe">🛡️ <b>Intraday &amp; Depeg Guard: SAFE</b> · Mode Alert-Only (<code>-25% &amp; 4.0×ATR</code> · 0 false wick 8Y) · USDC/USDT <i>menunggu siklus 3H</i></div>
 
   <div class="kpi-grid">
     <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,053.46</div><div class="sub neg">-9.47% ROI</div></div>
@@ -90,6 +98,19 @@
               <div class="bar-wrap"><div class="bar-fill" style="width:34.2%"></div></div>
               <div class="pos-foot"><span>SL $600</span><span>TP1 $1042</span></div>
             </div></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>🔭 Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
+      <div class="sub" style="margin-bottom:10px">Uji 8Y: 45%–53% breakout dalam 5 hari (lift 5.2×–7.3× vs acak)</div>
+      <div class="empty-box">Belum ada koin yang mendekati Donchian 20D (≤ 5% &amp; ER ≥ 0.25) hari ini.</div>
+    </div>
+    <div class="panel">
+      <h2>📅 Macro Event Countdown (FOMC &amp; CPI)</h2>
+      <div class="sub" style="margin-bottom:10px">Blackout otomatis aktif H-2 sebelum jadwal HIGH impact</div>
+      <table><thead><tr><th>Countdown</th><th>Tanggal</th><th>Event Makro</th><th>Status</th></tr></thead><tbody><tr><td><span class="tier-pill tier-hot">H-5</span></td><td><code>2026-12-15</code></td><td><b>US CPI Inflation Release (November 2026 data)</b></td><td><span class="badge">WARNING</span></td></tr><tr><td><span class="tier-pill tier-watch">H-34</span></td><td><code>2027-01-13</code></td><td><b>US CPI Inflation Release (December 2026 data)</b></td><td><span class="badge">UPCOMING</span></td></tr><tr><td><span class="tier-pill tier-watch">H-48</span></td><td><code>2027-01-27</code></td><td><b>FOMC Interest Rate Decision (Jan 26-27, 2027)</b></td><td><span class="badge">UPCOMING</span></td></tr></tbody></table>
+    </div>
   </div>
 
   <div class="panel">

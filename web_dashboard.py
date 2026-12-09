@@ -43,6 +43,7 @@ def generate_web_dashboard(
     latest_scan = _load_json_safe(root / "data" / "latest_scan.json", {})
     bt = _load_json_safe(root / "data" / "portfolio_backtest_latest.json", {})
     stress = _load_json_safe(root / "data" / "stress_test_latest.json", {})
+    guard = _load_json_safe(root / "data" / "intraday_guard_latest.json", {})
     cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
 
     init_bal = float(wallet.get("initial_balance_usd", 10000.0))
@@ -88,6 +89,78 @@ def generate_web_dashboard(
     tickets = order_tickets if order_tickets is not None else (latest_scan.get("real_money_order_tickets") or [])
     drift = drift_info if drift_info is not None else (latest_scan.get("live_vs_backtest_drift") or {})
     bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
+
+    # Near-Breakout Radar & Macro Event Countdown (fallback to live computation from latest_scan + macro_calendar)
+    near_bo = latest_scan.get("near_breakout_radar")
+    macro_cd = latest_scan.get("macro_countdown")
+    if near_bo is None or macro_cd is None:
+        try:
+            import ops_analytics
+
+            held_syms = {str(p.get("symbol") or "").upper() for p in open_positions if p.get("symbol")}
+            if near_bo is None:
+                near_bo = ops_analytics.compute_near_breakout_radar(
+                    latest_scan.get("assets") or [], held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
+                )
+            if macro_cd is None:
+                macro_cd = ops_analytics.get_upcoming_macro_countdown(root, limit=3)
+        except Exception:
+            near_bo = near_bo or []
+            macro_cd = macro_cd or []
+
+    # Render Catastrophic Intraday & Stablecoin Depeg Guard banner
+    guard_alerts = guard.get("alerts") or []
+    sc_px_val = guard.get("stablecoin_price")
+    sc_txt = f"USDC/USDT <code>{float(sc_px_val):.4f}</code>" if sc_px_val else "USDC/USDT <i>menunggu siklus 3H</i>"
+    if guard_alerts:
+        al_items = "".join(f"<div>⚠️ {html.escape(str(a.get('message') or ''))}</div>" for a in guard_alerts)
+        guard_banner_html = f'<div class="guard-alert"><b>🚨 CATASTROPHIC GUARD — EMERGENCY ALERT</b>{al_items}</div>'
+    else:
+        guard_banner_html = (
+            f'<div class="guard-safe">🛡️ <b>Intraday &amp; Depeg Guard: SAFE</b> · '
+            f'Mode Alert-Only (<code>-25% &amp; 4.0×ATR</code> · 0 false wick 8Y) · {sc_txt}</div>'
+        )
+
+    # Render Near-Breakout Radar table
+    if near_bo:
+        nb_rows = []
+        for nb in near_bo:
+            tier = str(nb.get("tier") or "WATCH")
+            t_cls = "tier-imm" if tier == "IMMINENT" else ("tier-hot" if tier == "HOT" else "tier-watch")
+            held_tag = ' <span class="badge">HELD</span>' if nb.get("already_held") else ""
+            nb_rows.append(
+                f"<tr><td><b>{html.escape(str(nb.get('symbol')))}</b>{held_tag}</td>"
+                f"<td><span class=\"tier-pill {t_cls}\">{html.escape(tier)}</span></td>"
+                f"<td><code>${float(nb.get('price') or 0):.4g}</code></td>"
+                f"<td><code>${float(nb.get('donchian_high_20d') or 0):.4g}</code></td>"
+                f"<td class=\"pos\"><b>-{float(nb.get('dist_to_dc20_pct') or 0):.2f}%</b></td>"
+                f"<td><code>{float(nb.get('kaufman_er') or 0):.2f}</code></td></tr>"
+            )
+        near_bo_html = (
+            "<table><thead><tr><th>Koin</th><th>Tier</th><th>Harga</th><th>DC20 High</th><th>Jarak BO</th><th>ER</th></tr></thead>"
+            f"<tbody>{''.join(nb_rows)}</tbody></table>"
+        )
+    else:
+        near_bo_html = '<div class="empty-box">Belum ada koin yang mendekati Donchian 20D (≤ 5% &amp; ER ≥ 0.25) hari ini.</div>'
+
+    # Render Macro Event Countdown table
+    if macro_cd:
+        mc_rows = []
+        for ev in macro_cd:
+            st_m = str(ev.get("status") or "UPCOMING")
+            m_cls = "tier-imm" if st_m == "BLACKOUT" else ("tier-hot" if st_m == "WARNING" else "tier-watch")
+            mc_rows.append(
+                f"<tr><td><span class=\"tier-pill {m_cls}\">{html.escape(str(ev.get('countdown_label')))}</span></td>"
+                f"<td><code>{html.escape(str(ev.get('date')))}</code></td>"
+                f"<td><b>{html.escape(str(ev.get('name')))}</b></td>"
+                f"<td><span class=\"badge\">{html.escape(st_m)}</span></td></tr>"
+            )
+        macro_cd_html = (
+            "<table><thead><tr><th>Countdown</th><th>Tanggal</th><th>Event Makro</th><th>Status</th></tr></thead>"
+            f"<tbody>{''.join(mc_rows)}</tbody></table>"
+        )
+    else:
+        macro_cd_html = '<div class="empty-box">Tidak ada jadwal FOMC/CPI mendatang di <code>config/macro_calendar.json</code>.</div>'
 
     # Prepare compact JSON payload embedded safely for interactive JS charts & live modal calculator
     payload = {
@@ -213,6 +286,12 @@ def generate_web_dashboard(
   th {{ color:var(--muted); font-weight:600; }}
   .empty-box {{ color:var(--muted); padding:14px; background:#0d1117; border-radius:8px; border:1px dashed var(--border); }}
   .verdict-pill {{ display:inline-block; margin-bottom:10px; padding:6px 10px; border-radius:6px; background:#23863626; color:var(--green); border:1px solid #23863666; font-size:0.85rem; }}
+  .guard-safe {{ margin-bottom:16px; padding:10px 14px; border-radius:8px; background:#2386361a; border:1px solid #23863666; color:#aff5b4; font-size:0.86rem; }}
+  .guard-alert {{ margin-bottom:16px; padding:12px 14px; border-radius:8px; background:#da36332b; border:1px solid #f85149; color:#ffdcd7; font-size:0.88rem; line-height:1.5; }}
+  .tier-pill {{ display:inline-block; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; }}
+  .tier-imm {{ background:#da363333; color:#ff7b72; border:1px solid #f8514966; }}
+  .tier-hot {{ background:#d2992233; color:#e3b341; border:1px solid #d2992266; }}
+  .tier-watch {{ background:#1f6feb33; color:#79c0ff; border:1px solid #388bfd66; }}
   .calc-bar {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }}
   input[type=number] {{ background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }}
 </style>
@@ -222,10 +301,12 @@ def generate_web_dashboard(
   <header>
     <div>
       <h1>📊 Quant Science v{ver_str} — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Tri-Engine (6T+2M+2D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated {gen_ts}</div>
+      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated {gen_ts}</div>
     </div>
     <div class="sub">Backup 30D: <b>{bkp_cnt}</b> snapshot · Drift: <b>{drift_status}</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
+
+  {guard_banner_html}
 
   <div class="kpi-grid">
     <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">${live_eq:,.2f}</div><div class="sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% ROI</div></div>
@@ -250,6 +331,19 @@ def generate_web_dashboard(
   <div class="panel">
     <h2>🎯 Posisi Virtual Aktif ({len(open_positions)})</h2>
     <div class="pos-grid">{pos_cards_html}</div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h2>🔭 Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
+      <div class="sub" style="margin-bottom:10px">Uji 8Y: 45%–53% breakout dalam 5 hari (lift 5.2×–7.3× vs acak)</div>
+      {near_bo_html}
+    </div>
+    <div class="panel">
+      <h2>📅 Macro Event Countdown (FOMC &amp; CPI)</h2>
+      <div class="sub" style="margin-bottom:10px">Blackout otomatis aktif H-2 sebelum jadwal HIGH impact</div>
+      {macro_cd_html}
+    </div>
   </div>
 
   <div class="panel">

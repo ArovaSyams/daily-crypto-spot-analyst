@@ -4575,6 +4575,56 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertAlmostEqual(pos_pm["cut_loss"], 100.2, places=2)
         self.assertTrue(any("PRE-MACRO SHIELD" in a for a in alerts_pm))
 
+    def test_v1210_catastrophic_guard_near_breakout_radar_and_macro_countdown(self):
+        import ops_analytics
+
+        # 1. Near-Breakout Radar: filters <=5% below DC20 & ER>=0.25, ranks closest first with IMMINENT/HOT/WATCH tiers
+        sample_assets = [
+            {"symbol": "IMM", "price": 98.5, "donchian_high_20d": 100.0, "kaufman_er_14": 0.42},    # 1.5% -> IMMINENT
+            {"symbol": "HOT", "price": 97.4, "donchian_high_20d": 100.0, "kaufman_er_14": 0.35},    # 2.6% -> HOT
+            {"symbol": "WCH", "price": 95.8, "donchian_high_20d": 100.0, "kaufman_er_14": 0.28},    # 4.2% -> WATCH
+            {"symbol": "NOISE", "price": 99.0, "donchian_high_20d": 100.0, "kaufman_er_14": 0.12},  # ER < 0.25 -> excluded
+            {"symbol": "FAR", "price": 90.0, "donchian_high_20d": 100.0, "kaufman_er_14": 0.60},    # >5% -> excluded
+            {"symbol": "DONE", "price": 102.0, "donchian_high_20d": 100.0, "kaufman_er_14": 0.50},  # already broken out -> excluded
+        ]
+        radar = ops_analytics.compute_near_breakout_radar(sample_assets, held_symbols={"HOT"}, max_dist_pct=5.0, min_er=0.25)
+        self.assertEqual([r["symbol"] for r in radar], ["IMM", "HOT", "WCH"])
+        self.assertEqual(radar[0]["tier"], "IMMINENT")
+        self.assertEqual(radar[1]["tier"], "HOT")
+        self.assertTrue(radar[1]["already_held"])
+        self.assertEqual(radar[2]["tier"], "WATCH")
+
+        # 2. Macro Countdown reads config/macro_calendar.json cleanly
+        cd = ops_analytics.get_upcoming_macro_countdown(ms.BASE_DIR, today=date(2026, 12, 10), limit=3)
+        self.assertGreaterEqual(len(cd), 1)
+        self.assertEqual(cd[0]["date"], "2026-12-15")
+        self.assertEqual(cd[0]["countdown_label"], "H-5")
+        self.assertEqual(cd[0]["status"], "WARNING")
+
+        # 3. Catastrophic Intraday & Stablecoin Depeg Guard (Alert-Only: requires BOTH -25% AND 4.0xATR)
+        pos_list = [{"symbol": "SOL", "avg_entry_price": 100.0}]
+        # Normal volatile wick (-15%) -> SAFE
+        g_safe = ops_analytics.evaluate_catastrophic_intraday_and_depeg(
+            pos_list,
+            {"SOL": {"price": 86.0, "low_24h": 85.0, "closed_1d_close": 100.0, "atr_14": 5.0}},
+            stablecoin_price=0.9998,
+        )
+        self.assertEqual(g_safe["status"], "SAFE")
+        self.assertEqual(len(g_safe["alerts"]), 0)
+
+        # Compound flash-crash (-30% & 6.0xATR) + USDC depeg (0.94) -> EMERGENCY with 2 alerts
+        g_emg = ops_analytics.evaluate_catastrophic_intraday_and_depeg(
+            pos_list,
+            {"SOL": {"price": 72.0, "low_24h": 70.0, "closed_1d_close": 100.0, "atr_14": 5.0}},
+            stablecoin_price=0.9400,
+            now_str="2026-12-10T01:00:00+03:00",
+        )
+        self.assertEqual(g_emg["status"], "EMERGENCY")
+        self.assertEqual(len(g_emg["alerts"]), 2)
+        emg_msg = ops_analytics.format_emergency_guard_telegram(g_emg)
+        self.assertIn("CATASTROPHIC GUARD", emg_msg)
+        self.assertIn("STABLECOIN DEPEG", emg_msg)
+
 
 if __name__ == "__main__":
     unittest.main()
