@@ -937,7 +937,9 @@ class TestQuantScienceV6Robustness(unittest.TestCase):
                 "_log_returns_60d": [0.01 * ((i % 3) - 1) for i in range(40)],
             },
         ]
-        heat = ms.apply_portfolio_correlation_and_heat(assets, wl, paper_wallet=wallet_dd)
+        heat = ms.apply_portfolio_correlation_and_heat(
+            assets, wl, paper_wallet=wallet_dd, config={**ms.DEFAULT_CONFIG, "equity_curve_ema_days": 0}
+        )
         self.assertTrue(heat["circuit_breaker_active"])
         self.assertAlmostEqual(heat["circuit_breaker_drawdown_pct"], -10.5, places=2)
         self.assertEqual(heat["circuit_breaker_window_days"], 90)
@@ -3469,7 +3471,8 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         assets_clean = [
             {"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 8.0, "_log_returns_60d": []}
         ]
-        heat_ok = ms.apply_portfolio_correlation_and_heat(assets_clean, wl, paper_wallet=wallet_stale_ath, config=ms.DEFAULT_CONFIG)
+        legacy_cb_cfg = {**ms.DEFAULT_CONFIG, "equity_curve_ema_days": 0}
+        heat_ok = ms.apply_portfolio_correlation_and_heat(assets_clean, wl, paper_wallet=wallet_stale_ath, config=legacy_cb_cfg)
         self.assertFalse(heat_ok["circuit_breaker_active"])
         self.assertAlmostEqual(heat_ok["circuit_breaker_drawdown_pct"], -3.92, places=2)
         self.assertAlmostEqual(assets_clean[0]["max_position_size_pct"], 8.0, places=1)
@@ -3485,7 +3488,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         assets_crash = [
             {"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 8.0, "_log_returns_60d": []}
         ]
-        heat_cb = ms.apply_portfolio_correlation_and_heat(assets_crash, wl, paper_wallet=wallet_crash, config=ms.DEFAULT_CONFIG)
+        heat_cb = ms.apply_portfolio_correlation_and_heat(assets_crash, wl, paper_wallet=wallet_crash, config=legacy_cb_cfg)
         self.assertTrue(heat_cb["circuit_breaker_active"])
         self.assertAlmostEqual(heat_cb["circuit_breaker_drawdown_pct"], -11.0, places=2)
         self.assertAlmostEqual(assets_crash[0]["max_position_size_pct"], 4.0, places=1)
@@ -3509,7 +3512,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
 
         bt = ms.run_portfolio_walk_forward_backtest(
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.5)},
-            config=ms.DEFAULT_CONFIG,
+            config=legacy_cb_cfg,
         )
         self.assertIn("Rolling-90D DD CB -10.0%", bt["execution_model"])
         self.assertIsInstance(bt.get("entry_regime_breakdown"), dict)
@@ -4255,6 +4258,52 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("Comp 50%", bt_comp["execution_model"])
         bt_static = ms.run_portfolio_walk_forward_backtest(kl, config={**ms.DEFAULT_CONFIG, "compounding_profit_fraction": 0.0})
         self.assertNotIn("Comp 50%", bt_static["execution_model"])
+
+    def test_v1250_equity_curve_ema30_live_and_backtest(self):
+        self.assertEqual(ms.DEFAULT_CONFIG["equity_curve_ema_days"], 30)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["equity_curve_below_ema_mult"], 0.65, places=2)
+        # 1. Helper calc_equity_curve_ema reacts smoothly to equity trends
+        ema_up = ms.calc_equity_curve_ema([10000.0, 10200.0, 10500.0, 11000.0], span=30)
+        self.assertIsNotNone(ema_up)
+        self.assertLess(ema_up, 11000.0)
+        ema_dn = ms.calc_equity_curve_ema([10000.0, 9900.0, 9700.0, 9500.0], span=30)
+        self.assertGreater(ema_dn, 9500.0)
+
+        # 2. Live apply_portfolio_correlation_and_heat applies 0.65x when equity < EMA30 and 1.0x when >= EMA30
+        wl = {"positions": []}
+        w_below = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-11-01", "equity_usd": 11000.0},
+                {"date": "2026-11-15", "equity_usd": 10600.0},
+                {"date": "2026-12-01", "equity_usd": 10200.0},
+            ],
+        }
+        a_below = [{"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 10.0, "_log_returns_60d": []}]
+        h_below = ms.apply_portfolio_correlation_and_heat(a_below, wl, paper_wallet=w_below, config=dict(ms.DEFAULT_CONFIG))
+        self.assertTrue(h_below["circuit_breaker_active"])
+        self.assertAlmostEqual(a_below[0]["max_position_size_pct"], 6.5, places=1)
+
+        w_above = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-11-01", "equity_usd": 10000.0},
+                {"date": "2026-11-15", "equity_usd": 10400.0},
+                {"date": "2026-12-01", "equity_usd": 10800.0},
+            ],
+        }
+        a_above = [{"symbol": "QNT", "benchmark": False, "btc_r2_30d": 0.4, "scores": {"total": 78.0}, "max_position_size_pct": 10.0, "_log_returns_60d": []}]
+        h_above = ms.apply_portfolio_correlation_and_heat(a_above, wl, paper_wallet=w_above, config=dict(ms.DEFAULT_CONFIG))
+        self.assertFalse(h_above["circuit_breaker_active"])
+        self.assertAlmostEqual(a_above[0]["max_position_size_pct"], 10.0, places=1)
+
+        # 3. Backtest labels EqCurve EMA30 (0.65x) by default
+        kl = {
+            "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+            "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
+        }
+        bt_eq = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        self.assertIn("EqCurve EMA30 (0.65x)", bt_eq["execution_model"])
 
 
 if __name__ == "__main__":

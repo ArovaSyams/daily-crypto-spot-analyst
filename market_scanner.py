@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.4.0"
+SCANNER_VERSION = "12.5.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -98,6 +98,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "drawdown_circuit_breaker_pct": -10.0,
     "drawdown_circuit_breaker_window_days": 90,
     "drawdown_alloc_multiplier": 0.50,
+    "equity_curve_ema_days": 30,
+    "equity_curve_below_ema_mult": 0.65,
     "turbulence_percentile_threshold": 92.0,
     "turbulence_alloc_multiplier": 0.70,
     "gk_isr_threshold": 1.30,
@@ -1479,6 +1481,17 @@ def calc_abdi_ranaldo_and_cgw(
         "cgw_vol_reversal": cgw_vol_reversal,
         "cgw_capitulation_reversal": cgw_capitulation_reversal,
     }
+
+
+def calc_equity_curve_ema(eq_values: list[float], span: int = 30) -> float | None:
+    """Compute exponential moving average of portfolio equity curve for Self-Adaptive Regime Filter (v12.5.0)."""
+    if not eq_values or span <= 0:
+        return None
+    alpha = 2.0 / (float(span) + 1.0)
+    ema = float(eq_values[0])
+    for v in eq_values[1:]:
+        ema = alpha * float(v) + (1.0 - alpha) * ema
+    return round(ema, 2)
 
 
 def calc_compounding_capital_base(
@@ -4328,12 +4341,19 @@ def apply_portfolio_correlation_and_heat(
         div_factor = math.sqrt((1.0 / n_pos) + ((n_pos - 1.0) / n_pos) * max(0.0, min(1.0, rho_bar)))
         portfolio_cvar_95_pct = round(avg_cvar * div_factor, 2)
 
-    # Account Equity Drawdown Circuit Breaker (Rolling N-day peak avoids forever-ATH recovery trap)
+    # Account Equity Risk Throttle: Self-Adaptive Equity-Curve EMA_30 (v12.5.0) or legacy Rolling-90D DD CB
+    eq_ema_days = int(cfg.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"]))
+    eq_ema_mult = float(cfg.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
     current_dd_pct = 0.0
+    eq_ema_val: float | None = None
+    latest_eq: float | None = None
     if paper_wallet:
         init_bal = float(paper_wallet.get("initial_balance_usd", 10000.0))
         curve = paper_wallet.get("equity_curve") or []
         if curve:
+            all_eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve]
+            if eq_ema_days > 0:
+                eq_ema_val = calc_equity_curve_ema(all_eq_vals, span=eq_ema_days)
             window_pts = curve
             if cb_window_days > 0:
                 latest_dt: date | None = None
@@ -4362,7 +4382,12 @@ def apply_portfolio_correlation_and_heat(
             latest_eq = eq_vals[-1]
             if peak_eq > 0.0:
                 current_dd_pct = min(0.0, ((latest_eq - peak_eq) / peak_eq) * 100.0)
-    circuit_breaker_active = bool(current_dd_pct <= cb_threshold)
+    if eq_ema_days > 0:
+        circuit_breaker_active = bool(eq_ema_val is not None and latest_eq is not None and latest_eq < eq_ema_val)
+        eff_cb_mult = eq_ema_mult
+    else:
+        circuit_breaker_active = bool(current_dd_pct <= cb_threshold)
+        eff_cb_mult = cb_mult
 
     for a in assets:
         corr_map: dict[str, float] = {}
@@ -4441,7 +4466,7 @@ def apply_portfolio_correlation_and_heat(
 
         if circuit_breaker_active:
             if a.get("max_position_size_pct") is not None:
-                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * cb_mult, 1)
+                a["max_position_size_pct"] = round(float(a["max_position_size_pct"]) * eff_cb_mult, 1)
             a["circuit_breaker_applied"] = True
         else:
             a["circuit_breaker_applied"] = False
@@ -4491,6 +4516,8 @@ def apply_portfolio_correlation_and_heat(
         "circuit_breaker_drawdown_pct": round(current_dd_pct, 2),
         "circuit_breaker_window_days": cb_window_days,
         "circuit_breaker_threshold_pct": float(cfg.get("drawdown_circuit_breaker_pct", DEFAULT_CONFIG["drawdown_circuit_breaker_pct"])),
+        "equity_curve_ema_days": eq_ema_days,
+        "equity_curve_ema_usd": eq_ema_val,
         "hrp_weights": hrp_weights,
         "hmm_regime": hmm,
         **turb_info,
@@ -8489,7 +8516,12 @@ def auto_register_daily_paper_picks(
         if cand.get("gk_stress_haircut_applied"):
             alloc_pct *= float(config.get("gk_isr_alloc_multiplier", 0.80))
         if cand.get("circuit_breaker_applied"):
-            alloc_pct *= float(config.get("drawdown_alloc_multiplier", 0.50))
+            cb_live_mult = (
+                float(config.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
+                if int(config.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"])) > 0
+                else float(config.get("drawdown_alloc_multiplier", 0.50))
+            )
+            alloc_pct *= cb_live_mult
         max_vt = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
         alloc_pct = round(max(2.0, min(max_vt, alloc_pct)), 1)
         base_cap = comp_base_cap
@@ -8580,7 +8612,12 @@ def auto_register_daily_paper_picks(
         if cand.get("gk_stress_haircut_applied"):
             alloc_m *= float(config.get("gk_isr_alloc_multiplier", 0.80))
         if cand.get("circuit_breaker_applied"):
-            alloc_m *= float(config.get("drawdown_alloc_multiplier", 0.50))
+            cb_live_mult_m = (
+                float(config.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
+                if int(config.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"])) > 0
+                else float(config.get("drawdown_alloc_multiplier", 0.50))
+            )
+            alloc_m *= cb_live_mult_m
         max_vt_m = float(config.get("vol_target_max_alloc_pct", DEFAULT_CONFIG["vol_target_max_alloc_pct"]))
         alloc_m = round(max(2.0, min(max_vt_m, alloc_m)), 1)
         base_cap = comp_base_cap
@@ -10343,6 +10380,8 @@ def run_portfolio_walk_forward_backtest(
     cb_thresh_pct = float(cfg.get("drawdown_circuit_breaker_pct", -10.0))
     cb_window_days = int(cfg.get("drawdown_circuit_breaker_window_days", 90))
     cb_alloc_mult = float(cfg.get("drawdown_alloc_multiplier", 0.50))
+    eq_ema_days = int(cfg.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"]))
+    eq_ema_mult = float(cfg.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
     gk_isr_thresh = float(cfg.get("gk_isr_threshold", 1.30))
     gk_isr_mult = float(cfg.get("gk_isr_alloc_multiplier", 0.80))
     max_ar_bps = float(cfg.get("max_abdi_ranaldo_spread_bps", DEFAULT_CONFIG["max_abdi_ranaldo_spread_bps"]))
@@ -10439,6 +10478,7 @@ def run_portfolio_walk_forward_backtest(
     dd_sq_sum = 0.0
     equity_curve: list[dict[str, Any]] = []
     eq_hist: list[float] = [float(initial_capital)]
+    eq_ema: float = float(initial_capital)
     daily_rets: list[float] = []
     daily_dates: list[str] = []
     daily_eqs: list[float] = []
@@ -10799,10 +10839,15 @@ def run_portfolio_walk_forward_backtest(
         if t == start_bar or t == n_bars - 1 or t % 30 == 0:
             equity_curve.append({"bar": timeline[t], "equity_usd": round(eq_t, 2), "open_positions": len(open_pos)})
 
-        # Live-parity Rolling N-Day Drawdown Circuit Breaker (-10.0% over 90d -> 0.50x new sizing)
-        ref_pk = peak_eq if cb_window_days <= 0 else max(eq_hist[-cb_window_days:])
-        cb_dd = ((eq_t - ref_pk) / ref_pk) * 100.0 if ref_pk > 0.0 else 0.0
-        cb_mult = cb_alloc_mult if cb_dd <= cb_thresh_pct else 1.0
+        # Live-parity Risk Throttle: Self-Adaptive Equity-Curve EMA_30 (v12.5.0) or legacy Rolling-90D DD CB
+        if eq_ema_days > 0:
+            alpha_eq = 2.0 / (float(eq_ema_days) + 1.0)
+            eq_ema = alpha_eq * eq_t + (1.0 - alpha_eq) * eq_ema
+            cb_mult = eq_ema_mult if eq_t < eq_ema else 1.0
+        else:
+            ref_pk = peak_eq if cb_window_days <= 0 else max(eq_hist[-cb_window_days:])
+            cb_dd = ((eq_t - ref_pk) / ref_pk) * 100.0 if ref_pk > 0.0 else 0.0
+            cb_mult = cb_alloc_mult if cb_dd <= cb_thresh_pct else 1.0
         if cb_mult < 1.0:
             circuit_breaker_days += 1
 
@@ -11102,7 +11147,10 @@ def run_portfolio_walk_forward_backtest(
             "total_pnl_usd": round(sum(p_v for p_v, _ in trs_s), 2),
         }
 
-    cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
+    if eq_ema_days > 0:
+        cb_lbl = f"EqCurve EMA{eq_ema_days} ({eq_ema_mult:.2f}x)"
+    else:
+        cb_lbl = f"Rolling-{cb_window_days}D DD CB {cb_thresh_pct:.1f}%" if cb_window_days > 0 else f"ATH DD CB {cb_thresh_pct:.1f}%"
     top_contrib = sorted(symbol_pnl.items(), key=lambda x: x[1], reverse=True)[:5]
     dca_lbl = " | Macro-Aware DCA Freeze" if dca_freeze_on_macro else ""
     iso_tag = f" + IsoHeat {dip_max_heat_pct:.1f}%" if isolated_heat else ""
