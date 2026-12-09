@@ -32,6 +32,7 @@ def generate_web_dashboard(
     order_tickets: list[dict[str, Any]] | None = None,
     drift_info: dict[str, Any] | None = None,
     backup_info: dict[str, Any] | None = None,
+    live_price_overrides: dict[str, float] | None = None,
 ) -> Path:
     """Build self-contained interactive HTML dashboard from latest live state, scan, backtest, and stress test."""
     root = base_dir or BASE_DIR
@@ -75,6 +76,10 @@ def generate_web_dashboard(
         for a in (latest_scan.get("assets") or [])
         if a.get("price")
     }
+    if live_price_overrides:
+        for k_s, v_p in live_price_overrides.items():
+            if v_p and float(v_p) > 0.0:
+                live_prices[str(k_s).upper()] = float(v_p)
     open_positions = [p for p in (watchlist.get("positions") or []) if p.get("status") in open_statuses and not p.get("closed_at")]
 
     # Real-money config
@@ -164,8 +169,8 @@ def generate_web_dashboard(
         )
     trades_rows = "".join(trade_row_items) or '<tr><td colspan="6" style="text-align:center;color:#8b949e">Belum ada eksekusi trade tercatat.</td></tr>'
 
-    ver_str = html.escape(str(cfg.get("version") or "12.7.0"))
-    gen_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    ver_str = html.escape(str(cfg.get("version") or "12.9.0"))
+    gen_ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     drift_status = html.escape(str(drift.get("status") or "EARLY_SAMPLE"))
     drift_notes = html.escape(" ".join(drift.get("notes") or ["Memantau keselarasan eksekusi live vs backtest."]))
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
@@ -176,6 +181,7 @@ def generate_web_dashboard(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="refresh" content="300" />
 <title>Quant Science v{ver_str} — Interactive Dashboard</title>
 <style>
   :root {{ --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --blue:#58a6ff; --amber:#d29922; }}
@@ -218,7 +224,7 @@ def generate_web_dashboard(
       <h1>📊 Quant Science v{ver_str} — Interactive Spot Dashboard</h1>
       <div class="sub">100% Pure Spot Halal • Tri-Engine (6T+2M+2D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated {gen_ts}</div>
     </div>
-    <div class="sub">Backup 30D: <b>{bkp_cnt}</b> snapshot · Drift: <b>{drift_status}</b></div>
+    <div class="sub">Backup 30D: <b>{bkp_cnt}</b> snapshot · Drift: <b>{drift_status}</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
 
   <div class="kpi-grid">

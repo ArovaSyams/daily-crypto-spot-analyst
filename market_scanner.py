@@ -12188,6 +12188,13 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     heat_info["max_per_sector"] = max_sec_cfg
     if not open_positions:
         empty_summary = summarize_paper_wallet(today, paper_wallet, [])
+        if not dry_run:
+            try:
+                import web_dashboard
+
+                web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
+            except Exception:
+                pass
         tg_status = "SKIPPED (0 posisi aktif)"
         print(f"[MONITOR POSITIONS] 0 posisi virtual aktif — kas ${cash_bal:,.2f} (100% aman) | Telegram: {tg_status}.")
         print(
@@ -12300,6 +12307,17 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         # Always persist live intraday mark-to-market equity curve & cache so PnL deltas update on every 3H check
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
+        try:
+            import web_dashboard
+
+            live_px_map = {
+                str(s).upper(): float(r["price"])
+                for s, r in assets_by_sym.items()
+                if isinstance(r, dict) and r.get("price")
+            }
+            web_dashboard.generate_web_dashboard(base_dir=BASE_DIR, live_price_overrides=live_px_map)
+        except Exception as exc:
+            warnings.append(f"[WEB DASHBOARD WARNING] {exc}")
 
     notif_cfg = config.get("notifications") or {}
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN") or notif_cfg.get("telegram_bot_token") or ""
