@@ -1049,7 +1049,7 @@ class TestQuantScienceV6Robustness(unittest.TestCase):
                     wl,
                     wallet,
                     {"QNT": cand, "NEAR": second_cand},
-                    cfg,
+                    {**cfg, "dip_sleeve_max_slots": 2},
                     alerts,
                 )
                 self.assertEqual(added, 1)
@@ -1917,7 +1917,7 @@ class TestQuantScienceV7AdvancedEngines(unittest.TestCase):
             "AVAX": _mk_bars(25.0, 2.5),
             "LINK": _mk_bars(15.0, 4.0),
         }
-        bt = ms.run_portfolio_walk_forward_backtest(klines, config=ms.DEFAULT_CONFIG, initial_capital=10000.0)
+        bt = ms.run_portfolio_walk_forward_backtest(klines, config={**ms.DEFAULT_CONFIG, "dip_sleeve_max_slots": 2}, initial_capital=10000.0)
         self.assertGreaterEqual(bt["bars_simulated"], 70)
         self.assertGreater(bt["total_trades"], 0)
         self.assertGreater(bt["final_equity_usd"], 0.0)
@@ -3341,7 +3341,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         }
         r_alerts: list[str] = []
         added = ms.auto_register_daily_paper_picks(
-            today, [cand], wl_low, pw_low, {"QNT": cand}, ms.DEFAULT_CONFIG, r_alerts
+            today, [cand], wl_low, pw_low, {"QNT": cand}, {**ms.DEFAULT_CONFIG, "dip_sleeve_max_slots": 2}, r_alerts
         )
         self.assertEqual(added, 0)
         self.assertEqual(pw_low["overflow_capital_deployed_usd"], 0.0)
@@ -3434,7 +3434,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             "LINK": _mk_series(15.0, 2.2),
             "NEAR": _mk_series(4.0, 3.6),
         }
-        bt = ms.run_portfolio_walk_forward_backtest(klines, config=ms.DEFAULT_CONFIG, initial_capital=10000.0)
+        bt = ms.run_portfolio_walk_forward_backtest(klines, config={**ms.DEFAULT_CONFIG, "dip_sleeve_max_slots": 2}, initial_capital=10000.0)
         self.assertIn("Next-Bar Open[t+1]", bt["execution_model"])
         self.assertGreater(bt["total_trades"], 0)
         self.assertGreater(bt["total_slippage_paid_usd"], 0.0)
@@ -3932,7 +3932,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                     wl,
                     pw,
                     {"SOL": cand},
-                    ms.DEFAULT_CONFIG,
+                    {**ms.DEFAULT_CONFIG, "data_uncertainty_haircut_mult": 1.0},
                     alerts,
                     trend_candidates=[cand],
                 )
@@ -3988,7 +3988,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Tri-Engine (6T+2M+2D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
+        self.assertIn("Tri-Engine (6T+2M+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
 
@@ -4534,6 +4534,46 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         }
         bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
         self.assertIn("ER20>=0.25 + BE1.8x", bt["execution_model"])
+
+    def test_v1290_hardening_sanity_uncertainty_premacro_and_pure_trend_mom(self):
+        # 1. Pure Trend+Momentum default (dip_sleeve_max_slots = 0)
+        self.assertEqual(ms.DEFAULT_CONFIG["dip_sleeve_max_slots"], 0)
+
+        # 2. Outlier Price Sanity Guard catches >35% single-tick API glitches
+        self.assertTrue(ms.is_outlier_price_anomaly(50.0, 100.0, max_jump_pct=35.0))
+        self.assertTrue(ms.is_outlier_price_anomaly(150.0, 100.0, max_jump_pct=35.0))
+        self.assertFalse(ms.is_outlier_price_anomaly(110.0, 100.0, max_jump_pct=35.0))
+
+        # 3. Data Completeness Uncertainty Haircut (0.75x when >30% external fields missing)
+        full_a = {"price": 100.0, "atr_14": 4.0, "ema50_1d": 95.0, "cmf_20d": 0.1, "orderbook": {}, "circulating_supply_pct": 90.0}
+        sparse_a = {"price": 100.0, "atr_14": 4.0}
+        self.assertAlmostEqual(ms.calc_data_completeness_mult(full_a, ms.DEFAULT_CONFIG), 1.0, places=2)
+        self.assertAlmostEqual(ms.calc_data_completeness_mult(sparse_a, ms.DEFAULT_CONFIG), 0.75, places=2)
+
+        # 4. Live evaluate_portfolio applies Pre-Macro H-0 Profit Shield (+1.0x ATR -> BE)
+        pos_pm = {
+            "id": "2026-12-01-SOL",
+            "date_added": "2026-12-01",
+            "strategy_sleeve": "TREND_BREAKOUT",
+            "symbol": "SOL",
+            "status": "PAPER_TRACKED",
+            "reference_spot_price": 100.0,
+            "avg_entry_price": 100.0,
+            "high_since_entry": 106.0,
+            "cut_loss": 90.0,
+            "atr_entry": 5.0,
+            "sim_initialized": True,
+            "remaining_qty": 10.0,
+            "cost_basis_remaining_usd": 1000.0,
+        }
+        wl = {"cooldown_days": 5, "positions": [pos_pm]}
+        assets_pm = {"SOL": {"symbol": "SOL", "price": 106.0, "closed_1d_close": 106.0, "high_24h": 106.0, "atr_14": 5.0, "chandelier_stop_price": 90.0}}
+        _, alerts_pm, _, changed_pm = ms.evaluate_portfolio(
+            date(2026, 12, 9), wl, assets_pm, config=dict(ms.DEFAULT_CONFIG), macro_event_h0=True
+        )
+        self.assertTrue(changed_pm)
+        self.assertAlmostEqual(pos_pm["cut_loss"], 100.2, places=2)
+        self.assertTrue(any("PRE-MACRO SHIELD" in a for a in alerts_pm))
 
 
 if __name__ == "__main__":

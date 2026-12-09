@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.8.0"
+SCANNER_VERSION = "12.9.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -61,7 +61,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "dca_freeze_on_macro_block": True,
     "dual_engine_enabled": True,
     "trend_sleeve_max_slots": 6,
-    "dip_sleeve_max_slots": 2,
+    "dip_sleeve_max_slots": 0,
     "isolated_sleeve_heat": True,
     "dip_sleeve_max_heat_pct": 3.0,
     "dip_require_btc_above_ema50": True,
@@ -74,7 +74,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mom_rotation_rebalance_days": 7,
     "mom_rotation_keep_top_n": 5,
     "mom_rotation_min_ret28_pct": 5.0,
-    "mom_rotation_chandelier_mult": 2.8,
+    "mom_rotation_chandelier_mult": 3.5,
     "vol_target_sizing_enabled": True,
     "vol_target_risk_pct": 2.5,
     "vol_target_min_alloc_pct": 6.0,
@@ -95,6 +95,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_chandelier_atr_mult": 3.5,
     "trend_min_kaufman_er20": 0.25,
     "trend_breakeven_shield_atr": 1.8,
+    "outlier_price_max_jump_pct": 35.0,
+    "data_uncertainty_haircut_mult": 0.75,
+    "pre_macro_h0_shield_atr": 1.0,
     "auto_portfolio_backtest_in_scan": True,
     "max_active_paper_positions": 8,
     "max_positions_per_sector": 2,
@@ -1491,6 +1494,51 @@ def calc_abdi_ranaldo_and_cgw(
         "cgw_vol_reversal": cgw_vol_reversal,
         "cgw_capitulation_reversal": cgw_capitulation_reversal,
     }
+
+
+def is_outlier_price_anomaly(
+    live_price: float | None,
+    ref_price: float | None,
+    max_jump_pct: float = 35.0,
+) -> bool:
+    """Detect single-tick API/flash-wick price glitches deviating > max_jump_pct from reference close (v12.9.0)."""
+    if live_price is None or ref_price is None:
+        return False
+    lp, rp = float(live_price), float(ref_price)
+    if lp <= 0.0 or rp <= 0.0:
+        return True
+    return abs((lp - rp) / rp) * 100.0 > float(max_jump_pct)
+
+
+def calc_data_completeness_mult(
+    asset: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> float:
+    """Apply uncertainty haircut (0.75x) when >30% key external data fields are missing due to API rate-limits (v12.9.0)."""
+    cfg = config or DEFAULT_CONFIG
+    keys = ("price", "atr_14", "ema50_1d", "cmf_20d", "orderbook", "circulating_supply_pct")
+    present = sum(1 for k in keys if asset.get(k) is not None)
+    ratio = present / float(len(keys))
+    if ratio < 0.50:
+        return float(cfg.get("data_uncertainty_haircut_mult", DEFAULT_CONFIG["data_uncertainty_haircut_mult"]))
+    return 1.0
+
+
+def _dispatch_error_heartbeat(context_lbl: str, exc: Exception) -> None:
+    """Send emergency failure heartbeat to Telegram when scheduled scan/monitor crashes unexpectedly (v12.9.0)."""
+    try:
+        cfg = load_scanner_config()
+        tg = (cfg.get("notifications") or {}).get("telegram") or {}
+        if tg.get("enabled") and tg.get("bot_token") and tg.get("chat_id"):
+            msg = (
+                f"🚨 <b>EMERGENCY HEARTBEAT — Quant Science v{SCANNER_VERSION}</b>\n"
+                f"<i>{context_lbl} gagal dijalankan!</i>\n\n"
+                f"<code>{type(exc).__name__}: {str(exc)[:260]}</code>\n"
+                f"Periksa koneksi internet / log lokal segera."
+            )
+            _send_telegram_message(str(tg["bot_token"]), str(tg["chat_id"]), msg)
+    except Exception:
+        pass
 
 
 def calc_equity_curve_ema(eq_values: list[float], span: int = 30) -> float | None:
@@ -6393,6 +6441,7 @@ def evaluate_portfolio(
     freeze_dca: bool = False,
     freeze_reason: str = "",
     mom_top_keep_syms: set[str] | None = None,
+    macro_event_h0: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], set[str], bool]:
     """Audit positions, run virtual $10,000 Tri-Engine DCA/Pyramid/Chandelier/Rotation simulation, and emit alerts."""
     cfg = config or DEFAULT_CONFIG
@@ -6421,6 +6470,12 @@ def evaluate_portfolio(
         live = assets_by_sym.get(sym, {})
         live_price = live.get("price")
         closed_1d = live.get("closed_1d_close")
+        max_jump_pct = float(cfg.get("outlier_price_max_jump_pct", DEFAULT_CONFIG["outlier_price_max_jump_pct"]))
+        if is_outlier_price_anomaly(live_price, closed_1d, max_jump_pct=max_jump_pct):
+            radar_alerts.append(
+                f"[PRICE SANITY GUARD - {sym}] Harga live ({fmt_price(live_price)}) menyimpang >{max_jump_pct:.0f}% dari close 1D ({fmt_price(closed_1d)}) — ditahan anti-glitch."
+            )
+            live_price = closed_1d
         ref_price = pos.get("reference_spot_price")
         blended = pos.get("blended_dca_target")
         cut_loss = pos.get("cut_loss")
@@ -6488,6 +6543,22 @@ def evaluate_portfolio(
                         state_changed = True
                         pos_alerts.append(
                             f"[BREAKEVEN SHIELD - {sym}] Profit >= +{be_shield_atr:.1f}×ATR — SL dikunci ke impas {fmt_price(cut_loss)}."
+                        )
+
+            # Pre-Macro H-0 Profit Shield (v12.9.0): on FOMC/CPI day, protect any open position >= +1.0x ATR to breakeven
+            pre_macro_atr = float(cfg.get("pre_macro_h0_shield_atr", DEFAULT_CONFIG["pre_macro_h0_shield_atr"]))
+            if macro_event_h0 and pre_macro_atr > 0.0 and live_price is not None:
+                avg_pm = float(pos.get("avg_entry_price") or ref_price or 0.0)
+                atr_pm = float(pos.get("atr_entry") or live.get("atr_14") or 0.0)
+                if avg_pm > 0.0 and atr_pm > 0.0 and float(live_price) >= avg_pm + pre_macro_atr * atr_pm:
+                    pm_floor = round(avg_pm * 1.002, 6)
+                    if cut_loss is None or pm_floor > float(cut_loss):
+                        pos["cut_loss"] = pm_floor
+                        cut_loss = pm_floor
+                        pos["trailing_stop_active"] = True
+                        state_changed = True
+                        pos_alerts.append(
+                            f"[PRE-MACRO SHIELD - {sym}] H-0 FOMC/CPI & profit >= +{pre_macro_atr:.1f}×ATR — SL dikunci ke impas {fmt_price(cut_loss)}."
                         )
 
             # Live Anti-Martingale Winner Pyramiding (+50% add-on on proven TREND_BREAKOUT winners, max 1x)
@@ -8601,6 +8672,7 @@ def auto_register_daily_paper_picks(
         alloc_pct = calc_vol_target_alloc_pct(float(price), float(ch_sl), config=config, fallback_alloc_pct=trend_alloc_base)
         if cand.get("gk_stress_haircut_applied"):
             alloc_pct *= float(config.get("gk_isr_alloc_multiplier", 0.80))
+        alloc_pct *= calc_data_completeness_mult(cand, config=config)
         if cand.get("circuit_breaker_applied"):
             cb_live_mult = (
                 float(config.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
@@ -8697,6 +8769,7 @@ def auto_register_daily_paper_picks(
         alloc_m = calc_vol_target_alloc_pct(float(price), float(ch_sl_m), config=config, fallback_alloc_pct=mom_alloc_base)
         if cand.get("gk_stress_haircut_applied"):
             alloc_m *= float(config.get("gk_isr_alloc_multiplier", 0.80))
+        alloc_m *= calc_data_completeness_mult(cand, config=config)
         if cand.get("circuit_breaker_applied"):
             cb_live_mult_m = (
                 float(config.get("equity_curve_below_ema_mult", DEFAULT_CONFIG["equity_curve_below_ema_mult"]))
@@ -9621,6 +9694,7 @@ def run_scan(
     dca_freeze_active = bool(config.get("dca_freeze_on_macro_block", True) and macro_blocked_now)
     mom_keep_syms, mom_ranked_all = evaluate_momentum_rotation_candidates(assets, macro_status, config=config)
     mom_rebal_due = bool(today.weekday() == 0 or macro_status.get("btc_above_ema50") is False or macro_status.get("btc_risk_off"))
+    has_h0_macro = any(int(ev.get("days_until", 99)) == 0 for ev in (macro_status.get("upcoming_events") or []))
     audited_positions, radar_alerts, cooldown_symbols, state_changed = evaluate_portfolio(
         today,
         watchlist,
@@ -9630,6 +9704,7 @@ def run_scan(
         freeze_dca=dca_freeze_active,
         freeze_reason=str(macro_status.get("regime") or "MACRO_BLOCK"),
         mom_top_keep_syms=(mom_keep_syms if mom_rebal_due else None),
+        macro_event_h0=has_h0_macro,
     )
     telemetry = compute_portfolio_telemetry(audited_positions)
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
@@ -10856,7 +10931,8 @@ def run_portfolio_walk_forward_backtest(
                 p["high_since"] = max(float(p.get("high_since") or p["avg_entry"]), high_t)
                 h22_b = bar.get("high22")
                 ref_hi = max(p["high_since"], float(h22_b)) if h22_b is not None else p["high_since"]
-                ch_sl = ref_hi - ch_atr_mult * atr_v
+                eff_ch_use = mom_ch_mult if p.get("sleeve") == "MOM_ROTATION" else ch_atr_mult
+                ch_sl = ref_hi - eff_ch_use * atr_v
                 if ch_sl > p["active_sl"]:
                     p["active_sl"] = ch_sl
                     p["trailing_active"] = True
@@ -12334,7 +12410,12 @@ def main() -> int:
         register_pick(args)
         return 0
     if args.monitor_positions:
-        run_position_monitor(dry_run=args.dry_run)
+        try:
+            run_position_monitor(dry_run=args.dry_run)
+        except Exception as exc:
+            if not args.dry_run:
+                _dispatch_error_heartbeat("Intraday Position Monitor (3H)", exc)
+            raise
         return 0
     if args.backtest_portfolio:
         run_portfolio_backtest_cli(dry_run=args.dry_run)
@@ -12364,13 +12445,18 @@ def main() -> int:
             _send_telegram_message(str(tg_w["bot_token"]), str(tg_w["chat_id"]), msg_w)
             print("Weekly report dispatched to Telegram.")
         return 0
-    run_scan(
-        dry_run=args.dry_run,
-        auto_paper_override=(False if args.no_auto_paper else None),
-        trigger_discovery=args.trigger_discovery,
-        auto_discovery_override=(False if args.no_auto_discovery else None),
-        portfolio_backtest_override=(False if args.no_portfolio_backtest else None),
-    )
+    try:
+        run_scan(
+            dry_run=args.dry_run,
+            auto_paper_override=(False if args.no_auto_paper else None),
+            trigger_discovery=args.trigger_discovery,
+            auto_discovery_override=(False if args.no_auto_discovery else None),
+            portfolio_backtest_override=(False if args.no_portfolio_backtest else None),
+        )
+    except Exception as exc:
+        if not args.dry_run:
+            _dispatch_error_heartbeat("Daily Spot Market Scan", exc)
+        raise
     return 0
 
 
