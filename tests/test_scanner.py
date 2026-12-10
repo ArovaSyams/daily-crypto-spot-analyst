@@ -4857,6 +4857,9 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("autoAdaptCap", txt)
             self.assertIn("calcAdaptiveAlloc", txt)
             self.assertIn("Mode Auto-Adaptif Modal Kecil", txt)
+            self.assertIn("Rencana Eksekusi Hari Ini", txt)
+            self.assertIn("simToggleBtn", txt)
+            self.assertIn("near_radar", txt)
 
 
 if __name__ == "__main__":

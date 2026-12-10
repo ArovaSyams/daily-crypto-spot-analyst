@@ -154,6 +154,8 @@ def generate_web_dashboard(
         rm_rec = {"configured": False, "mode": "MANUAL_ONLY", "real_equity_usd": rm_cap, "real_equity_idr": int(rm_cap * fx_idr)}
 
     rm_configured = bool(rm_rec.get("configured"))
+    fx_idr = float(rm_rec.get("usd_to_idr") or real_wallet.get("usd_to_idr") or fx_idr)
+    fx_source = str(real_wallet.get("usd_to_idr_source") or "config")
     rm_eq_u = float(rm_rec.get("real_equity_usd") or 0.0)
     rm_eq_i = int(rm_rec.get("real_equity_idr") or 0)
     rm_contrib_u = float(rm_rec.get("net_contributed_usd") if rm_rec.get("net_contributed_usd") is not None else rm_cap)
@@ -409,8 +411,10 @@ def generate_web_dashboard(
         "real_dates": rm_dates[-120:],
         "real_equity": rm_eq_series[-120:],
         "tickets": tickets,
+        "near_radar": (near_bo or [])[:3],
         "default_capital_usd": round(rm_ticket_cap, 2),
-        "usd_to_idr": fx_idr,
+        "usd_to_idr": round(fx_idr, 2),
+        "fx_source": fx_source,
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
@@ -1084,16 +1088,23 @@ def generate_web_dashboard(
 
       <div class="glass-card">
         <div class="card-head">
-          <h2 class="card-title"><span class="icon-box">💼</span>Kalkulator Real-Money Order Ticket (Manual Spot)</h2>
-          <span class="card-sub">Default otomatis mengikuti Ekuitas Real Live Anda + adaptasi modal kecil Tokocrypto (`min $5 USDT`)</span>
+          <div>
+            <h2 class="card-title"><span class="icon-box">🎯</span>Rencana Eksekusi Hari Ini (Otomatis dari Tokocrypto)</h2>
+            <div class="card-sub">Mengikuti saldo real &amp; kurs <b>USDT/IDR</b> live (min. order <code>$5.00 USDT</code>)</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="chip chip-teal mono" id="fxLiveBadge">USDT/IDR Rp {int(round(fx_idr)):,}</span>
+            <button type="button" class="glass-btn" onclick="toggleSimDrawer()" id="simToggleBtn">🎛️ Simulasi Modal Lain</button>
+          </div>
         </div>
-        <div class="calc-bar">
-          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_ticket_cap:.2f}" min="1" step="5" /></label>
+        <div id="simDrawer" class="calc-bar" style="display:none;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid var(--border)">
+          <label>Modal Simulasi (USD): <input id="capUsd" type="number" value="{rm_ticket_cap:.2f}" min="1" step="5" /></label>
           <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text)">
             <input id="autoAdaptCap" type="checkbox" {'checked' if rm_adaptive_def else ''} />
             <span>Mode Auto-Adaptif Modal Kecil (Tahap 1/2/3)</span>
           </label>
+          <button type="button" class="glass-btn" style="padding:5px 10px" onclick="resetSimDefaults()">↺ Reset Saldo Asli</button>
         </div>
         <div id="adaptStageBanner" class="verdict-banner" style="margin-bottom:12px"></div>
         <div id="ticketTable" class="tbl-wrap"></div>
@@ -1406,9 +1417,39 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn) {{
   return {{ stage, stageLabel, effPct, buyUsd, statusChip, skipRank }};
 }}
 
+function toggleSimDrawer() {{
+  const d = document.getElementById('simDrawer');
+  const b = document.getElementById('simToggleBtn');
+  if (!d) return;
+  const open = d.style.display === 'none';
+  d.style.display = open ? 'flex' : 'none';
+  if (b) b.textContent = open ? '✖️ Tutup Simulasi' : '🎛️ Simulasi Modal Lain';
+}}
+
+function resetSimDefaults() {{
+  const cEl = document.getElementById('capUsd');
+  const fEl = document.getElementById('fxIdr');
+  if (cEl) cEl.value = DATA.default_capital_usd.toFixed(2);
+  if (fEl) fEl.value = Math.round(DATA.usd_to_idr);
+  renderTickets();
+}}
+
+function copyTicketLine(btnEl, encodedTxt) {{
+  let txt = '';
+  try {{ txt = decodeURIComponent(encodedTxt); }} catch (e) {{ txt = encodedTxt; }}
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(txt).then(() => {{
+      const old = btnEl.textContent;
+      btnEl.textContent = '✅ Tersalin';
+      setTimeout(() => {{ btnEl.textContent = old; }}, 1400);
+    }}).catch(() => {{}});
+  }}
+}}
+
 function renderTickets() {{
   const box = document.getElementById('ticketTable');
   const banner = document.getElementById('adaptStageBanner');
+  const fxBadge = document.getElementById('fxLiveBadge');
   if (!box) return;
   const rawCap = parseFloat(document.getElementById('capUsd').value);
   const cap = Number.isFinite(rawCap) ? Math.max(0, rawCap) : DATA.default_capital_usd;
@@ -1416,19 +1457,38 @@ function renderTickets() {{
   const adaptEl = document.getElementById('autoAdaptCap');
   const adaptOn = adaptEl ? !!adaptEl.checked : true;
   try {{ localStorage.setItem('qs_auto_adapt', adaptOn ? '1' : '0'); }} catch (e) {{}}
+  if (fxBadge) fxBadge.textContent = `USDT/IDR Rp ${{Math.round(fx).toLocaleString('id-ID')}}${{DATA.fx_source === 'tokocrypto_live' ? ' (Live)' : ''}}`;
+
+  const estAdp = calcAdaptiveAlloc(cap, 12.0, 1.0, 0, 'SOL', adaptOn);
+  const estIdr = Math.round(estAdp.buyUsd * fx);
+  const minUsdtIdr = Math.round(5 * fx);
 
   if (banner) {{
-    const probe = calcAdaptiveAlloc(cap, 12.0, 1.0, 0, 'SOL', adaptOn);
     const minNote = cap < 5.0
-      ? ` · ⚠️ Saldo saat ini <b>$${{cap.toFixed(2)}}</b> (&lt; min. <b>$5.00 USDT</b> / ~Rp ${{Math.round(5 * fx).toLocaleString('id-ID')}}) — parkir kas dulu sampai top up berikutnya.`
-      : '';
-    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + probe.stageLabel : '📐 <b>Mode Standar v12.9.0:</b> Proporsi penuh backtest (12%–14%)') + minNote;
+      ? ` · ⚠️ Modal <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}) di bawah min. <b>$5.00 USDT</b> (Rp ${{minUsdtIdr.toLocaleString('id-ID')}})`
+      : ` · Estimasi 1 posisi berikutnya: <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}} · ${{estAdp.effPct.toFixed(1)}}%)`;
+    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + estAdp.stageLabel : '📐 <b>Mode Standar v12.9.0:</b> Proporsi penuh 12%–14%') + minNote;
   }}
 
   if (!DATA.tickets || !DATA.tickets.length) {{
-    box.innerHTML = '<div class="empty-glass">Tidak ada sinyal beli baru hari ini (<b>STAND ASIDE</b> — tahan 100% kas aman).</div>';
+    const radar = DATA.near_radar || [];
+    let radarHtml = '';
+    if (radar.length) {{
+      const rRows = radar.map((nb, idx) => {{
+        const adp = calcAdaptiveAlloc(cap, 12.0, 1.0, idx, nb.symbol || '', adaptOn);
+        const bUsd = adp.buyUsd;
+        const bIdr = Math.round(bUsd * fx);
+        const qty = bUsd > 0 && nb.price > 0 ? (bUsd / nb.price).toFixed(5) : '0.00000';
+        return `<tr><td><b>${{nb.symbol}}/USDT</b></td><td class="mono pos">-${{Number(nb.dist_to_dc20_pct || 0).toFixed(2)}}% ke BO</td><td class="mono">$${{nb.price}}</td><td class="mono"><b>$${{bUsd.toFixed(2)}}</b> (Rp ${{bIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td>${{adp.statusChip}}</td></tr>`;
+      }}).join('');
+      radarHtml = `<div class="card-sub" style="margin:12px 0 6px;font-weight:600;color:var(--text)">👀 Preview Simulasi Jika Kandidat Radar Breakout Besok <i>(Belum Konfirmasi BUY — Tunggu Sinyal Harian)</i></div><table><thead><tr><th>Kandidat</th><th>Jarak BO</th><th>Harga Kini</th><th>Estimasi Beli (USD / IDR)</th><th>Estimasi Qty</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rRows}}</tbody></table>`;
+    }} else {{
+      radarHtml = `<div class="empty-glass" style="margin-top:10px">Belum ada kandidat yang mendekati Breakout (≤ 5% DC20). Begitu muncul sinyal <b>BUY</b> resmi dari scan harian, tabel siap eksekusi + tombol salin akan muncul otomatis di sini.</div>`;
+    }}
+    box.innerHTML = `<div class="empty-glass" style="border-style:solid;border-color:rgba(45,212,191,0.22)"><b>⏸️ KEPUTUSAN HARI INI: STAND ASIDE (Tahan 100% Kas di USDT)</b><br/>Tidak ada aksi beli hari ini. Dengan modal acuan <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}), jika besok ada sinyal BUY maka 1 posisi dihitung sebesar <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}}) — ${{estAdp.statusChip}}.</div>${{radarHtml}}`;
     return;
   }}
+
   const rows = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
@@ -1436,9 +1496,10 @@ function renderTickets() {{
     const buyUsd = adp.buyUsd;
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
-    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td></tr>`;
+    const copyTxt = `BUY ${{t.pair}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Limit $${{t.entry_limit_price}}${{t.stop_loss_1d_close ? ' | SL $' + t.stop_loss_1d_close : ''}}`;
+    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td><td><button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button></td></tr>`;
   }}).join('');
-  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rows}}</tbody></table>`;
+  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th><th>Status Tokocrypto</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>`;
 }}
 
 function applyMaskState() {{

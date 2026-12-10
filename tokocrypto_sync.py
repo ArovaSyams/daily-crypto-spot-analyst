@@ -32,6 +32,35 @@ STABLE_QUOTE_ASSETS = {"USDT", "USDC", "BUSD", "FDUSD"}
 IDR_QUOTE_ASSETS = {"IDR", "BIDR"}
 
 
+def fetch_live_usdt_idr_rate(timeout: int = 5) -> float | None:
+    """Fetch live USDT/IDR exchange rate from Tokocrypto public depth (fallback Binance spot)."""
+    urls = [
+        ("tokocrypto", f"{TOKOCRYPTO_BASE_URL}/open/v1/market/depth?symbol=USDT_IDR&limit=1"),
+        ("binance", "https://api.binance.com/api/v3/ticker/price?symbol=USDTIDR"),
+    ]
+    for kind, url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            px = 0.0
+            if kind == "tokocrypto":
+                dd = data.get("data") or {}
+                bids = dd.get("bids") or []
+                asks = dd.get("asks") or []
+                if bids and asks:
+                    px = (float(bids[0][0]) + float(asks[0][0])) / 2.0
+                elif bids:
+                    px = float(bids[0][0])
+            else:
+                px = float(data.get("price") or 0.0)
+            if 10000.0 <= px <= 35000.0:
+                return round(px, 2)
+        except Exception:
+            continue
+    return None
+
+
 class TokocryptoAPIError(RuntimeError):
     """Raised when Tokocrypto Read-Only API returns an HTTP or business error."""
 
@@ -359,6 +388,7 @@ def sync_real_money_portfolio(
     dry_run: bool = False,
     client: TokocryptoReadOnlyClient | None = None,
     now_dt: datetime | None = None,
+    live_fx_idr: float | None = None,
 ) -> dict[str, Any]:
     """Synchronize Tokocrypto Read-Only spot balances & filled orders into state/real_money_wallet.json."""
     now = now_dt or datetime.now(timezone.utc).astimezone()
@@ -367,7 +397,13 @@ def sync_real_money_portfolio(
     cfg = config or {}
     enabled, api_key, api_secret, rm_cfg = _resolve_credentials(cfg)
     wallet = load_real_wallet(base_dir, config=cfg)
-    fx_idr = float(cfg.get("usd_to_idr_rate", wallet.get("usd_to_idr", 16000.0)))
+    fetched_fx = live_fx_idr if (live_fx_idr and float(live_fx_idr) > 0.0) else (fetch_live_usdt_idr_rate() if client is None else None)
+    if fetched_fx and 10000.0 <= float(fetched_fx) <= 35000.0:
+        fx_idr = float(fetched_fx)
+        wallet["usd_to_idr_source"] = "tokocrypto_live"
+    else:
+        fx_idr = float(cfg.get("usd_to_idr_rate", wallet.get("usd_to_idr", 16000.0)))
+        wallet.setdefault("usd_to_idr_source", "config")
     wallet["usd_to_idr"] = round(fx_idr, 2)
     fee_bps = float(rm_cfg.get("fee_bps", 15.0))
     tax_bps = float(rm_cfg.get("pph22_tax_bps", 21.0))
@@ -723,7 +759,10 @@ def reconcile_real_vs_paper(
     cfg = config or {}
     rw = real_wallet or {}
     pw = paper_wallet or {}
-    fx_idr = float(cfg.get("usd_to_idr_rate", rw.get("usd_to_idr", 16000.0)))
+    if rw.get("usd_to_idr_source") == "tokocrypto_live" and float(rw.get("usd_to_idr") or 0.0) > 0.0:
+        fx_idr = float(rw["usd_to_idr"])
+    else:
+        fx_idr = float(cfg.get("usd_to_idr_rate", rw.get("usd_to_idr", 16000.0)))
     prices = {str(k).upper(): float(v) for k, v in (live_prices or {}).items() if v and float(v) > 0.0}
 
     has_data = bool(rw.get("last_synced_at") or rw.get("synced_fills") or rw.get("manual_fills") or rw.get("holdings"))

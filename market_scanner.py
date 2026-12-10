@@ -10089,16 +10089,17 @@ def run_scan(
             cfg_rm_cap = float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"]))
             eff_rm_cap = (
                 float(rm_rec["real_equity_usd"])
-                if (rm_rec.get("configured") and float(rm_rec.get("real_equity_usd") or 0.0) >= 5.0)
+                if (rm_rec.get("configured") and float(rm_rec.get("real_equity_usd") or 0.0) > 0.0)
                 else cfg_rm_cap
             )
+            eff_fx_idr = float(rm_rec.get("usd_to_idr") or config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"]))
             adaptive_sc = bool((config.get("real_money_sync") or {}).get("adaptive_small_cap", True))
             real_money_tickets = ops_analytics.build_real_money_order_tickets(
                 trend_candidates=trend_top3,
                 mom_candidates=mom_top2,
                 dip_candidates=top3,
                 capital_usd=eff_rm_cap,
-                usd_to_idr=float(config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"])),
+                usd_to_idr=eff_fx_idr,
                 config=config,
                 adaptive_small_cap=adaptive_sc,
             )
