@@ -50,20 +50,20 @@
   <header>
     <div>
       <h1>📊 Quant Science v12.9.0 — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 01:10 Turkey Standard Time</div>
+      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 08:13 Turkey Standard Time</div>
     </div>
-    <div class="sub">Backup 30D: <b>0</b> snapshot · Drift: <b>EARLY_SAMPLE</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
+    <div class="sub">Backup 30D: <b>2</b> snapshot · Drift: <b>EARLY_SAMPLE</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
 
   <div class="guard-safe">🛡️ <b>Intraday &amp; Depeg Guard: SAFE</b> · Mode Alert-Only (<code>-25% &amp; 4.0×ATR</code> · 0 false wick 8Y) · USDC/USDT <i>menunggu siklus 3H</i></div>
 
   <div class="kpi-grid">
-    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,053.46</div><div class="sub neg">-9.47% ROI</div></div>
-    <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">$8,634.94</div><div class="sub">95.4% dari ekuitas</div></div>
-    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">$9,728.66</div><div class="sub neg">BELOW EMA (0.65×)</div></div>
+    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,078.60</div><div class="sub neg">-9.21% ROI</div></div>
+    <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">$8,634.94</div><div class="sub">95.1% dari ekuitas</div></div>
+    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">$9,686.72</div><div class="sub neg">BELOW EMA (0.65×)</div></div>
     <div class="kpi"><div class="lbl">DynComp Aktif</div><div class="val">35% (Defensive)</div><div class="sub">Auto-scaling profit</div></div>
     <div class="kpi"><div class="lbl">Posisi Aktif</div><div class="val">2 / 8</div><div class="sub">MaxDD Live: -10.07%</div></div>
-    <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">+392.9%</div><div class="sub">CAGR +49.5% · Sharpe 1.28</div></div>
+    <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">+421.1%</div><div class="sub">CAGR +51.6% · Sharpe 1.31</div></div>
   </div>
 
   <div class="grid-2">
@@ -83,19 +83,19 @@
             <div class="pos-card">
               <div class="pos-head">
                 <div><span class="sym">NEAR</span> <span class="badge">DIP_REVERSION</span></div>
-                <div class="neg"><b>-0.08$ (-0.11%)</b></div>
+                <div class="neg"><b>-1.45$ (-1.90%)</b></div>
               </div>
-              <div class="pos-meta">Entry <code>$2.836</code> · Live <code>$2.833</code> · Value <code>$75.92</code></div>
-              <div class="bar-wrap"><div class="bar-fill" style="width:42.7%"></div></div>
+              <div class="pos-meta">Entry <code>$2.836</code> · Live <code>$2.782</code> · Value <code>$74.55</code></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:39.5%"></div></div>
               <div class="pos-foot"><span>SL $2.155</span><span>TP1 $3.744</span></div>
             </div>
             <div class="pos-card">
               <div class="pos-head">
                 <div><span class="sym">ZEC</span> <span class="badge">DIP_REVERSION</span></div>
-                <div class="pos"><b>+0.29$ (+0.08%)</b></div>
+                <div class="pos"><b>+19.11$ (+5.46%)</b></div>
               </div>
-              <div class="pos-meta">Entry <code>$750.4</code> · Live <code>$751</code> · Value <code>$350.29</code></div>
-              <div class="bar-wrap"><div class="bar-fill" style="width:34.2%"></div></div>
+              <div class="pos-meta">Entry <code>$750.4</code> · Live <code>$791.4</code> · Value <code>$369.11</code></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:43.3%"></div></div>
               <div class="pos-foot"><span>SL $600</span><span>TP1 $1042</span></div>
             </div></div>
   </div>
@@ -140,13 +140,13 @@
     <div class="panel">
       <h2>🔍 Live-vs-Backtest Drift Scorecard</h2>
       <div class="verdict-pill">EARLY_SAMPLE</div>
-      <p style="font-size:0.88rem;color:#c9d1d9;margin-top:4px">Memantau keselarasan eksekusi live vs backtest.</p>
+      <p style="font-size:0.88rem;color:#c9d1d9;margin-top:4px">Sampel live masih awal (0 trade selesai; butuh &gt;=10 trade untuk uji drift statistik).</p>
       <table>
         <thead><tr><th>Metrik</th><th>Live</th><th>Backtest</th></tr></thead>
         <tbody>
-          <tr><td>Win Rate</td><td>—% (0 tr)</td><td>—%</td></tr>
-          <tr><td>Avg Slippage</td><td>— bps</td><td>10.0 bps</td></tr>
-          <tr><td>Max Drawdown</td><td>-10.07%</td><td>-35.77%</td></tr>
+          <tr><td>Win Rate</td><td>None% (0 tr)</td><td>None%</td></tr>
+          <tr><td>Avg Slippage</td><td>None bps</td><td>10.0 bps</td></tr>
+          <tr><td>Max Drawdown</td><td>-10.07%</td><td>-34.99%</td></tr>
         </tbody>
       </table>
     </div>
@@ -162,7 +162,7 @@
 </div>
 
 <script>
-const DATA = {"dates": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"], "equity": [10000.0, 10000.53, 10005.04, 10017.12, 9983.8, 9974.84, 10018.59, 10054.44, 9959.11, 9957.82, 10022.55, 10067.72, 10025.6, 9873.83, 9837.87, 9142.08, 9087.18, 9059.61, 9057.08, 9053.46], "ema30": [10000.0, 10000.03, 10000.36, 10001.44, 10000.3, 9998.66, 9999.94, 10003.46, 10000.6, 9997.84, 9999.43, 10003.84, 10005.24, 9996.76, 9986.51, 9932.03, 9877.53, 9824.76, 9775.23, 9728.66], "drawdown": [0.0, 0.0, 0.0, 0.0, -0.33, -0.42, 0.0, 0.0, -0.95, -0.96, -0.32, 0.0, -0.42, -1.93, -2.28, -9.19, -9.74, -10.01, -10.04, -10.07], "tickets": [], "default_capital_usd": 1000.0, "usd_to_idr": 16000.0};
+const DATA = {"dates": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"], "equity": [10000.0, 10000.53, 10005.04, 10017.12, 9983.8, 9974.84, 10018.59, 10054.44, 9959.11, 9957.82, 10022.55, 10067.72, 10025.6, 9873.83, 9837.87, 9142.08, 9087.18, 9059.61, 9057.08, 9053.46, 9078.6], "ema30": [10000.0, 10000.03, 10000.36, 10001.44, 10000.3, 9998.66, 9999.94, 10003.46, 10000.6, 9997.84, 9999.43, 10003.84, 10005.24, 9996.76, 9986.51, 9932.03, 9877.53, 9824.76, 9775.23, 9728.66, 9686.72], "drawdown": [0.0, 0.0, 0.0, 0.0, -0.33, -0.42, 0.0, 0.0, -0.95, -0.96, -0.32, 0.0, -0.42, -1.93, -2.28, -9.19, -9.74, -10.01, -10.04, -10.07, -9.82], "tickets": [], "default_capital_usd": 1000.0, "usd_to_idr": 16000.0};
 function drawLineChart(canvasId, seriesList, ySuffix) {
   const c = document.getElementById(canvasId);
   if (!c) return;

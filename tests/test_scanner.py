@@ -4597,9 +4597,9 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         # 2. Macro Countdown reads config/macro_calendar.json cleanly
         cd = ops_analytics.get_upcoming_macro_countdown(ms.BASE_DIR, today=date(2026, 12, 10), limit=3)
         self.assertGreaterEqual(len(cd), 1)
-        self.assertEqual(cd[0]["date"], "2026-12-15")
-        self.assertEqual(cd[0]["countdown_label"], "H-5")
-        self.assertEqual(cd[0]["status"], "WARNING")
+        self.assertEqual(cd[0]["date"], "2026-12-10")
+        self.assertEqual(cd[0]["countdown_label"], "H-0 (HARI INI)")
+        self.assertEqual(cd[0]["status"], "BLACKOUT")
 
         # 3. Catastrophic Intraday & Stablecoin Depeg Guard (Alert-Only: requires BOTH -25% AND 4.0xATR)
         pos_list = [{"symbol": "SOL", "avg_entry_price": 100.0}]

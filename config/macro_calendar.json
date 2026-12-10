@@ -10,10 +10,10 @@
       "notes": "CME FedWatch mengindikasikan ~90-94% probabilitas kenaikan +25 bps (ke 4.00%-4.25%)."
     },
     {
-      "date": "2026-12-15",
+      "date": "2026-12-10",
       "name": "US CPI Inflation Release (November 2026 data)",
       "severity": "HIGH",
-      "notes": "Rilis data inflasi AS; sensitif terhadap arah yield Treasury dan Dolar AS."
+      "notes": "BLS CPI release 8:30 AM ET; sensitif terhadap arah yield Treasury dan Dolar AS."
     },
     {
       "date": "2027-01-13",
