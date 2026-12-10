@@ -75,7 +75,7 @@ def compute_live_vs_backtest_drift(
     bt = backtest_summary or {}
     init_bal = float(paper_wallet.get("initial_balance_usd", 10000.0))
     curve = paper_wallet.get("equity_curve") or []
-    trades = paper_wallet.get("trades") or []
+    trades = paper_wallet.get("trade_history") or paper_wallet.get("trades") or []
 
     # Live equity & Equity-Curve EMA_30 check
     eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve] if curve else [init_bal]
@@ -98,11 +98,12 @@ def compute_live_vs_backtest_drift(
             live_mdd = dd
 
     # Closed trades win rate & realized slippage
-    closed_pnls = [
-        float(t["realized_pnl_usd"])
-        for t in trades
-        if t.get("realized_pnl_usd") is not None and str(t.get("action") or "").startswith(("SELL", "SL", "TP", "TRAIL", "EXIT", "ROTATION"))
-    ]
+    closed_pnls: list[float] = []
+    for t in trades:
+        act = str(t.get("action") or "").upper()
+        pnl_v = t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd")
+        if pnl_v is not None and act.startswith(("SELL", "SL", "TP", "TRAIL", "EXIT", "ROTATION")):
+            closed_pnls.append(float(pnl_v))
     n_closed = len(closed_pnls)
     live_wr = round(sum(1 for x in closed_pnls if x > 0.0) / float(n_closed) * 100.0, 1) if n_closed > 0 else None
 

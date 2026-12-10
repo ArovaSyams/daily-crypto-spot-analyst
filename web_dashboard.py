@@ -87,7 +87,15 @@ def generate_web_dashboard(
     rm_cap = float(cfg.get("real_money_capital_usd", 1000.0))
     fx_idr = float(cfg.get("usd_to_idr_rate", 16000.0))
     tickets = order_tickets if order_tickets is not None else (latest_scan.get("real_money_order_tickets") or [])
-    drift = drift_info if drift_info is not None else (latest_scan.get("live_vs_backtest_drift") or {})
+    if drift_info is not None:
+        drift = drift_info
+    else:
+        try:
+            import ops_analytics
+
+            drift = ops_analytics.compute_live_vs_backtest_drift(wallet, bt, config=cfg)
+        except Exception:
+            drift = latest_scan.get("live_vs_backtest_drift") or {}
     bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
 
     # Near-Breakout Radar & Macro Event Countdown (fallback to live computation from latest_scan + macro_calendar)
@@ -228,17 +236,19 @@ def generate_web_dashboard(
           </tbody>
         </table>"""
 
-    # Recent trades table
-    recent_trades = list(reversed((wallet.get("trades") or [])[-12:]))
+    # Recent trades table (supports both paper_wallet.json `trade_history` and legacy `trades` schema)
+    all_trades = wallet.get("trade_history") or wallet.get("trades") or []
+    recent_trades = list(reversed(all_trades[-12:]))
     trade_row_items: list[str] = []
     for t in recent_trades:
-        rp = t.get("realized_pnl_usd")
+        rp = t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd")
         rp_txt = f"${float(rp):+,.2f}" if rp is not None else "—"
         rp_cls = "pos" if float(rp or 0.0) >= 0.0 else "neg"
+        usd_amt = float(t.get("usd_amount") if t.get("usd_amount") is not None else (t.get("usd_value") or 0.0))
         trade_row_items.append(
             f"<tr><td>{html.escape(str(t.get('date', ''))[:10])}</td><td><b>{html.escape(str(t.get('symbol', '')))}</b></td>"
             f"<td><code>{html.escape(str(t.get('action', '')))}</code></td><td>${float(t.get('price') or 0):.4g}</td>"
-            f"<td>${float(t.get('usd_value') or 0):,.2f}</td><td class=\"{rp_cls}\">{rp_txt}</td></tr>"
+            f"<td>${usd_amt:,.2f}</td><td class=\"{rp_cls}\">{rp_txt}</td></tr>"
         )
     trades_rows = "".join(trade_row_items) or '<tr><td colspan="6" style="text-align:center;color:#8b949e">Belum ada eksekusi trade tercatat.</td></tr>'
 
