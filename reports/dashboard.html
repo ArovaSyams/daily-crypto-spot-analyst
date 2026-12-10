@@ -41,6 +41,8 @@
   .tier-imm { background:#da363333; color:#ff7b72; border:1px solid #f8514966; }
   .tier-hot { background:#d2992233; color:#e3b341; border:1px solid #d2992266; }
   .tier-watch { background:#1f6feb33; color:#79c0ff; border:1px solid #388bfd66; }
+  .rm-secret.masked { filter:blur(6px); user-select:none; }
+  .panel-head-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
   .calc-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }
   input[type=number] { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }
 </style>
@@ -50,7 +52,7 @@
   <header>
     <div>
       <h1>📊 Quant Science v12.9.0 — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 11:18 Turkey Standard Time</div>
+      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 20:03 Turkey Standard Time</div>
     </div>
     <div class="sub">Backup 30D: <b>2</b> snapshot · Drift: <b>EARLY_SAMPLE</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
@@ -58,9 +60,9 @@
   <div class="guard-safe">🛡️ <b>Intraday &amp; Depeg Guard: SAFE</b> · Mode Alert-Only (<code>-25% &amp; 4.0×ATR</code> · 0 false wick 8Y) · USDC/USDT <i>menunggu siklus 3H</i></div>
 
   <div class="kpi-grid">
-    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,077.26</div><div class="sub neg">-9.23% ROI</div></div>
+    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">$9,077.40</div><div class="sub neg">-9.23% ROI</div></div>
     <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">$8,634.94</div><div class="sub">95.1% dari ekuitas</div></div>
-    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">$9,686.64</div><div class="sub neg">BELOW EMA (0.65×)</div></div>
+    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">$9,686.65</div><div class="sub neg">BELOW EMA (0.65×)</div></div>
     <div class="kpi"><div class="lbl">DynComp Aktif</div><div class="val">35% (Defensive)</div><div class="sub">Auto-scaling profit</div></div>
     <div class="kpi"><div class="lbl">Posisi Aktif</div><div class="val">2 / 8</div><div class="sub">MaxDD Live: -10.07%</div></div>
     <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">+421.1%</div><div class="sub">CAGR +51.6% · Sharpe 1.31</div></div>
@@ -114,6 +116,14 @@
   </div>
 
   <div class="panel">
+    <div class="panel-head-row">
+      <h2 style="margin:0">💳 Real-Money Portfolio vs Paper Simulation (Tokocrypto Read-Only / Manual)</h2>
+      <button id="maskBtn" onclick="toggleMaskSaldo()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">👁️ Mask Saldo</button>
+    </div>
+    <div class="empty-box"><b>Skenario A Siap Digunakan (Read-Only API Tokocrypto / Manual Ledger).</b><br/>1) Buat API Key di Tokocrypto dengan izin <b>HANYA Read</b> (<code>canWithdraw=0</code>, <code>canTrade=0</code>), isi di <code>config/scanner_config.json</code> lalu jalankan <code>python market_scanner.py --sync-real</code>.<br/>2) Atau catat fill manual kapan saja tanpa API: <code>python market_scanner.py --log-real-trade --symbol SOL --side BUY --price 145 --qty 1.0</code>.</div>
+  </div>
+
+  <div class="panel">
     <h2>💼 Kalkulator Real-Money Order Ticket (Manual Spot — Tanpa API Key)</h2>
     <div class="calc-bar">
       <label>Modal Nyata (USD): <input id="capUsd" type="number" value="1000" min="50" step="50" /></label>
@@ -162,7 +172,7 @@
 </div>
 
 <script>
-const DATA = {"dates": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"], "equity": [10000.0, 10000.53, 10005.04, 10017.12, 9983.8, 9974.84, 10018.59, 10054.44, 9959.11, 9957.82, 10022.55, 10067.72, 10025.6, 9873.83, 9837.87, 9142.08, 9087.18, 9059.61, 9057.08, 9053.46, 9077.26], "ema30": [10000.0, 10000.03, 10000.36, 10001.44, 10000.3, 9998.66, 9999.94, 10003.46, 10000.6, 9997.84, 9999.43, 10003.84, 10005.24, 9996.76, 9986.51, 9932.03, 9877.53, 9824.76, 9775.23, 9728.66, 9686.64], "drawdown": [0.0, 0.0, 0.0, 0.0, -0.33, -0.42, 0.0, 0.0, -0.95, -0.96, -0.32, 0.0, -0.42, -1.93, -2.28, -9.19, -9.74, -10.01, -10.04, -10.07, -9.84], "tickets": [], "default_capital_usd": 1000.0, "usd_to_idr": 16000.0};
+const DATA = {"dates": ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"], "equity": [10000.0, 10000.53, 10005.04, 10017.12, 9983.8, 9974.84, 10018.59, 10054.44, 9959.11, 9957.82, 10022.55, 10067.72, 10025.6, 9873.83, 9837.87, 9142.08, 9087.18, 9059.61, 9057.08, 9053.46, 9077.4], "ema30": [10000.0, 10000.03, 10000.36, 10001.44, 10000.3, 9998.66, 9999.94, 10003.46, 10000.6, 9997.84, 9999.43, 10003.84, 10005.24, 9996.76, 9986.51, 9932.03, 9877.53, 9824.76, 9775.23, 9728.66, 9686.65], "drawdown": [0.0, 0.0, 0.0, 0.0, -0.33, -0.42, 0.0, 0.0, -0.95, -0.96, -0.32, 0.0, -0.42, -1.93, -2.28, -9.19, -9.74, -10.01, -10.04, -10.07, -9.84], "tickets": [], "default_capital_usd": 1000.0, "usd_to_idr": 16000.0};
 function drawLineChart(canvasId, seriesList, ySuffix) {
   const c = document.getElementById(canvasId);
   if (!c) return;
@@ -221,6 +231,16 @@ function renderTickets() {
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
 renderTickets();
+function toggleMaskSaldo() {
+  const els = document.querySelectorAll('.rm-secret');
+  const btn = document.getElementById('maskBtn');
+  const masked = btn && btn.dataset.masked === '1';
+  els.forEach(el => { if (masked) el.classList.remove('masked'); else el.classList.add('masked'); });
+  if (btn) {
+    btn.dataset.masked = masked ? '0' : '1';
+    btn.textContent = masked ? '👁️ Mask Saldo' : '🙈 Tampilkan Saldo';
+  }
+}
 </script>
 </body>
 </html>

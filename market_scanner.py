@@ -143,6 +143,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "discord_webhook_url": "",
         "notify_on_state_transition_only": False,
     },
+    "real_money_sync": {
+        "enabled": False,
+        "exchange": "tokocrypto",
+        "quote_currency": "USDT",
+        "api_key": "",
+        "api_secret": "",
+        "filter_to_universe": True,
+        "ignore_assets": [],
+        "fee_bps": 15.0,
+        "pph22_tax_bps": 21.0,
+        "show_nominal_in_telegram": False,
+    },
 }
 
 SECTOR_GROUPS: dict[str, set[str]] = {
@@ -9001,6 +9013,7 @@ def _format_telegram_html(
     equity_curve: list[dict[str, Any]] | None = None,
     near_breakout_radar: list[dict[str, Any]] | None = None,
     macro_countdown: list[dict[str, Any]] | None = None,
+    real_money_line: str = "",
 ) -> tuple[str, str]:
     """Build visual Rich-Card HTML (blockquotes, sparkline, gauges, SL->TP1 bars) & plain-text Telegram briefing."""
     e = html.escape
@@ -9326,6 +9339,8 @@ def _format_telegram_html(
                 f"{mc_ic} <b>Next Macro:</b> <code>{e(str(mc0.get('countdown_label')))}</code> — "
                 f"{e(str(mc0.get('name')))} ({e(str(mc0.get('date')))})"
             )
+        if real_money_line:
+            tg_lines.append(real_money_line)
 
     tg_html = "\n".join(tg_lines)
     plain_text = "\n".join(plain_lines)
@@ -9436,6 +9451,7 @@ def dispatch_notifications(
     equity_curve: list[dict[str, Any]] | None = None,
     near_breakout_radar: list[dict[str, Any]] | None = None,
     macro_countdown: list[dict[str, Any]] | None = None,
+    real_money_line: str = "",
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -9483,6 +9499,7 @@ def dispatch_notifications(
         equity_curve=equity_curve,
         near_breakout_radar=near_breakout_radar,
         macro_countdown=macro_countdown,
+        real_money_line=real_money_line,
     )
 
     if tg_token and tg_chat:
@@ -10060,6 +10077,29 @@ def run_scan(
         except Exception as exc:
             warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
 
+        real_money_tg_line = ""
+        try:
+            import tokocrypto_sync
+
+            live_px_scan = {str(a["symbol"]).upper(): float(a["price"]) for a in assets if a.get("symbol") and a.get("price")}
+            univ_syms_scan = {str(u["symbol"]).upper() for u in UNIVERSE}
+            rm_sync_res = tokocrypto_sync.sync_real_money_portfolio(
+                BASE_DIR,
+                config=config,
+                live_prices=live_px_scan,
+                universe_symbols=univ_syms_scan,
+                latest_scan={"assets": assets},
+                paper_wallet=paper_wallet,
+                dry_run=dry_run,
+            )
+            rm_rec = tokocrypto_sync.reconcile_real_vs_paper(
+                rm_sync_res.get("wallet"), paper_wallet, live_prices=live_px_scan, config=config
+            )
+            show_nom_tg = bool((config.get("real_money_sync") or {}).get("show_nominal_in_telegram", False))
+            real_money_tg_line = tokocrypto_sync.format_real_money_telegram_line(rm_rec, show_nominal=show_nom_tg)
+        except Exception as exc:
+            warnings.append(f"[REAL-MONEY SYNC WARNING] {exc}")
+
         scan_payload = {
             "version": SCANNER_VERSION,
             "generated_at": now_str,
@@ -10185,6 +10225,7 @@ def run_scan(
             equity_curve=paper_wallet.get("equity_curve"),
             near_breakout_radar=near_breakout_radar,
             macro_countdown=macro_countdown,
+            real_money_line=real_money_tg_line,
         )
         paper_wallet["last_notified_net_equity_usd"] = float(
             paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
@@ -12254,6 +12295,20 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
             except Exception:
                 pass
             try:
+                import tokocrypto_sync
+
+                latest_m0 = load_json(LATEST_SCAN_PATH, {})
+                tokocrypto_sync.sync_real_money_portfolio(
+                    BASE_DIR,
+                    config=config,
+                    universe_symbols={str(u["symbol"]).upper() for u in UNIVERSE},
+                    latest_scan=latest_m0,
+                    paper_wallet=paper_wallet,
+                    dry_run=dry_run,
+                )
+            except Exception:
+                pass
+            try:
                 import web_dashboard
 
                 web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
@@ -12391,6 +12446,25 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         except Exception as exc:
             warnings.append(f"[INTRADAY GUARD WARNING] {exc}")
         try:
+            import tokocrypto_sync
+
+            live_px_rm = {
+                str(s).upper(): float(r["price"])
+                for s, r in assets_by_sym.items()
+                if isinstance(r, dict) and r.get("price")
+            }
+            tokocrypto_sync.sync_real_money_portfolio(
+                BASE_DIR,
+                config=config,
+                live_prices=live_px_rm,
+                universe_symbols={str(u["symbol"]).upper() for u in UNIVERSE},
+                latest_scan=latest_mon,
+                paper_wallet=paper_wallet,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            warnings.append(f"[REAL-MONEY SYNC WARNING] {exc}")
+        try:
             import web_dashboard
 
             live_px_map = {
@@ -12480,6 +12554,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--backtest-portfolio", action="store_true", help="Run 1500-day multi-asset portfolio walk-forward backtest across UNIVERSE")
     parser.add_argument("--web-dashboard", action="store_true", help="Regenerate interactive local HTML dashboard (reports/dashboard.html)")
     parser.add_argument("--weekly-report", action="store_true", help="Generate & send Weekly Executive Report (drift, backup, stress test) to Telegram")
+    parser.add_argument("--sync-real", action="store_true", help="Sync Tokocrypto Read-Only spot balances/fills & update Real-vs-Paper dashboard")
+    parser.add_argument("--log-real-trade", action="store_true", help="Log a manual real-money spot trade into gitignored state/real_money_wallet.json")
+    parser.add_argument("--side", default="BUY", help="Manual real-money trade side: BUY or SELL")
+    parser.add_argument("--qty", type=float, default=None, help="Manual real-money filled coin quantity")
+    parser.add_argument("--ref-price", type=float, default=None, help="Signal reference price for slippage bps calculation")
+    parser.add_argument("--fee-usd", type=float, default=None, help="Optional explicit exchange fee in USD (defaults to fee_bps)")
+    parser.add_argument("--tax-usd", type=float, default=None, help="Optional explicit PMK 50/2025 PPh22 tax in USD (defaults to 0.21%%)")
+    parser.add_argument("--note", default="", help="Optional trade note for --log-real-trade")
     parser.add_argument("--register-pick", action="store_true", help="Register a new virtual simulation spot pick in watchlist_state.json")
     parser.add_argument("--symbol", help="Ticker symbol (e.g., NEAR)")
     parser.add_argument("--status", default="PAPER_TRACKED", help="Position status (PAPER_TRACKED, ACTIVE_DCA, WAITING_DCA, WATCHLIST_ONLY, TP1_HIT, TP2_HIT, STOPPED_OUT)")
@@ -12526,6 +12608,65 @@ def main() -> int:
 
         out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
         print(f"Generated interactive web dashboard: {out_p}")
+        return 0
+    if args.sync_real:
+        import tokocrypto_sync
+        import web_dashboard
+
+        cfg_rm = load_scanner_config()
+        pw_rm = load_json(PAPER_WALLET_PATH, default_paper_wallet())
+        ls_rm = load_json(LATEST_SCAN_PATH, {})
+        res_rm = tokocrypto_sync.sync_real_money_portfolio(
+            BASE_DIR,
+            config=cfg_rm,
+            universe_symbols={str(u["symbol"]).upper() for u in UNIVERSE},
+            latest_scan=ls_rm,
+            paper_wallet=pw_rm,
+            dry_run=args.dry_run,
+        )
+        rec_rm = tokocrypto_sync.reconcile_real_vs_paper(res_rm.get("wallet"), pw_rm, config=cfg_rm)
+        print(
+            f"[REAL-MONEY SYNC] Mode: {res_rm.get('mode')} | Synced: {res_rm.get('synced')} | "
+            f"Equity: ${rec_rm['real_equity_usd']:,.2f} (Rp {rec_rm['real_equity_idr']:,}) | "
+            f"Real ROI: {rec_rm['real_roi_pct']:+.2f}% vs Paper: {rec_rm['paper_roi_pct']:+.2f}%"
+        )
+        if res_rm.get("reason"):
+            print(f"  Info: {res_rm['reason']}")
+        for sw in rec_rm.get("security_warnings") or []:
+            print(f"  [!] {sw}")
+        if not args.dry_run:
+            out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
+            print(f"Updated interactive web dashboard: {out_p}")
+        return 0
+    if args.log_real_trade:
+        import tokocrypto_sync
+        import web_dashboard
+
+        if not args.symbol or args.price is None or args.qty is None:
+            parser.error("--log-real-trade requires --symbol, --price, and --qty")
+        cfg_rm = load_scanner_config()
+        res_log = tokocrypto_sync.log_manual_real_trade(
+            BASE_DIR,
+            symbol=args.symbol,
+            side=args.side,
+            price=args.price,
+            qty=args.qty,
+            fee_usd=args.fee_usd,
+            tax_usd=args.tax_usd,
+            signal_ref_price=args.ref_price,
+            note=args.note,
+            config=cfg_rm,
+            dry_run=args.dry_run,
+        )
+        ent = res_log["entry"]
+        print(
+            f"[LOG REAL TRADE] {ent['side']} {ent['qty']} {ent['symbol']} @ ${ent['price']:.4g} "
+            f"(${ent['usd_amount']:,.2f} | Fee ${ent['est_fee_usd']:.2f} | PPh22 ${ent['est_pph22_tax_usd']:.2f} | "
+            f"Slip: {ent['slippage_bps'] if ent['slippage_bps'] is not None else 'N/A'} bps)"
+        )
+        if not args.dry_run:
+            out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
+            print(f"Updated interactive web dashboard: {out_p}")
         return 0
     if args.weekly_report:
         import ops_analytics

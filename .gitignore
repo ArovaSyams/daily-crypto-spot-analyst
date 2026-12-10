@@ -2,6 +2,10 @@
 config/scanner_config.json
 scanner_config.json
 
+# Private real-money exchange balances & fills (never commit personal funds)
+state/real_money_wallet.json
+data/real_money_sync_latest.json
+
 # Runtime caches & IDE artifacts
 cache/
 *.tmp

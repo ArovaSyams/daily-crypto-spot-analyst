@@ -87,5 +87,17 @@
     "discord_webhook_url": "",
     "notify_on_state_transition_only": false,
     "send_dashboard_image": true
+  },
+  "real_money_sync": {
+    "enabled": false,
+    "exchange": "tokocrypto",
+    "quote_currency": "USDT",
+    "api_key": "",
+    "api_secret": "",
+    "filter_to_universe": true,
+    "ignore_assets": [],
+    "fee_bps": 15.0,
+    "pph22_tax_bps": 21.0,
+    "show_nominal_in_telegram": false
   }
 }

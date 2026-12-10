@@ -44,6 +44,7 @@ def generate_web_dashboard(
     bt = _load_json_safe(root / "data" / "portfolio_backtest_latest.json", {})
     stress = _load_json_safe(root / "data" / "stress_test_latest.json", {})
     guard = _load_json_safe(root / "data" / "intraday_guard_latest.json", {})
+    real_wallet = _load_json_safe(root / "state" / "real_money_wallet.json", {})
     cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
 
     init_bal = float(wallet.get("initial_balance_usd", 10000.0))
@@ -169,6 +170,95 @@ def generate_web_dashboard(
         )
     else:
         macro_cd_html = '<div class="empty-box">Tidak ada jadwal FOMC/CPI mendatang di <code>config/macro_calendar.json</code>.</div>'
+
+    # Render Real-Money vs Paper Panel (Skenario A — Tokocrypto Read-Only / Manual Ledger)
+    rm_rec: dict[str, Any] = {}
+    try:
+        import tokocrypto_sync
+
+        rm_rec = tokocrypto_sync.reconcile_real_vs_paper(real_wallet, wallet, live_prices=live_prices, config=cfg)
+    except Exception:
+        rm_rec = {"configured": False, "mode": "MANUAL_ONLY"}
+
+    rm_sec_html = ""
+    if rm_rec.get("security_warnings"):
+        sw_items = "".join(f"<div>🚨 {html.escape(str(w))}</div>" for w in rm_rec["security_warnings"])
+        rm_sec_html = f'<div class="guard-alert" style="margin-bottom:12px"><b>PERINGATAN KEAMANAN API KEY</b>{sw_items}</div>'
+
+    if rm_rec.get("configured"):
+        rm_roi = float(rm_rec.get("real_roi_pct") or 0.0)
+        rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
+        rm_slip = rm_rec.get("avg_real_slippage_bps")
+        rm_slip_txt = f"{rm_slip:+.1f} bps" if rm_slip is not None else "—"
+        rm_eq_u = float(rm_rec.get("real_equity_usd") or 0.0)
+        rm_eq_i = int(rm_rec.get("real_equity_idr") or 0)
+        rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
+        rm_fr_u = float(rm_rec.get("total_friction_usd") or 0.0)
+        rm_fee_u = float(rm_rec.get("total_fees_usd") or 0.0)
+        rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
+        rm_mode_lbl = html.escape(str(rm_rec.get("mode") or "MANUAL_ONLY"))
+        rm_sync_ts = html.escape(str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " "))
+
+        h_rows = []
+        for h in rm_rec.get("holdings") or []:
+            h_px = f"${float(h['live_price_usd']):.4g}" if h.get("live_price_usd") else "—"
+            h_rows.append(
+                f"<tr><td><b>{html.escape(str(h.get('symbol')))}</b></td>"
+                f"<td><code>{float(h.get('qty') or 0):.6g}</code></td>"
+                f"<td>{h_px}</td>"
+                f"<td><span class=\"rm-secret\">${float(h.get('value_usd') or 0):,.2f}</span></td>"
+                f"<td><span class=\"rm-secret\">Rp {int(h.get('value_idr') or 0):,}</span></td></tr>"
+            )
+        h_tbl = (
+            "<table><thead><tr><th>Aset</th><th>Qty</th><th>Harga Live</th><th>Nilai USD</th><th>Nilai IDR</th></tr></thead>"
+            f"<tbody>{''.join(h_rows)}</tbody></table>"
+            if h_rows
+            else '<div class="empty-box">Belum ada koin aktif di akun uang asli (100% kas USDT).</div>'
+        )
+
+        f_rows = []
+        for fl in (rm_rec.get("recent_fills") or [])[:8]:
+            sl_v = fl.get("slippage_bps")
+            sl_txt = f"{float(sl_v):+.1f} bps" if sl_v is not None else "—"
+            ref_txt = f"${float(fl['signal_ref_price']):.4g}" if fl.get("signal_ref_price") else "—"
+            fr_v = float(fl.get("est_fee_usd") or 0.0) + float(fl.get("est_pph22_tax_usd") or 0.0)
+            f_rows.append(
+                f"<tr><td>{html.escape(str(fl.get('date', ''))[:10])}</td>"
+                f"<td><b>{html.escape(str(fl.get('symbol')))}</b></td>"
+                f"<td><code>{html.escape(str(fl.get('side')))}</code></td>"
+                f"<td>${float(fl.get('price') or 0):.4g}</td>"
+                f"<td>{ref_txt}</td><td>{sl_txt}</td>"
+                f"<td><span class=\"rm-secret\">${fr_v:.2f}</span></td></tr>"
+            )
+        f_tbl = (
+            "<table><thead><tr><th>Tanggal</th><th>Koin</th><th>Side</th><th>Fill</th><th>Ref Sinyal</th><th>Slippage</th><th>Fee+PPh22</th></tr></thead>"
+            f"<tbody>{''.join(f_rows)}</tbody></table>"
+            if f_rows
+            else '<div class="empty-box">Belum ada riwayat fill uang asli tercatat.</div>'
+        )
+
+        real_money_panel_html = f"""
+        {rm_sec_html}
+        <div class="sub" style="margin-bottom:10px">Mode: <code>{rm_mode_lbl}</code> · Terakhir sinkron: <code>{rm_sync_ts}</code> · Kas USDT: <span class="rm-secret"><b>${rm_cash_u:,.2f}</b></span></div>
+        <div class="kpi-grid" style="margin-bottom:14px">
+          <div class="kpi"><div class="lbl">Ekuitas Uang Asli</div><div class="val"><span class="rm-secret">${rm_eq_u:,.2f}</span></div><div class="sub"><span class="rm-secret">Rp {rm_eq_i:,}</span></div></div>
+          <div class="kpi"><div class="lbl">Real ROI vs Paper</div><div class="val {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div><div class="sub">Paper {float(rm_rec.get('paper_roi_pct') or 0):+.2f}% (Gap {rm_gap:+.2f}%)</div></div>
+          <div class="kpi"><div class="lbl">Avg Slippage Nyata</div><div class="val">{rm_slip_txt}</div><div class="sub">{int(rm_rec.get('fills_count') or 0)} fill terverifikasi</div></div>
+          <div class="kpi"><div class="lbl">Fee + Pajak PMK 50/2025</div><div class="val"><span class="rm-secret">${rm_fr_u:,.2f}</span></div><div class="sub">Fee <span class="rm-secret">${rm_fee_u:.2f}</span> · PPh22 0.21% <span class="rm-secret">${rm_tax_u:.2f}</span></div></div>
+        </div>
+        <div class="grid-2" style="margin-bottom:0">
+          <div><div class="sub" style="margin-bottom:6px"><b>Holdings Uang Asli</b></div>{h_tbl}</div>
+          <div><div class="sub" style="margin-bottom:6px"><b>Eksekusi Fill &amp; Slippage Terbaru</b></div>{f_tbl}</div>
+        </div>"""
+    else:
+        real_money_panel_html = (
+            rm_sec_html
+            + '<div class="empty-box">'
+            + '<b>Skenario A Siap Digunakan (Read-Only API Tokocrypto / Manual Ledger).</b><br/>'
+            + '1) Buat API Key di Tokocrypto dengan izin <b>HANYA Read</b> (<code>canWithdraw=0</code>, <code>canTrade=0</code>), isi di <code>config/scanner_config.json</code> lalu jalankan <code>python market_scanner.py --sync-real</code>.<br/>'
+            + '2) Atau catat fill manual kapan saja tanpa API: <code>python market_scanner.py --log-real-trade --symbol SOL --side BUY --price 145 --qty 1.0</code>.'
+            + "</div>"
+        )
 
     # Prepare compact JSON payload embedded safely for interactive JS charts & live modal calculator
     payload = {
@@ -302,6 +392,8 @@ def generate_web_dashboard(
   .tier-imm {{ background:#da363333; color:#ff7b72; border:1px solid #f8514966; }}
   .tier-hot {{ background:#d2992233; color:#e3b341; border:1px solid #d2992266; }}
   .tier-watch {{ background:#1f6feb33; color:#79c0ff; border:1px solid #388bfd66; }}
+  .rm-secret.masked {{ filter:blur(6px); user-select:none; }}
+  .panel-head-row {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; }}
   .calc-bar {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }}
   input[type=number] {{ background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }}
 </style>
@@ -354,6 +446,14 @@ def generate_web_dashboard(
       <div class="sub" style="margin-bottom:10px">Blackout otomatis aktif H-2 sebelum jadwal HIGH impact</div>
       {macro_cd_html}
     </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head-row">
+      <h2 style="margin:0">💳 Real-Money Portfolio vs Paper Simulation (Tokocrypto Read-Only / Manual)</h2>
+      <button id="maskBtn" onclick="toggleMaskSaldo()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">👁️ Mask Saldo</button>
+    </div>
+    {real_money_panel_html}
   </div>
 
   <div class="panel">
@@ -454,6 +554,16 @@ function renderTickets() {{
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
 renderTickets();
+function toggleMaskSaldo() {{
+  const els = document.querySelectorAll('.rm-secret');
+  const btn = document.getElementById('maskBtn');
+  const masked = btn && btn.dataset.masked === '1';
+  els.forEach(el => {{ if (masked) el.classList.remove('masked'); else el.classList.add('masked'); }});
+  if (btn) {{
+    btn.dataset.masked = masked ? '0' : '1';
+    btn.textContent = masked ? '👁️ Mask Saldo' : '🙈 Tampilkan Saldo';
+  }}
+}}
 </script>
 </body>
 </html>

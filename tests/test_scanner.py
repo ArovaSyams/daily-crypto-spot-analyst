@@ -4625,6 +4625,127 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("CATASTROPHIC GUARD", emg_msg)
         self.assertIn("STABLECOIN DEPEG", emg_msg)
 
+    def test_v1210_skenario_a_tokocrypto_readonly_sync_manual_and_dashboard(self):
+        import hashlib
+        import hmac
+        import tokocrypto_sync as ts
+        import web_dashboard
+
+        # 1. Exact HMAC-SHA256 signing verification
+        qs, sig = ts.TokocryptoReadOnlyClient.sign_params(
+            {"recvWindow": 5000, "timestamp": 1700000000000},
+            "test_secret_key",
+        )
+        expected_sig = hmac.new(
+            b"test_secret_key",
+            b"recvWindow=5000&timestamp=1700000000000",
+            hashlib.sha256,
+        ).hexdigest()
+        self.assertEqual(sig, expected_sig)
+        self.assertTrue(qs.endswith(f"&signature={expected_sig}"))
+
+        # 2. Mocked Read-Only Tokocrypto sync: canWithdraw warning + UNIVERSE filter + filled order slippage & PMK 50/2025 tax
+        class _FakeTkoClient(ts.TokocryptoReadOnlyClient):
+            def __init__(self):
+                super().__init__("k", "s")
+
+            def get_spot_account(self):
+                return {
+                    "can_trade": False,
+                    "can_withdraw": True,  # must trigger security warning
+                    "can_deposit": True,
+                    "maker_commission_bps": 10.0,
+                    "taker_commission_bps": 15.0,
+                    "assets": [
+                        {"asset": "USDT", "free": 600.0, "locked": 0.0, "total": 600.0},
+                        {"asset": "SOL", "free": 3.0, "locked": 0.0, "total": 3.0},      # in UNIVERSE ($450)
+                        {"asset": "PEPE", "free": 10000.0, "locked": 0.0, "total": 10000.0},  # NOT in UNIVERSE -> filtered out
+                        {"asset": "NEAR", "free": 0.01, "locked": 0.0, "total": 0.01},   # <$1 dust -> filtered out
+                    ],
+                }
+
+            def get_filled_orders(self, symbol_pair, start_time_ms=None, limit=50):
+                if symbol_pair == "SOL_USDT":
+                    return [
+                        {
+                            "order_id": "TKO-9001",
+                            "source": "tokocrypto_api",
+                            "date": "2026-12-10",
+                            "timestamp_ms": 1796889600000,
+                            "symbol": "SOL",
+                            "pair": "SOL_USDT",
+                            "side": "BUY",
+                            "price": 150.30,  # +20 bps slippage vs 150.00 ref
+                            "qty": 3.0,
+                            "usd_amount": 450.90,
+                        }
+                    ]
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            cfg = {
+                **ms.DEFAULT_CONFIG,
+                "real_money_capital_usd": 1000.0,
+                "usd_to_idr_rate": 16000.0,
+                "real_money_sync": {
+                    **ms.DEFAULT_CONFIG["real_money_sync"],
+                    "enabled": True,
+                    "filter_to_universe": True,
+                    "fee_bps": 15.0,
+                    "pph22_tax_bps": 21.0,
+                    "show_nominal_in_telegram": False,
+                },
+            }
+            live_px = {"SOL": 150.0, "NEAR": 3.0, "PEPE": 0.001}
+            res = ts.sync_real_money_portfolio(
+                troot,
+                config=cfg,
+                live_prices=live_px,
+                universe_symbols={"SOL", "NEAR", "BTC"},
+                latest_scan={"assets": [{"symbol": "SOL", "price": 150.0}]},
+                paper_wallet={"initial_balance_usd": 10000.0, "equity_curve": [{"date": "2026-12-10", "equity_usd": 10200.0}]},
+                client=_FakeTkoClient(),
+            )
+            self.assertTrue(res["synced"])
+            self.assertEqual(res["mode"], "TOKOCRYPTO_READ_ONLY")
+            self.assertAlmostEqual(res["total_equity_usd"], 1050.0, places=2)  # 600 USDT + 3 * 150 SOL
+            self.assertEqual(res["holdings_count"], 1)  # only SOL (PEPE excluded, NEAR dust excluded)
+            self.assertTrue(any("WITHDRAW" in w for w in res["security_warnings"]))
+            self.assertEqual(res["new_fills"], 1)
+
+            # Reconciliation checks Real ROI (+5.0%) vs Paper ROI (+2.0%), slippage (+20.0 bps), and PMK 50/2025 tax (0.21%)
+            rec = ts.reconcile_real_vs_paper(
+                res["wallet"],
+                {"initial_balance_usd": 10000.0, "equity_curve": [{"date": "2026-12-10", "equity_usd": 10200.0}]},
+                live_prices=live_px,
+                config=cfg,
+            )
+            self.assertAlmostEqual(rec["real_roi_pct"], 5.0, places=2)
+            self.assertAlmostEqual(rec["paper_roi_pct"], 2.0, places=2)
+            self.assertAlmostEqual(rec["avg_real_slippage_bps"], 20.0, places=1)
+            self.assertAlmostEqual(rec["total_pph22_tax_usd"], round(450.90 * 0.0021, 2), places=2)
+
+            # Privacy-preserving Telegram line hides nominal $ and Rp when show_nominal=False
+            tg_line = ts.format_real_money_telegram_line(rec, show_nominal=False)
+            self.assertIn("+5.00%", tg_line)
+            self.assertNotIn("Rp ", tg_line)
+            self.assertNotIn("$1,050", tg_line)
+
+            # Manual trade fallback works cleanly
+            man = ts.log_manual_real_trade(
+                troot, symbol="NEAR", side="BUY", price=3.03, qty=50.0, signal_ref_price=3.00, config=cfg
+            )
+            self.assertAlmostEqual(man["entry"]["slippage_bps"], 100.0, places=1)
+            self.assertEqual(man["entry"]["source"], "manual_ledger")
+
+            # Dashboard HTML renders Real-Money panel & Mask Saldo toggle cleanly
+            out_html = web_dashboard.generate_web_dashboard(base_dir=troot, output_path=troot / "dash.html")
+            txt = out_html.read_text(encoding="utf-8")
+            self.assertIn("Real-Money Portfolio vs Paper Simulation", txt)
+            self.assertIn("toggleMaskSaldo()", txt)
+            self.assertIn("PERINGATAN KEAMANAN API KEY", txt)
+
 
 if __name__ == "__main__":
     unittest.main()
