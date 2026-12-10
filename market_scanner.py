@@ -12645,18 +12645,19 @@ def main() -> int:
             paper_wallet=pw_rm,
             dry_run=args.dry_run,
         )
-        rec_rm = tokocrypto_sync.reconcile_real_vs_paper(res_rm.get("wallet"), pw_rm, config=cfg_rm)
+        live_px_used = res_rm.get("live_prices_used") or None
+        rec_rm = tokocrypto_sync.reconcile_real_vs_paper(res_rm.get("wallet"), pw_rm, live_prices=live_px_used, config=cfg_rm)
         print(
             f"[REAL-MONEY SYNC] Mode: {res_rm.get('mode')} | Synced: {res_rm.get('synced')} | "
             f"Equity: ${rec_rm['real_equity_usd']:,.2f} (Rp {rec_rm['real_equity_idr']:,}) | "
-            f"Real ROI: {rec_rm['real_roi_pct']:+.2f}% vs Paper: {rec_rm['paper_roi_pct']:+.2f}%"
+            f"Real TWR: {rec_rm['real_roi_pct']:+.2f}% vs Paper: {rec_rm['paper_roi_pct']:+.2f}%"
         )
         if res_rm.get("reason"):
             print(f"  Info: {res_rm['reason']}")
         for sw in rec_rm.get("security_warnings") or []:
             print(f"  [!] {sw}")
         if not args.dry_run:
-            out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
+            out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR, live_price_overrides=live_px_used)
             print(f"Updated interactive web dashboard: {out_p}")
         return 0
     if args.log_real_trade:

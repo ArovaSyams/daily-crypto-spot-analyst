@@ -61,6 +61,32 @@ def fetch_live_usdt_idr_rate(timeout: int = 5) -> float | None:
     return None
 
 
+def fetch_live_spot_prices(symbols: set[str] | list[str] | None = None, timeout: int = 6) -> dict[str, float]:
+    """Fetch live USDT spot ticker prices from Binance public REST for requested symbols (fails gracefully offline)."""
+    wanted = {str(s).upper().strip() for s in (symbols or []) if s}
+    try:
+        req = urllib.request.Request(
+            "https://api.binance.com/api/v3/ticker/price",
+            headers={"User-Agent": USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: dict[str, float] = {}
+        for item in rows or []:
+            bsym = str(item.get("symbol") or "").upper()
+            if not bsym.endswith("USDT"):
+                continue
+            base = bsym[:-4]
+            if wanted and base not in wanted:
+                continue
+            px = float(item.get("price") or 0.0)
+            if px > 0.0:
+                out[base] = px
+        return out
+    except Exception:
+        return {}
+
+
 class TokocryptoAPIError(RuntimeError):
     """Raised when Tokocrypto Read-Only API returns an HTTP or business error."""
 
@@ -163,15 +189,88 @@ class TokocryptoReadOnlyClient:
             "timestamp_ms": payload.get("timestamp"),
         }
 
+    def get_order_trades(
+        self,
+        symbol_pair: str,
+        start_time_ms: int | None = None,
+        limit: int = 50,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch GET /open/v1/orders/trades aggregated by orderId for exact fees, PPh22 tax, and USDT/IDR rate."""
+        params: dict[str, Any] = {
+            "symbol": symbol_pair.upper(),
+            "limit": max(1, min(100, int(limit))),
+        }
+        if start_time_ms is not None:
+            params["startTime"] = int(start_time_ms)
+        try:
+            payload = self._signed_get("/open/v1/orders/trades", params=params)
+        except Exception:
+            return {}
+        data = payload.get("data") or {}
+        rows = data.get("list") if isinstance(data, dict) else (data or [])
+        parts = symbol_pair.upper().split("_")
+        quote_part = parts[1] if len(parts) > 1 else "USDT"
+        by_order: dict[str, dict[str, Any]] = {}
+        for tr in rows or []:
+            if not isinstance(tr, dict):
+                continue
+            oid = str(tr.get("orderId") or "").strip()
+            if not oid:
+                continue
+            agg = by_order.setdefault(
+                oid,
+                {
+                    "quote_qty": 0.0,
+                    "quote_fee": 0.0,
+                    "total_fee_idr": 0.0,
+                    "quote_fee_idr": 0.0,
+                    "tax_amount": 0.0,
+                    "usdt_idr_price": 0.0,
+                    "commission_asset": "",
+                },
+            )
+            q_qty = float(tr.get("quoteQty") or 0.0)
+            px = float(tr.get("price") or 0.0)
+            comm = float(tr.get("commission") or 0.0)
+            comm_idr = float(tr.get("commissionInIDR") or 0.0)
+            tax_amt = float(tr.get("taxAmount") or 0.0)
+            cfx_amt = float(tr.get("cfxFee") or 0.0)
+            ext_amt = float(tr.get("extraFee") or 0.0)
+            c_asset = str(tr.get("commissionAsset") or "").upper()
+            u_idr = float(tr.get("usdtIdrPrice") or 0.0)
+            agg["quote_qty"] += q_qty
+            agg["tax_amount"] += tax_amt
+            agg["commission_asset"] = c_asset or agg["commission_asset"]
+            if u_idr > 0.0:
+                agg["usdt_idr_price"] = u_idr
+            if c_asset == quote_part or (quote_part in IDR_QUOTE_ASSETS and c_asset in IDR_QUOTE_ASSETS):
+                q_fee = comm + cfx_amt + ext_amt
+                agg["quote_fee"] += q_fee
+                if quote_part in IDR_QUOTE_ASSETS:
+                    agg["quote_fee_idr"] += q_fee
+                    agg["total_fee_idr"] += q_fee
+                elif u_idr > 0.0:
+                    agg["quote_fee_idr"] += q_fee * u_idr
+                    agg["total_fee_idr"] += q_fee * u_idr
+            else:
+                # Fee deducted in base asset (e.g. BTC on BUY): does not reduce quote cash proceeds
+                if quote_part in IDR_QUOTE_ASSETS:
+                    base_extra_idr = (cfx_amt + ext_amt) * px
+                    agg["total_fee_idr"] += (comm_idr if comm_idr > 0.0 else comm * px) + base_extra_idr
+                elif comm_idr > 0.0:
+                    agg["total_fee_idr"] += comm_idr
+        return by_order
+
     def get_filled_orders(
         self,
         symbol_pair: str,
         start_time_ms: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """Fetch GET /open/v1/orders for a symbol pair (e.g. SOL_USDT) and keep filled orders."""
+        """Fetch GET /open/v1/orders (type=-1: open + historical) for a symbol pair and keep filled orders."""
         params: dict[str, Any] = {
             "symbol": symbol_pair.upper(),
+            "type": -1,
             "limit": max(1, min(100, int(limit))),
         }
         if start_time_ms is not None:
@@ -180,6 +279,9 @@ class TokocryptoReadOnlyClient:
         rows = payload.get("data") or []
         if isinstance(rows, dict):
             rows = rows.get("list") or []
+        parts = symbol_pair.upper().split("_")
+        base_sym = parts[0]
+        quote_part = parts[1] if len(parts) > 1 else "USDT"
         filled: list[dict[str, Any]] = []
         for o in rows:
             exec_qty = float(o.get("executedQty") or 0.0)
@@ -200,11 +302,10 @@ class TokocryptoReadOnlyClient:
                 side_str = str(raw_side or "UNKNOWN").upper()
             ts_ms = int(o.get("createTime") or o.get("updateTime") or 0)
             dt_iso = (
-                datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).date().isoformat()
+                datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).astimezone().date().isoformat()
                 if ts_ms > 0
-                else datetime.now(timezone.utc).date().isoformat()
+                else datetime.now(timezone.utc).astimezone().date().isoformat()
             )
-            base_sym = symbol_pair.upper().split("_")[0]
             filled.append(
                 {
                     "order_id": str(o.get("orderId") or o.get("bOrderId") or f"{base_sym}-{ts_ms}"),
@@ -213,12 +314,26 @@ class TokocryptoReadOnlyClient:
                     "timestamp_ms": ts_ms,
                     "symbol": base_sym,
                     "pair": symbol_pair.upper(),
+                    "quote_asset": quote_part,
                     "side": side_str,
                     "price": round(exec_px, 6),
                     "qty": round(exec_qty, 8),
-                    "usd_amount": round(exec_quote, 2),
+                    "quote_price": round(exec_px, 6),
+                    "quote_amount": round(exec_quote, 2),
+                    "usd_amount": round(exec_quote, 2) if quote_part in STABLE_QUOTE_ASSETS else None,
                 }
             )
+        if filled:
+            trades_by_oid = self.get_order_trades(symbol_pair, start_time_ms=start_time_ms, limit=max(limit, 50))
+            for item in filled:
+                tinfo = trades_by_oid.get(str(item["order_id"]))
+                if tinfo:
+                    item["actual_quote_fee"] = round(float(tinfo["quote_fee"]), 6)
+                    item["actual_quote_fee_idr"] = round(float(tinfo["quote_fee_idr"]), 4)
+                    item["actual_total_fee_idr"] = round(float(tinfo["total_fee_idr"]), 4)
+                    item["actual_tax_amount"] = round(float(tinfo["tax_amount"]), 4)
+                    if float(tinfo.get("usdt_idr_price") or 0.0) > 0.0:
+                        item["usdt_idr_price"] = round(float(tinfo["usdt_idr_price"]), 2)
         return filled
 
     def get_crypto_deposits(self, start_time_ms: int | None = None) -> list[dict[str, Any]]:
@@ -271,7 +386,9 @@ def default_real_wallet(
         "quote_currency": "USDT",
         "mode": "MANUAL_ONLY",
         "initial_capital_usd": round(float(initial_capital_usd), 2),
+        "initial_capital_idr": int(round(float(initial_capital_usd) * float(usd_to_idr))),
         "net_contributed_usd": round(float(initial_capital_usd), 2),
+        "net_contributed_idr": int(round(float(initial_capital_usd) * float(usd_to_idr))),
         "nav_index": 100.0,
         "nav_units": 0.0,
         "usd_to_idr": round(float(usd_to_idr), 2),
@@ -338,20 +455,38 @@ def _lookup_signal_ref_price(
     fill_date: str,
     latest_scan: dict[str, Any] | None,
     paper_wallet: dict[str, Any] | None,
+    side: str | None = None,
 ) -> float | None:
+    """Return signal reference price ONLY when symbol had a matching paper execution or qualified scan signal on that date."""
     sym = symbol.upper()
+    sd = str(side or "").upper().strip()
     if paper_wallet:
         for t in reversed(paper_wallet.get("trade_history") or paper_wallet.get("trades") or []):
-            if str(t.get("symbol") or "").upper() == sym and str(t.get("date") or "")[:10] == fill_date[:10]:
-                px = float(t.get("price") or 0.0)
+            if str(t.get("symbol") or "").upper() != sym or str(t.get("date") or "")[:10] != fill_date[:10]:
+                continue
+            t_act = str(t.get("action") or "").upper()
+            if sd == "BUY" and not t_act.startswith("BUY"):
+                continue
+            if sd == "SELL" and not t_act.startswith(("SELL", "EXIT", "TP", "SL", "TRAIL")):
+                continue
+            px = float(t.get("price") or 0.0)
+            if px > 0.0:
+                return px
+    if latest_scan and (sd in {"", "BUY"}):
+        scan_date = str(latest_scan.get("generated_at") or "")[:10]
+        if scan_date and scan_date != fill_date[:10]:
+            return None
+        for tk in latest_scan.get("real_money_order_tickets") or []:
+            if str(tk.get("symbol") or "").upper() == sym:
+                px = float(tk.get("entry_limit_price") or tk.get("price") or 0.0)
                 if px > 0.0:
                     return px
-    if latest_scan:
-        for a in latest_scan.get("assets") or []:
-            if str(a.get("symbol") or "").upper() == sym:
-                px = float(a.get("price") or 0.0)
-                if px > 0.0:
-                    return px
+        for list_key in ("trend_top3", "mom_top2", "top3"):
+            for cand in latest_scan.get(list_key) or []:
+                if str(cand.get("symbol") or "").upper() == sym:
+                    px = float(cand.get("price") or 0.0)
+                    if px > 0.0:
+                        return px
     return None
 
 
@@ -366,10 +501,18 @@ def _compute_slippage_bps(side: str, fill_price: float, ref_price: float | None)
     return None
 
 
-def _update_equity_curve(wallet: dict[str, Any], date_iso: str, equity_usd: float) -> None:
+def _update_equity_curve(
+    wallet: dict[str, Any],
+    date_iso: str,
+    equity_usd: float,
+    roi_pct_override: float | None = None,
+    equity_idr: int | None = None,
+) -> None:
     init_cap = max(1.0, float(wallet.get("initial_capital_usd") or 1000.0))
-    roi_pct = round(((equity_usd / init_cap) - 1.0) * 100.0, 2)
-    point = {"date": date_iso, "equity_usd": round(equity_usd, 2), "roi_pct": roi_pct}
+    roi_pct = round(float(roi_pct_override), 2) if roi_pct_override is not None else round(((equity_usd / init_cap) - 1.0) * 100.0, 2)
+    point: dict[str, Any] = {"date": date_iso, "equity_usd": round(equity_usd, 2), "roi_pct": roi_pct}
+    if equity_idr is not None:
+        point["equity_idr"] = int(equity_idr)
     curve = list(wallet.get("equity_curve") or [])
     if curve and str(curve[-1].get("date") or "") == date_iso:
         curve[-1] = point
@@ -408,11 +551,19 @@ def sync_real_money_portfolio(
     fee_bps = float(rm_cfg.get("fee_bps", 15.0))
     tax_bps = float(rm_cfg.get("pph22_tax_bps", 21.0))
 
-    prices = {str(k).upper(): float(v) for k, v in (live_prices or {}).items() if v and float(v) > 0.0}
-    if latest_scan and not prices:
+    # Seed from latest_scan first, then overlay live Binance spot prices (when online & no explicit mock live_prices)
+    prices: dict[str, float] = {}
+    if latest_scan:
         for a in latest_scan.get("assets") or []:
             if a.get("symbol") and a.get("price"):
                 prices[str(a["symbol"]).upper()] = float(a["price"])
+    if client is None and live_prices is None:
+        held_syms_prev = {str(h.get("symbol") or "").upper() for h in (wallet.get("holdings") or []) if h.get("symbol")}
+        fetch_set = (set(universe_symbols or set()) | held_syms_prev | set(prices.keys()))
+        prices.update(fetch_live_spot_prices(fetch_set))
+    for k, v in (live_prices or {}).items():
+        if v and float(v) > 0.0:
+            prices[str(k).upper()] = float(v)
 
     if client is None and (not enabled or not api_key or not api_secret):
         wallet["mode"] = "MANUAL_ONLY"
@@ -452,13 +603,26 @@ def sync_real_money_portfolio(
     univ_set = {str(x).upper() for x in (universe_symbols or set())}
     quote_ccy = str(rm_cfg.get("quote_currency") or "USDT").upper()
 
+    prev_holdings_map = {
+        str(h.get("symbol") or "").upper(): dict(h)
+        for h in (wallet.get("holdings") or [])
+        if h.get("symbol")
+    }
+    prev_sync_ms: int | None = None
+    if wallet.get("last_synced_at"):
+        try:
+            prev_sync_ms = int(datetime.fromisoformat(str(wallet["last_synced_at"])).timestamp() * 1000)
+        except Exception:
+            prev_sync_ms = None
+    bootstrap_ts_ms = int(wallet["bootstrap_timestamp_ms"]) if wallet.get("bootstrap_timestamp_ms") else None
+
     usdt_free = 0.0
     usdt_locked = 0.0
     idr_free = 0.0
     idr_locked = 0.0
     holdings: list[dict[str, Any]] = []
     total_holdings_usd = 0.0
-    symbols_to_query: set[str] = set()
+    account_query_syms: list[str] = []
 
     for a in acct.get("assets") or []:
         sym = str(a["asset"]).upper()
@@ -475,13 +639,15 @@ def sync_real_money_portfolio(
         in_univ = (sym in univ_set) if univ_set else True
         if filter_univ and univ_set and not in_univ:
             continue
+        # Always query orders even if only sub-$1 dust remains after a partial/full sell
+        if sym not in account_query_syms:
+            account_query_syms.append(sym)
         px = prices.get(sym, 0.0)
         val_usd = float(a["total"]) * px if px > 0.0 else 0.0
         # Ignore sub-$1 exchange dust
         if px > 0.0 and val_usd < 1.0:
             continue
         total_holdings_usd += val_usd
-        symbols_to_query.add(sym)
         holdings.append(
             {
                 "symbol": sym,
@@ -495,35 +661,86 @@ def sync_real_money_portfolio(
             }
         )
 
-    # Query filled orders for held symbols + recently traded paper symbols (bounded to avoid rate limits)
+    # Prioritize active/dust assets, previously held assets (in case 100% sold), BTC anchor, then paper symbols
+    ordered_query_syms: list[str] = list(account_query_syms)
+    for sym_prev in sorted(prev_holdings_map):
+        if sym_prev not in ordered_query_syms and (not univ_set or sym_prev in univ_set):
+            ordered_query_syms.append(sym_prev)
+    if (not univ_set or "BTC" in univ_set) and "BTC" not in ordered_query_syms:
+        ordered_query_syms.append("BTC")
     if paper_wallet:
-        for t in (paper_wallet.get("trade_history") or paper_wallet.get("trades") or [])[-8:]:
+        for t in reversed(paper_wallet.get("trade_history") or paper_wallet.get("trades") or []):
             s_p = str(t.get("symbol") or "").upper()
-            if s_p and (not univ_set or s_p in univ_set):
-                symbols_to_query.add(s_p)
+            if s_p and (not univ_set or s_p in univ_set) and s_p not in ordered_query_syms:
+                ordered_query_syms.append(s_p)
+            if len(ordered_query_syms) >= 10:
+                break
 
     existing_fills = {str(f.get("order_id")): f for f in (wallet.get("synced_fills") or []) if f.get("order_id")}
+    if prev_sync_ms is not None:
+        query_start_ms: int | None = max(bootstrap_ts_ms or 0, prev_sync_ms - 86_400_000)
+    elif client is None:
+        # On first live bootstrap, look back up to 7 days instead of pulling ancient multi-year history
+        query_start_ms = int((now.timestamp() - 7 * 86400) * 1000)
+    else:
+        query_start_ms = None
+
     new_fills_list: list[dict[str, Any]] = []
-    for sym_q in sorted(symbols_to_query)[:10]:
-        pair = f"{sym_q}_{quote_ccy}"
-        try:
-            orders = api_client.get_filled_orders(pair, limit=30)
-        except Exception:
-            continue
-        for o in orders:
-            oid = str(o["order_id"])
-            if oid in existing_fills:
+    for sym_q in ordered_query_syms[:10]:
+        pairs_to_check = [f"{sym_q}_{quote_ccy}"]
+        if quote_ccy != "IDR":
+            pairs_to_check.append(f"{sym_q}_IDR")
+        for pair in pairs_to_check:
+            try:
+                orders = api_client.get_filled_orders(pair, start_time_ms=query_start_ms, limit=30)
+            except Exception:
                 continue
-            ref_px = _lookup_signal_ref_price(sym_q, o["date"], latest_scan, paper_wallet)
-            usd_amt = float(o.get("usd_amount") or 0.0)
-            est_fee = round(usd_amt * (fee_bps / 10000.0), 4)
-            est_tax = round(usd_amt * (tax_bps / 10000.0), 4)
-            o["signal_ref_price"] = round(ref_px, 6) if ref_px else None
-            o["slippage_bps"] = _compute_slippage_bps(o["side"], float(o["price"]), ref_px)
-            o["est_fee_usd"] = est_fee
-            o["est_pph22_tax_usd"] = est_tax
-            existing_fills[oid] = o
-            new_fills_list.append(o)
+            for o in orders:
+                oid = str(o["order_id"])
+                if oid in existing_fills:
+                    continue
+                ts_ms_o = int(o.get("timestamp_ms") or 0)
+                if bootstrap_ts_ms and ts_ms_o > 0 and ts_ms_o < bootstrap_ts_ms:
+                    continue
+                q_asset = str(o.get("quote_asset") or (pair.split("_")[1] if "_" in pair else quote_ccy)).upper()
+                o_fx = float(o.get("usdt_idr_price") or fx_idr)
+                if q_asset in IDR_QUOTE_ASSETS and (o.get("usd_amount") is None or not o.get("_fx_normalized")):
+                    q_amt_raw = float(o.get("quote_amount") if o.get("quote_amount") is not None else (o.get("usd_amount") or 0.0))
+                    q_px_raw = float(o.get("quote_price") if o.get("quote_price") is not None else (o.get("price") or 0.0))
+                    usd_exact = q_amt_raw / max(1.0, o_fx)
+                    o["quote_asset"] = q_asset
+                    o["quote_amount"] = round(q_amt_raw, 2)
+                    o["quote_price"] = round(q_px_raw, 6)
+                    o["price"] = round(q_px_raw / max(1.0, o_fx), 6)
+                    o["usd_amount"] = round(usd_exact, 2)
+                    o["fx_idr_at_fill"] = round(o_fx, 2)
+                    o["_fx_normalized"] = True
+                else:
+                    usd_exact = float(o.get("usd_amount") or 0.0)
+
+                ref_px = _lookup_signal_ref_price(sym_q, o["date"], latest_scan, paper_wallet, side=o.get("side"))
+                usd_amt = float(o.get("usd_amount") or 0.0)
+                if o.get("actual_total_fee_idr") is not None:
+                    est_fee = round(float(o["actual_total_fee_idr"]) / max(1.0, o_fx), 4)
+                    raw_tax = float(o.get("actual_tax_amount") or 0.0)
+                    est_tax = round((raw_tax / max(1.0, o_fx)) if q_asset in IDR_QUOTE_ASSETS else raw_tax, 4)
+                    if q_asset in IDR_QUOTE_ASSETS:
+                        quote_fee_usd = (float(o.get("actual_quote_fee_idr") or 0.0) + raw_tax) / max(1.0, o_fx)
+                    else:
+                        quote_fee_usd = float(o.get("actual_quote_fee") or 0.0) + est_tax
+                    cash_delta_u = -(usd_exact + quote_fee_usd) if str(o.get("side") or "").upper() == "BUY" else (usd_exact - quote_fee_usd)
+                else:
+                    est_fee = round(usd_amt * (fee_bps / 10000.0), 4)
+                    est_tax = round(usd_amt * (tax_bps / 10000.0), 4)
+                    cash_delta_u = -(usd_amt + est_fee + est_tax) if str(o.get("side") or "").upper() == "BUY" else (usd_amt - est_fee - est_tax)
+
+                o["signal_ref_price"] = round(ref_px, 6) if ref_px else None
+                o["slippage_bps"] = _compute_slippage_bps(o["side"], float(o["price"]), ref_px)
+                o["est_fee_usd"] = est_fee
+                o["est_pph22_tax_usd"] = est_tax
+                o["cash_delta_usd"] = round(cash_delta_u, 4)
+                existing_fills[oid] = o
+                new_fills_list.append(o)
 
     new_fills_count = len(new_fills_list)
     all_synced = sorted(existing_fills.values(), key=lambda x: (str(x.get("date") or ""), int(x.get("timestamp_ms") or 0)))
@@ -534,6 +751,7 @@ def sync_real_money_portfolio(
     idr_cash_usd = (idr_free + idr_locked) / max(1.0, fx_idr)
     cur_cash_usd = usdt_free + usdt_locked + idr_cash_usd
     total_equity_usd = cur_cash_usd + total_holdings_usd
+    exact_equity_idr = int(round((idr_free + idr_locked) + (usdt_free + usdt_locked + total_holdings_usd) * fx_idr))
 
     # Auto-Cashflow (Crypto Deposits API + Fiat/Bank Delta Detector) & Time-Weighted Return (NAV) Engine
     cashflows = list(wallet.get("cashflows") or [])
@@ -541,6 +759,11 @@ def sync_real_money_portfolio(
     nav_units = float(wallet.get("nav_units") or 0.0)
     nav_index = float(wallet.get("nav_index") or 100.0)
     net_contrib = float(wallet.get("net_contributed_usd") or 0.0)
+    net_contrib_idr = (
+        int(round(float(wallet["net_contributed_idr"])))
+        if wallet.get("net_contributed_idr") is not None
+        else int(round(net_contrib * fx_idr))
+    )
     auto_cf_events: list[dict[str, Any]] = []
 
     if nav_units <= 1e-8 or not wallet.get("last_synced_at"):
@@ -548,24 +771,48 @@ def sync_real_money_portfolio(
         nav_index = 100.0
         nav_units = round(total_equity_usd / 100.0, 8) if total_equity_usd > 0.0 else 0.0
         net_contrib = round(total_equity_usd, 2)
+        net_contrib_idr = exact_equity_idr
         wallet["initial_capital_usd"] = net_contrib
+        wallet["initial_capital_idr"] = exact_equity_idr
+        if bootstrap_ts_ms is None:
+            wallet["bootstrap_timestamp_ms"] = int(now.timestamp() * 1000)
         # Record existing crypto deposit IDs so historical deposits aren't double-counted later
         for d_init in api_client.get_crypto_deposits():
             seen_dep_ids.add(str(d_init["deposit_id"]))
     else:
-        # 1. Expected cash change from newly synced BUY/SELL orders
+        # 1. Expected cash & holdings qty change from newly synced BUY/SELL orders since prev_sync
         trade_cash_delta = 0.0
+        trade_qty_deltas: dict[str, float] = {}
         for nf in new_fills_list:
-            amt_u = float(nf.get("usd_amount") or 0.0)
-            fr_u = float(nf.get("est_fee_usd") or 0.0) + float(nf.get("est_pph22_tax_usd") or 0.0)
-            if str(nf.get("side") or "").upper() == "BUY":
-                trade_cash_delta -= (amt_u + fr_u)
-            elif str(nf.get("side") or "").upper() == "SELL":
-                trade_cash_delta += (amt_u - fr_u)
+            ts_nf = int(nf.get("timestamp_ms") or 0)
+            if prev_sync_ms is not None and ts_nf > 0 and ts_nf < (prev_sync_ms - 5000):
+                continue
+            sym_nf = str(nf.get("symbol") or "").upper()
+            q_nf_asset = str(nf.get("quote_asset") or quote_ccy).upper()
+            side_nf = str(nf.get("side") or "").upper()
+            qty_nf = float(nf.get("qty") or 0.0)
+            if sym_nf in STABLE_QUOTE_ASSETS and q_nf_asset in IDR_QUOTE_ASSETS:
+                # Internal USDT<->IDR conversion keeps total cash invariant aside from friction
+                trade_cash_delta -= (float(nf.get("est_fee_usd") or 0.0) + float(nf.get("est_pph22_tax_usd") or 0.0))
+                continue
+            if nf.get("cash_delta_usd") is not None:
+                trade_cash_delta += float(nf["cash_delta_usd"])
+            else:
+                amt_u = float(nf.get("usd_amount") or 0.0)
+                fr_u = float(nf.get("est_fee_usd") or 0.0) + float(nf.get("est_pph22_tax_usd") or 0.0)
+                if side_nf == "BUY":
+                    trade_cash_delta -= (amt_u + fr_u)
+                elif side_nf == "SELL":
+                    trade_cash_delta += (amt_u - fr_u)
+            if side_nf == "BUY":
+                trade_qty_deltas[sym_nf] = trade_qty_deltas.get(sym_nf, 0.0) + qty_nf
+            elif side_nf == "SELL":
+                trade_qty_deltas[sym_nf] = trade_qty_deltas.get(sym_nf, 0.0) - qty_nf
 
         # 2. Confirmed on-chain crypto deposits from GET /open/v1/deposits
         crypto_dep_total_usd = 0.0
         crypto_cash_dep_usd = 0.0
+        crypto_dep_qty_by_sym: dict[str, float] = {}
         for dep in api_client.get_crypto_deposits():
             did = str(dep["deposit_id"])
             if did in seen_dep_ids:
@@ -581,6 +828,7 @@ def sync_real_money_portfolio(
                 crypto_cash_dep_usd += d_usd
             else:
                 d_usd = d_amt * prices.get(d_asset, 0.0)
+                crypto_dep_qty_by_sym[d_asset] = crypto_dep_qty_by_sym.get(d_asset, 0.0) + d_amt
             if d_usd >= 0.5:
                 crypto_dep_total_usd += d_usd
                 auto_cf_events.append(
@@ -595,9 +843,28 @@ def sync_real_money_portfolio(
                     }
                 )
 
-        # 3. Auto Fiat/Bank Deposit & Withdraw Delta Detector (catches IDR VA/QRIS top-ups & withdrawals)
+        # 3. Auto Fiat/Bank Deposit & Withdraw Delta Detector (guarded against uncaptured trades / Convert swaps)
+        cur_holdings_map = {str(h["symbol"]).upper(): h for h in holdings}
+        unexplained_holdings_qty_usd = 0.0
+        for s_chk in set(prev_holdings_map) | set(cur_holdings_map):
+            prev_q = float((prev_holdings_map.get(s_chk) or {}).get("qty") or 0.0)
+            cur_q = float((cur_holdings_map.get(s_chk) or {}).get("qty") or 0.0)
+            unexplained_dq = (cur_q - prev_q) - trade_qty_deltas.get(s_chk, 0.0) - crypto_dep_qty_by_sym.get(s_chk, 0.0)
+            if abs(unexplained_dq) > 1e-12:
+                px_chk = prices.get(s_chk) or float(
+                    (cur_holdings_map.get(s_chk) or {}).get("live_price_usd")
+                    or (prev_holdings_map.get(s_chk) or {}).get("live_price_usd")
+                    or 0.0
+                )
+                unexplained_holdings_qty_usd += unexplained_dq * px_chk
+
         unexplained_cash_delta = (cur_cash_usd - prev_cash_usd) - trade_cash_delta - crypto_cash_dep_usd
-        fiat_cf_usd = unexplained_cash_delta if abs(unexplained_cash_delta) >= 1.0 else 0.0
+        if abs(unexplained_cash_delta) >= 1.0 and (unexplained_cash_delta * unexplained_holdings_qty_usd) < 0.0:
+            # Cash rose while holdings fell (or vice versa): asset swap/Convert, not external bank cashflow
+            net_residual = unexplained_cash_delta + unexplained_holdings_qty_usd
+            fiat_cf_usd = net_residual if ((net_residual * unexplained_cash_delta) > 0.0 and abs(net_residual) >= 1.0) else 0.0
+        else:
+            fiat_cf_usd = unexplained_cash_delta if abs(unexplained_cash_delta) >= 1.0 else 0.0
         if fiat_cf_usd != 0.0:
             auto_cf_events.append(
                 {
@@ -621,6 +888,8 @@ def sync_real_money_portfolio(
         if ext_cf_usd != 0.0 and nav_index > 1e-6:
             nav_units = max(0.0, nav_units + (ext_cf_usd / nav_index))
             net_contrib = round(max(0.0, net_contrib + ext_cf_usd), 2)
+            ext_cf_idr = sum(int(ev.get("amount_idr") or 0) for ev in auto_cf_events)
+            net_contrib_idr = int(max(0, net_contrib_idr + ext_cf_idr))
             for ev in auto_cf_events:
                 ev["nav_at_event"] = round(nav_index, 4)
             cashflows.extend(auto_cf_events)
@@ -634,6 +903,8 @@ def sync_real_money_portfolio(
     wallet["nav_index"] = round(nav_index, 4)
     wallet["nav_units"] = round(nav_units, 8)
     wallet["net_contributed_usd"] = round(net_contrib, 2)
+    wallet["net_contributed_idr"] = int(net_contrib_idr)
+    wallet["last_equity_idr"] = exact_equity_idr
     wallet["cashflows"] = cashflows[-100:]
     wallet["seen_deposit_ids"] = sorted(seen_dep_ids)[-500:]
     wallet["holdings"] = sorted(holdings, key=lambda h: -float(h.get("value_usd") or 0.0))
@@ -641,7 +912,13 @@ def sync_real_money_portfolio(
     wallet["security_warnings"] = sec_warnings
     wallet["last_synced_at"] = now_iso
     wallet["last_error"] = None
-    _update_equity_curve(wallet, today_iso, total_equity_usd)
+    _update_equity_curve(
+        wallet,
+        today_iso,
+        total_equity_usd,
+        roi_pct_override=round(nav_index - 100.0, 2),
+        equity_idr=exact_equity_idr,
+    )
 
     if not dry_run:
         save_real_wallet(base_dir, wallet)
@@ -651,9 +928,10 @@ def sync_real_money_portfolio(
         "mode": "TOKOCRYPTO_READ_ONLY",
         "new_fills": new_fills_count,
         "total_equity_usd": round(total_equity_usd, 2),
-        "total_equity_idr": int(round(total_equity_usd * fx_idr)),
+        "total_equity_idr": exact_equity_idr,
         "holdings_count": len(holdings),
         "security_warnings": sec_warnings,
+        "live_prices_used": prices,
         "wallet": wallet,
     }
 
@@ -786,30 +1064,38 @@ def reconcile_real_vs_paper(
             }
         )
 
-    idr_cash_usd = (float(rw.get("idr_free") or 0.0) + float(rw.get("idr_locked") or 0.0)) / max(1.0, fx_idr)
-    cash_usd = float(rw.get("usdt_free") or 0.0) + float(rw.get("usdt_locked") or 0.0) + idr_cash_usd
-    real_eq_usd = round(cash_usd + holdings_val_usd, 2) if has_data else round(init_real, 2)
-    real_eq_idr = int(round(real_eq_usd * fx_idr))
+    idr_raw = float(rw.get("idr_free") or 0.0) + float(rw.get("idr_locked") or 0.0)
+    usdt_raw = float(rw.get("usdt_free") or 0.0) + float(rw.get("usdt_locked") or 0.0)
+    idr_cash_usd = idr_raw / max(1.0, fx_idr)
+    cash_usd = usdt_raw + idr_cash_usd
+    real_eq_exact_usd = (cash_usd + holdings_val_usd) if has_data else init_real
+    real_eq_usd = round(real_eq_exact_usd, 2)
+    real_eq_idr = int(round(idr_raw + (usdt_raw + holdings_val_usd) * fx_idr)) if has_data else int(round(real_eq_usd * fx_idr))
 
-    # NAV / Time-Weighted Return (TWR) & Net Contributed Capital (immune to monthly deposits/withdrawals)
+    # NAV / Time-Weighted Return (TWR) & Net Contributed Capital (immune to monthly deposits/withdrawals & FX re-inflation)
     net_contrib_usd = float(rw.get("net_contributed_usd") if rw.get("net_contributed_usd") is not None else init_real)
-    net_contrib_idr = int(round(net_contrib_usd * fx_idr))
-    net_profit_usd = round(real_eq_usd - net_contrib_usd, 2) if has_data else 0.0
-    net_profit_idr = int(round(net_profit_usd * fx_idr))
+    net_contrib_idr = (
+        int(round(float(rw["net_contributed_idr"])))
+        if (has_data and rw.get("net_contributed_idr") is not None)
+        else int(round(net_contrib_usd * fx_idr))
+    )
+    net_profit_usd = round(real_eq_exact_usd - net_contrib_usd, 2) if has_data else 0.0
+    net_profit_idr = int(real_eq_idr - net_contrib_idr) if has_data else 0
     nav_units = float(rw.get("nav_units") or 0.0)
     if has_data and nav_units > 1e-8:
-        live_nav = round(real_eq_usd / nav_units, 4)
+        live_nav = round(real_eq_exact_usd / nav_units, 4)
         real_twr_pct = round(live_nav - 100.0, 2)
     else:
         live_nav = float(rw.get("nav_index") or 100.0)
         real_twr_pct = round(((real_eq_usd / max(1.0, net_contrib_usd)) - 1.0) * 100.0, 2) if (has_data and net_contrib_usd > 0.0) else 0.0
     real_roi_pct = real_twr_pct
 
-    # Paper ROI reference
+    # Net-After-Fee Paper ROI reference (consistent with Overview Net Equity)
     p_init = max(1.0, float(pw.get("initial_balance_usd") or 10000.0))
     p_curve = pw.get("equity_curve") or []
     p_eq = float(p_curve[-1].get("equity_usd", p_init)) if p_curve else p_init
-    paper_roi_pct = round(((p_eq / p_init) - 1.0) * 100.0, 2)
+    p_fees = float(pw.get("total_fees_paid_usd") or 0.0) if not pw.get("deduct_fees_from_cash", False) else 0.0
+    paper_roi_pct = round((((p_eq - p_fees) / p_init) - 1.0) * 100.0, 2)
     roi_gap_pct = round(real_roi_pct - paper_roi_pct, 2) if has_data else 0.0
 
     all_fills = list(rw.get("synced_fills") or []) + list(rw.get("manual_fills") or [])

@@ -126,23 +126,21 @@ def generate_web_dashboard(
             drift = latest_scan.get("live_vs_backtest_drift") or {}
     bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
 
-    # Near-Breakout Radar & Macro Event Countdown
+    # Near-Breakout Radar & Macro Event Countdown (always read fresh calendar so corrected event dates update live)
     near_bo = latest_scan.get("near_breakout_radar")
-    macro_cd = latest_scan.get("macro_countdown")
-    if near_bo is None or macro_cd is None:
-        try:
-            import ops_analytics
+    macro_cd = None
+    try:
+        import ops_analytics
 
-            held_syms = {str(p.get("symbol") or "").upper() for p in open_positions if p.get("symbol")}
-            if near_bo is None:
-                near_bo = ops_analytics.compute_near_breakout_radar(
-                    latest_scan.get("assets") or [], held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
-                )
-            if macro_cd is None:
-                macro_cd = ops_analytics.get_upcoming_macro_countdown(root, limit=5)
-        except Exception:
-            near_bo = near_bo or []
-            macro_cd = macro_cd or []
+        held_syms = {str(p.get("symbol") or "").upper() for p in open_positions if p.get("symbol")}
+        if near_bo is None:
+            near_bo = ops_analytics.compute_near_breakout_radar(
+                latest_scan.get("assets") or [], held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
+            )
+        macro_cd = ops_analytics.get_upcoming_macro_countdown(root, limit=5)
+    except Exception:
+        near_bo = near_bo or []
+        macro_cd = latest_scan.get("macro_countdown") or []
 
     # Real-money reconciliation (Tokocrypto Read-Only / Manual)
     rm_rec: dict[str, Any] = {}
@@ -164,6 +162,7 @@ def generate_web_dashboard(
     rm_net_prof_i = int(rm_rec.get("net_profit_idr") or 0)
     rm_nav = float(rm_rec.get("nav_index") or 100.0)
     rm_roi = float(rm_rec.get("real_twr_pct") if rm_rec.get("real_twr_pct") is not None else (rm_rec.get("real_roi_pct") or 0.0))
+    rm_paper_roi = float(rm_rec["paper_roi_pct"]) if rm_rec.get("paper_roi_pct") is not None else net_roi
     rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
     rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
     rm_slip = rm_rec.get("avg_real_slippage_bps")
@@ -258,20 +257,24 @@ def generate_web_dashboard(
         else '<div class="empty-glass">Belum ada posisi koin di akun Tokocrypto (100% kas fiat/USDT).</div>'
     )
 
+    def _fmt_px(val: float) -> str:
+        return f"${val:,.2f}" if val >= 1000.0 else f"${val:.4g}"
+
     rm_fills = rm_rec.get("recent_fills") or []
     rf_rows = []
     for fl in rm_fills:
         sl_v = fl.get("slippage_bps")
         sl_txt = f"{float(sl_v):+.1f} bps" if sl_v is not None else "—"
-        ref_txt = f"${float(fl['signal_ref_price']):.4g}" if fl.get("signal_ref_price") else "—"
+        ref_txt = _fmt_px(float(fl["signal_ref_price"])) if fl.get("signal_ref_price") else "—"
         fr_v = float(fl.get("est_fee_usd") or 0.0) + float(fl.get("est_pph22_tax_usd") or 0.0)
         sd_cls = "chip-teal" if str(fl.get("side")).upper() == "BUY" else "chip-red"
+        fill_px_txt = _fmt_px(float(fl.get("price") or 0.0))
         rf_rows.append(
             f"<tr data-search=\"{html.escape(str(fl.get('symbol','')) + ' ' + str(fl.get('side','')))}\">"
             f"<td class=\"mono\">{html.escape(str(fl.get('date', ''))[:10])}</td>"
             f"<td><b>{html.escape(str(fl.get('symbol')))}</b></td>"
             f"<td><span class=\"chip {sd_cls}\">{html.escape(str(fl.get('side')))}</span></td>"
-            f"<td class=\"mono\">${float(fl.get('price') or 0):.4g}</td>"
+            f"<td class=\"mono\">{fill_px_txt}</td>"
             f"<td class=\"mono\">{ref_txt}</td>"
             f"<td class=\"mono\">{sl_txt}</td>"
             f"<td class=\"mono\"><span class=\"rm-secret\">${fr_v:.2f}</span></td></tr>"
@@ -1060,7 +1063,7 @@ def generate_web_dashboard(
           <div class="kpi-card">
             <div class="kpi-head"><span>Real TWR (NAV) vs Paper</span></div>
             <div class="kpi-val mono {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div>
-            <div class="kpi-sub">NAV <code>{rm_nav:.2f}</code> · Paper {float(rm_rec.get('paper_roi_pct') or live_roi):+.2f}% (Gap {rm_gap:+.2f}%)</div>
+            <div class="kpi-sub">NAV <code>{rm_nav:.2f}</code> · Paper {rm_paper_roi:+.2f}% (Gap {rm_gap:+.2f}%)</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-head"><span>Slippage &amp; Pajak PMK 50/2025</span></div>
@@ -1214,8 +1217,8 @@ function setHeroSource(src) {{
   const roi = document.getElementById('heroRoi');
   if (src === 'real') {{
     lbl.textContent = 'Real-Money Balance (Tokocrypto Read-Only)';
-    val.innerHTML = `<span class="rm-secret">${{formatUsd({rm_eq_u:.2f})}}</span> <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span>`;
-    roi.textContent = '{rm_roi:+.2f}% ROI';
+    val.innerHTML = `<span class="rm-secret">${{formatUsd({rm_eq_u:.2f})}}</span> <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD · <span class="rm-secret">Rp {rm_eq_i:,}</span></span>`;
+    roi.textContent = '{rm_roi:+.2f}% TWR';
     roi.className = 'chip ' + ({'true' if rm_roi >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
     applyMaskState();
   }} else {{

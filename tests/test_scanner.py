@@ -2786,11 +2786,14 @@ class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
-            orig_wl, orig_pw, orig_cache, orig_cfg = (
+            orig_wl, orig_pw, orig_cache, orig_cfg, orig_base, orig_data, orig_ls = (
                 ms.WATCHLIST_PATH,
                 ms.PAPER_WALLET_PATH,
                 ms.CACHE_PATH,
                 ms.CONFIG_PATH,
+                ms.BASE_DIR,
+                ms.DATA_DIR,
+                ms.LATEST_SCAN_PATH,
             )
             orig_fetch_k = ms.fetch_binance_klines
             orig_fetch_ob = ms.fetch_orderbook_metrics
@@ -2828,6 +2831,10 @@ class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
                 ms.PAPER_WALLET_PATH = tpath / "paper_wallet.json"
                 ms.CACHE_PATH = tpath / "api_cache.json"
                 ms.CONFIG_PATH = tpath / "scanner_config.json"
+                ms.BASE_DIR = tpath
+                ms.DATA_DIR = tpath / "data"
+                ms.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                ms.LATEST_SCAN_PATH = ms.DATA_DIR / "latest_scan.json"
 
                 today_iso = ms.datetime.now(ms.timezone.utc).astimezone().date().isoformat()
                 ms.save_json(
@@ -2928,6 +2935,9 @@ class TestQuantScienceV11PriorityOneEngines(unittest.TestCase):
                 ms.PAPER_WALLET_PATH = orig_pw
                 ms.CACHE_PATH = orig_cache
                 ms.CONFIG_PATH = orig_cfg
+                ms.BASE_DIR = orig_base
+                ms.DATA_DIR = orig_data
+                ms.LATEST_SCAN_PATH = orig_ls
                 ms.fetch_binance_klines = orig_fetch_k
                 ms.fetch_orderbook_metrics = orig_fetch_ob
                 ms.urllib.request.urlopen = orig_urlopen
@@ -4703,7 +4713,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 config=cfg,
                 live_prices=live_px,
                 universe_symbols={"SOL", "NEAR", "BTC"},
-                latest_scan={"assets": [{"symbol": "SOL", "price": 150.0}]},
+                latest_scan={"assets": [{"symbol": "SOL", "price": 150.0}], "trend_top3": [{"symbol": "SOL", "price": 150.0}]},
                 paper_wallet={"initial_balance_usd": 10000.0, "equity_curve": [{"date": "2026-12-10", "equity_usd": 10200.0}]},
                 client=_FakeTkoClient(),
             )
@@ -4860,6 +4870,245 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("Rencana Eksekusi Hari Ini", txt)
             self.assertIn("simToggleBtn", txt)
             self.assertIn("near_radar", txt)
+
+    def test_v1210_idr_pair_dust_sell_and_swap_cashflow_guard(self):
+        import tokocrypto_sync as ts
+        from datetime import datetime, timezone
+
+        # 1. TokocryptoReadOnlyClient passes type=-1 and normalizes BTC_IDR + /open/v1/orders/trades
+        class _RawIdrClient(ts.TokocryptoReadOnlyClient):
+            def __init__(self):
+                super().__init__("k", "s")
+                self.calls = []
+                self.assets = [
+                    {"asset": "BTC", "free": 0.00006118, "locked": 0.0, "total": 0.00006118},
+                    {"asset": "IDR", "free": 4661.51, "locked": 0.0, "total": 4661.51},
+                ]
+
+            def _signed_get(self, endpoint, params=None):
+                self.calls.append((endpoint, dict(params or {})))
+                if endpoint == "/open/v1/account/spot":
+                    return {"code": 0, "data": {"canTrade": 1, "canWithdraw": 0, "canDeposit": 1, "accountAssets": self.assets}}
+                if endpoint == "/open/v1/orders":
+                    assert (params or {}).get("type") == -1
+                    if (params or {}).get("symbol") == "BTC_IDR" and len(self.assets) > 0 and self.assets[0]["total"] < 1e-5:
+                        return {
+                            "code": 0,
+                            "data": {
+                                "list": [
+                                    {
+                                        "orderId": "934692644",
+                                        "symbol": "BTC_IDR",
+                                        "side": 1,
+                                        "executedQty": "0.00006",
+                                        "executedPrice": "874286000",
+                                        "executedQuoteQty": "52457.16",
+                                        "createTime": 1796931182335,
+                                    }
+                                ]
+                            },
+                        }
+                    return {"code": 0, "data": {"list": []}}
+                if endpoint == "/open/v1/orders/trades":
+                    if (params or {}).get("symbol") == "BTC_IDR":
+                        return {
+                            "code": 0,
+                            "data": {
+                                "list": [
+                                    {
+                                        "orderId": "934692644",
+                                        "symbol": "BTC_IDR",
+                                        "price": "874286079",
+                                        "qty": "0.00006",
+                                        "quoteQty": "52457.16",
+                                        "commission": "104.91",
+                                        "commissionAsset": "IDR",
+                                        "taxAmount": "110.17",
+                                        "cfxFee": "11.64",
+                                        "extraFee": "0",
+                                        "commissionInIDR": "104.91",
+                                        "usdtIdrPrice": "18421.00",
+                                    }
+                                ]
+                            },
+                        }
+                    return {"code": 0, "data": {"list": []}}
+                if endpoint == "/open/v1/deposits":
+                    return {"code": 0, "data": {"list": []}}
+                raise RuntimeError(f"Unexpected endpoint {endpoint}")
+
+            def get_spot_account(self):
+                return {"can_trade": True, "can_withdraw": False, "can_deposit": True, "assets": list(self.assets)}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            cfg = {**ms.DEFAULT_CONFIG, "usd_to_idr_rate": 18421.0, "real_money_sync": {**ms.DEFAULT_CONFIG["real_money_sync"], "enabled": True}}
+            cli = _RawIdrClient()
+            t1 = datetime.fromtimestamp(1796931000, tz=timezone.utc)
+            r1 = ts.sync_real_money_portfolio(
+                troot,
+                config=cfg,
+                live_prices={"BTC": 49500.0},
+                universe_symbols={"BTC", "SOL"},
+                latest_scan={"assets": [{"symbol": "BTC", "price": 49500.0}, {"symbol": "SOL", "price": 150.0}]},
+                client=cli,
+                now_dt=t1,
+                live_fx_idr=18421.0,
+            )
+            self.assertAlmostEqual(r1["total_equity_usd"], 3.28, places=2)
+
+            # User sells 0.00006 BTC on BTC_IDR leaving <$1 dust (0.00000118 BTC) and Rp 56,891.95 IDR
+            cli.assets = [
+                {"asset": "BTC", "free": 0.00000118, "locked": 0.0, "total": 0.00000118},
+                {"asset": "IDR", "free": 56891.95, "locked": 0.0, "total": 56891.95},
+            ]
+            t2 = datetime.fromtimestamp(1796931232, tz=timezone.utc)
+            r2 = ts.sync_real_money_portfolio(
+                troot,
+                config=cfg,
+                live_prices={"BTC": 47492.0},
+                universe_symbols={"BTC", "SOL"},
+                latest_scan={"assets": [{"symbol": "BTC", "price": 47492.0}, {"symbol": "SOL", "price": 150.0}]},
+                client=cli,
+                now_dt=t2,
+                live_fx_idr=18421.0,
+            )
+            rec2 = ts.reconcile_real_vs_paper(r2["wallet"], {}, live_prices={"BTC": 47492.0}, config=cfg)
+            self.assertEqual(r2["new_fills"], 1)
+            self.assertEqual(rec2["cashflows"], [])  # MUST NOT fabricate an AUTO_DEPOSIT from selling BTC!
+            self.assertAlmostEqual(rec2["net_contributed_usd"], 3.28, places=2)
+            self.assertGreater(rec2["nav_index"], 90.0)
+            self.assertAlmostEqual(rec2["net_profit_usd"], -0.19, places=2)
+            self.assertAlmostEqual(rec2["recent_fills"][0]["price"], 874286000.0 / 18421.0, places=2)
+            self.assertAlmostEqual(rec2["recent_fills"][0]["usd_amount"], round(52457.16 / 18421.0, 2), places=2)
+
+        # 2. Even if fill history is absent (e.g. Tokocrypto Convert / Easy Sell), selling BTC -> IDR must NOT create AUTO_DEPOSIT,
+        #    and partial live_prices must still fall back to latest_scan for other held symbols (SOL).
+        class _ConvertSwapClient(ts.TokocryptoReadOnlyClient):
+            def __init__(self):
+                super().__init__("k", "s")
+                self.assets = [
+                    {"asset": "BTC", "free": 0.00006118, "locked": 0.0, "total": 0.00006118},
+                    {"asset": "SOL", "free": 1.0, "locked": 0.0, "total": 1.0},
+                    {"asset": "IDR", "free": 4661.51, "locked": 0.0, "total": 4661.51},
+                ]
+
+            def get_spot_account(self):
+                return {"can_trade": True, "can_withdraw": False, "can_deposit": True, "assets": list(self.assets)}
+
+            def get_filled_orders(self, symbol_pair, start_time_ms=None, limit=50):
+                return []
+
+            def get_crypto_deposits(self, start_time_ms=None):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp2:
+            troot2 = Path(tmp2)
+            cfg2 = {**ms.DEFAULT_CONFIG, "usd_to_idr_rate": 18421.0, "real_money_sync": {**ms.DEFAULT_CONFIG["real_money_sync"], "enabled": True}}
+            cli2 = _ConvertSwapClient()
+            scan2 = {"assets": [{"symbol": "BTC", "price": 48000.0}, {"symbol": "SOL", "price": 150.0}]}
+            s1 = ts.sync_real_money_portfolio(
+                troot2, config=cfg2, live_prices={"BTC": 48000.0}, universe_symbols={"BTC", "SOL"}, latest_scan=scan2, client=cli2, live_fx_idr=18421.0
+            )
+            # SOL must be valued at $150 from latest_scan even though live_prices only passed BTC
+            self.assertAlmostEqual(s1["total_equity_usd"], 153.19, places=2)
+
+            cli2.assets = [
+                {"asset": "BTC", "free": 0.00000118, "locked": 0.0, "total": 0.00000118},
+                {"asset": "SOL", "free": 1.0, "locked": 0.0, "total": 1.0},
+                {"asset": "IDR", "free": 56891.95, "locked": 0.0, "total": 56891.95},
+            ]
+            s2 = ts.sync_real_money_portfolio(
+                troot2, config=cfg2, live_prices={"BTC": 47500.0}, universe_symbols={"BTC", "SOL"}, latest_scan=scan2, client=cli2, live_fx_idr=18421.0
+            )
+            rec_s2 = ts.reconcile_real_vs_paper(s2["wallet"], {}, live_prices={"BTC": 47500.0, "SOL": 150.0}, config=cfg2)
+            self.assertEqual(rec_s2["cashflows"], [])
+            self.assertAlmostEqual(rec_s2["net_contributed_usd"], 153.19, places=2)
+
+    def test_v1210_exact_idr_equity_fx_isolation_and_signal_only_slippage(self):
+        import tokocrypto_sync as ts
+
+        # 1. Signal ref lookup rejects non-signaled assets from latest_scan["assets"], accepts qualified picks
+        scan_mix = {
+            "generated_at": "2026-12-10T08:00:00+03:00",
+            "assets": [
+                {"symbol": "BTC", "price": 48776.65},
+                {"symbol": "SOL", "price": 150.0},
+            ],
+            "trend_top3": [{"symbol": "SOL", "price": 150.0}],
+            "real_money_order_tickets": [{"symbol": "SOL", "entry_limit_price": 150.0}],
+        }
+        self.assertIsNone(ts._lookup_signal_ref_price("BTC", "2026-12-10", scan_mix, None, side="BUY"))
+        self.assertIsNone(ts._lookup_signal_ref_price("BTC", "2026-12-10", scan_mix, None, side="SELL"))
+        self.assertAlmostEqual(ts._lookup_signal_ref_price("SOL", "2026-12-10", scan_mix, None, side="BUY"), 150.0, places=2)
+        # Out-of-date scan must not leak ref price into next day's fill
+        self.assertIsNone(ts._lookup_signal_ref_price("SOL", "2026-12-11", scan_mix, None, side="BUY"))
+
+        # 2. Exact IDR accounting & net_contributed_idr FX isolation + Net Paper ROI match
+        rw = {
+            "mode": "TOKOCRYPTO_READ_ONLY",
+            "last_synced_at": "2026-12-10T22:45:00+03:00",
+            "usd_to_idr": 18421.0,
+            "usd_to_idr_source": "tokocrypto_live",
+            "initial_capital_usd": 3.09,
+            "initial_capital_idr": 56892,
+            "net_contributed_usd": 3.09,
+            "net_contributed_idr": 56892,
+            "nav_index": 100.0,
+            "nav_units": round(56891.95 / 18421.0 / 100.0, 8),
+            "idr_free": 56891.95,
+            "idr_locked": 0.0,
+            "usdt_free": 0.0,
+            "usdt_locked": 0.0,
+            "holdings": [],
+            "synced_fills": [],
+            "manual_fills": [],
+        }
+        pw_net = {
+            "initial_balance_usd": 10000.0,
+            "deduct_fees_from_cash": False,
+            "total_fees_paid_usd": 12.68,
+            "equity_curve": [{"date": "2026-12-10", "equity_usd": 9067.49}],
+        }
+        rec = ts.reconcile_real_vs_paper(rw, pw_net, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(rec["real_equity_idr"], 56892)   # exact unrounded IDR, NOT $3.09 * 18421 = 56921
+        self.assertEqual(rec["net_contributed_idr"], 56892)
+        self.assertEqual(rec["net_profit_idr"], 0)
+        self.assertAlmostEqual(rec["real_twr_pct"], 0.0, places=2)
+        # Paper ROI uses net-after-fee equity: (9067.49 - 12.68) / 10000 - 1 = -9.45%
+        self.assertAlmostEqual(rec["paper_roi_pct"], -9.45, places=2)
+        self.assertAlmostEqual(rec["roi_gap_pct"], 9.45, places=2)
+
+
+        # 3. Bootstrap with tiny sub-$5 IDR balance (56891.95 @ 18427) starts at EXACT 100.00 NAV / 0.00% TWR (no +0.08% rounding error)
+        class _MicroIdrClient(ts.TokocryptoReadOnlyClient):
+            def __init__(self):
+                super().__init__("k", "s")
+
+            def get_spot_account(self):
+                return {"can_trade": True, "can_withdraw": False, "can_deposit": True, "assets": [{"asset": "IDR", "free": 56891.95, "locked": 0.0, "total": 56891.95}]}
+
+            def get_filled_orders(self, symbol_pair, start_time_ms=None, limit=50):
+                return []
+
+            def get_crypto_deposits(self, start_time_ms=None):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp3:
+            r3 = ts.sync_real_money_portfolio(
+                Path(tmp3),
+                config={**ms.DEFAULT_CONFIG, "usd_to_idr_rate": 18427.0, "real_money_sync": {**ms.DEFAULT_CONFIG["real_money_sync"], "enabled": True}},
+                live_prices={},
+                universe_symbols={"BTC"},
+                client=_MicroIdrClient(),
+                live_fx_idr=18427.0,
+            )
+            rec3 = ts.reconcile_real_vs_paper(r3["wallet"], {}, config={**ms.DEFAULT_CONFIG, "usd_to_idr_rate": 18427.0})
+            self.assertAlmostEqual(rec3["nav_index"], 100.0, places=2)
+            self.assertAlmostEqual(rec3["real_twr_pct"], 0.0, places=2)
+            self.assertEqual(rec3["real_equity_idr"], 56892)
+            self.assertEqual(rec3["net_contributed_idr"], 56892)
+            self.assertEqual(rec3["net_profit_idr"], 0)
 
 
 if __name__ == "__main__":
