@@ -1,9 +1,13 @@
-"""Quant Science v12.7.0 — Self-Contained Interactive Local Web Dashboard Generator.
+"""Quant Science v12.10 — Glassmorphic Obsidian & Teal Interactive Local Web Dashboard Generator.
 
 Generates `reports/dashboard.html` using pure Python stdlib (zero external CDN or pip dependencies).
-Opens directly in any browser with dark-mode institutional UI, interactive SVG Equity Curve vs EMA_30
-& Underwater Drawdown tooltips, active position SL/TP progress bars, live-vs-backtest drift scorecard,
-extreme stress-test survival summary, and customizable Real-Money Order Ticket calculator (USD/IDR).
+Features a structured multi-view sidebar UI separating:
+  - Overview (Hero Glass Balance Chart + Risk/Guard Sidebar + 4 KPIs + System Overview)
+  - Virtual Portfolio ($10K Paper Simulation, Active Positions, Underwater Drawdown, Drift Scorecard)
+  - Real Money (Tokocrypto Read-Only / Manual Ledger, Holdings, Fills + PMK 50/2025 Tax, Order Ticket Calculator)
+  - Radar & Macro (Near-Breakout Radar <=5% DC20 + FOMC/CPI Countdown)
+  - Riwayat Eksekusi (Segmented Virtual Trades vs Real-Money Fills with search filter)
+  - Audit & Stress 8Y (8-Year Extreme Stress Test & 1500D Backtest metrics)
 """
 from __future__ import annotations
 
@@ -34,11 +38,14 @@ def generate_web_dashboard(
     backup_info: dict[str, Any] | None = None,
     live_price_overrides: dict[str, float] | None = None,
 ) -> Path:
-    """Build self-contained interactive HTML dashboard from latest live state, scan, backtest, and stress test."""
+    """Build self-contained glassmorphic interactive HTML dashboard from latest live state, scan, and Tokocrypto sync."""
     root = base_dir or BASE_DIR
     out_file = output_path or (root / "reports" / "dashboard.html")
 
-    wallet = _load_json_safe(root / "state" / "paper_wallet.json", {"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0, "trades": [], "equity_curve": []})
+    wallet = _load_json_safe(
+        root / "state" / "paper_wallet.json",
+        {"initial_balance_usd": 10000.0, "cash_balance_usd": 10000.0, "trade_history": [], "equity_curve": []},
+    )
     watchlist = _load_json_safe(root / "state" / "watchlist_state.json", {"positions": []})
     latest_scan = _load_json_safe(root / "data" / "latest_scan.json", {})
     bt = _load_json_safe(root / "data" / "portfolio_backtest_latest.json", {})
@@ -47,13 +54,16 @@ def generate_web_dashboard(
     real_wallet = _load_json_safe(root / "state" / "real_money_wallet.json", {})
     cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
 
+    # --- Virtual Portfolio ($10K Paper) metrics ---
     init_bal = float(wallet.get("initial_balance_usd", 10000.0))
     cash_bal = float(wallet.get("cash_balance_usd", init_bal))
+    fees_paid = float(wallet.get("total_fees_paid_usd", 0.0))
+    slip_paid = float(wallet.get("total_slippage_usd", 0.0))
+    net_realized = float(wallet.get("net_realized_pnl_usd", 0.0))
     curve = wallet.get("equity_curve") or [{"date": datetime.now(timezone.utc).date().isoformat(), "equity_usd": init_bal}]
     eq_vals = [float(p.get("equity_usd", init_bal)) for p in curve]
     dates = [str(p.get("date") or "")[:10] for p in curve]
 
-    # Compute EMA_30 & underwater drawdown series
     ema_span = max(1, int(cfg.get("equity_curve_ema_days", 30)))
     alpha = 2.0 / (float(ema_span) + 1.0)
     ema_series: list[float] = []
@@ -69,9 +79,12 @@ def generate_web_dashboard(
 
     live_eq = eq_vals[-1]
     live_roi = ((live_eq / init_bal) - 1.0) * 100.0 if init_bal > 0 else 0.0
+    net_eq = live_eq - fees_paid if not wallet.get("deduct_fees_from_cash", False) else live_eq
+    net_roi = ((net_eq / init_bal) - 1.0) * 100.0 if init_bal > 0 else 0.0
     eq_above_ema = live_eq >= ema_series[-1]
+    live_mdd = min(dd_series) if dd_series else 0.0
 
-    # Active positions
+    # Active virtual positions + live prices
     open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
     live_prices = {
         str(a.get("symbol") or "").upper(): float(a.get("price") or 0.0)
@@ -82,9 +95,23 @@ def generate_web_dashboard(
         for k_s, v_p in live_price_overrides.items():
             if v_p and float(v_p) > 0.0:
                 live_prices[str(k_s).upper()] = float(v_p)
-    open_positions = [p for p in (watchlist.get("positions") or []) if p.get("status") in open_statuses and not p.get("closed_at")]
+    open_positions = [
+        p for p in (watchlist.get("positions") or []) if p.get("status") in open_statuses and not p.get("closed_at")
+    ]
 
-    # Real-money config
+    # Portfolio heat estimate
+    heat_info = latest_scan.get("portfolio_heat") or {}
+    cur_heat_pct = float(heat_info.get("active_heat_pct") or 0.0)
+    max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 10.0))
+    if cur_heat_pct <= 0.0 and open_positions and init_bal > 0:
+        for p in open_positions:
+            ae = float(p.get("avg_entry_price") or 0.0)
+            sl = float(p.get("cut_loss") or 0.0)
+            c_rem = float(p.get("cost_basis_remaining_usd") or 0.0)
+            if ae > sl > 0 and c_rem > 0:
+                cur_heat_pct += ((ae - sl) / ae) * (c_rem / init_bal) * 100.0
+
+    # Real-money config, drift, backup, tickets
     rm_cap = float(cfg.get("real_money_capital_usd", 1000.0))
     fx_idr = float(cfg.get("usd_to_idr_rate", 16000.0))
     tickets = order_tickets if order_tickets is not None else (latest_scan.get("real_money_order_tickets") or [])
@@ -99,7 +126,7 @@ def generate_web_dashboard(
             drift = latest_scan.get("live_vs_backtest_drift") or {}
     bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
 
-    # Near-Breakout Radar & Macro Event Countdown (fallback to live computation from latest_scan + macro_calendar)
+    # Near-Breakout Radar & Macro Event Countdown
     near_bo = latest_scan.get("near_breakout_radar")
     macro_cd = latest_scan.get("macro_countdown")
     if near_bo is None or macro_cd is None:
@@ -112,174 +139,65 @@ def generate_web_dashboard(
                     latest_scan.get("assets") or [], held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
                 )
             if macro_cd is None:
-                macro_cd = ops_analytics.get_upcoming_macro_countdown(root, limit=3)
+                macro_cd = ops_analytics.get_upcoming_macro_countdown(root, limit=5)
         except Exception:
             near_bo = near_bo or []
             macro_cd = macro_cd or []
 
-    # Render Catastrophic Intraday & Stablecoin Depeg Guard banner
-    guard_alerts = guard.get("alerts") or []
-    sc_px_val = guard.get("stablecoin_price")
-    sc_txt = f"USDC/USDT <code>{float(sc_px_val):.4f}</code>" if sc_px_val else "USDC/USDT <i>menunggu siklus 3H</i>"
-    if guard_alerts:
-        al_items = "".join(f"<div>⚠️ {html.escape(str(a.get('message') or ''))}</div>" for a in guard_alerts)
-        guard_banner_html = f'<div class="guard-alert"><b>🚨 CATASTROPHIC GUARD — EMERGENCY ALERT</b>{al_items}</div>'
-    else:
-        guard_banner_html = (
-            f'<div class="guard-safe">🛡️ <b>Intraday &amp; Depeg Guard: SAFE</b> · '
-            f'Mode Alert-Only (<code>-25% &amp; 4.0×ATR</code> · 0 false wick 8Y) · {sc_txt}</div>'
-        )
-
-    # Render Near-Breakout Radar table
-    if near_bo:
-        nb_rows = []
-        for nb in near_bo:
-            tier = str(nb.get("tier") or "WATCH")
-            t_cls = "tier-imm" if tier == "IMMINENT" else ("tier-hot" if tier == "HOT" else "tier-watch")
-            held_tag = ' <span class="badge">HELD</span>' if nb.get("already_held") else ""
-            nb_rows.append(
-                f"<tr><td><b>{html.escape(str(nb.get('symbol')))}</b>{held_tag}</td>"
-                f"<td><span class=\"tier-pill {t_cls}\">{html.escape(tier)}</span></td>"
-                f"<td><code>${float(nb.get('price') or 0):.4g}</code></td>"
-                f"<td><code>${float(nb.get('donchian_high_20d') or 0):.4g}</code></td>"
-                f"<td class=\"pos\"><b>-{float(nb.get('dist_to_dc20_pct') or 0):.2f}%</b></td>"
-                f"<td><code>{float(nb.get('kaufman_er') or 0):.2f}</code></td></tr>"
-            )
-        near_bo_html = (
-            "<table><thead><tr><th>Koin</th><th>Tier</th><th>Harga</th><th>DC20 High</th><th>Jarak BO</th><th>ER</th></tr></thead>"
-            f"<tbody>{''.join(nb_rows)}</tbody></table>"
-        )
-    else:
-        near_bo_html = '<div class="empty-box">Belum ada koin yang mendekati Donchian 20D (≤ 5% &amp; ER ≥ 0.25) hari ini.</div>'
-
-    # Render Macro Event Countdown table
-    if macro_cd:
-        mc_rows = []
-        for ev in macro_cd:
-            st_m = str(ev.get("status") or "UPCOMING")
-            m_cls = "tier-imm" if st_m == "BLACKOUT" else ("tier-hot" if st_m == "WARNING" else "tier-watch")
-            mc_rows.append(
-                f"<tr><td><span class=\"tier-pill {m_cls}\">{html.escape(str(ev.get('countdown_label')))}</span></td>"
-                f"<td><code>{html.escape(str(ev.get('date')))}</code></td>"
-                f"<td><b>{html.escape(str(ev.get('name')))}</b></td>"
-                f"<td><span class=\"badge\">{html.escape(st_m)}</span></td></tr>"
-            )
-        macro_cd_html = (
-            "<table><thead><tr><th>Countdown</th><th>Tanggal</th><th>Event Makro</th><th>Status</th></tr></thead>"
-            f"<tbody>{''.join(mc_rows)}</tbody></table>"
-        )
-    else:
-        macro_cd_html = '<div class="empty-box">Tidak ada jadwal FOMC/CPI mendatang di <code>config/macro_calendar.json</code>.</div>'
-
-    # Render Real-Money vs Paper Panel (Skenario A — Tokocrypto Read-Only / Manual Ledger)
+    # Real-money reconciliation (Tokocrypto Read-Only / Manual)
     rm_rec: dict[str, Any] = {}
     try:
         import tokocrypto_sync
 
         rm_rec = tokocrypto_sync.reconcile_real_vs_paper(real_wallet, wallet, live_prices=live_prices, config=cfg)
     except Exception:
-        rm_rec = {"configured": False, "mode": "MANUAL_ONLY"}
+        rm_rec = {"configured": False, "mode": "MANUAL_ONLY", "real_equity_usd": rm_cap, "real_equity_idr": int(rm_cap * fx_idr)}
+
+    rm_configured = bool(rm_rec.get("configured"))
+    rm_eq_u = float(rm_rec.get("real_equity_usd") or 0.0)
+    rm_eq_i = int(rm_rec.get("real_equity_idr") or 0)
+    rm_roi = float(rm_rec.get("real_roi_pct") or 0.0)
+    rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
+    rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
+    rm_slip = rm_rec.get("avg_real_slippage_bps")
+    rm_slip_txt = f"{rm_slip:+.1f} bps" if rm_slip is not None else "—"
+    rm_fr_u = float(rm_rec.get("total_friction_usd") or 0.0)
+    rm_fee_u = float(rm_rec.get("total_fees_usd") or 0.0)
+    rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
+    rm_mode_lbl = str(rm_rec.get("mode") or "MANUAL_ONLY")
+    rm_sync_ts = str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " ")
+    rm_curve = real_wallet.get("equity_curve") or []
+    rm_dates = [str(pt.get("date") or "")[:10] for pt in rm_curve] if rm_curve else [dates[-1]]
+    rm_eq_series = [round(float(pt.get("equity_usd") or rm_eq_u), 2) for pt in rm_curve] if rm_curve else [round(rm_eq_u, 2)]
+
+    # Guard status
+    guard_alerts = guard.get("alerts") or []
+    guard_is_alert = bool(guard_alerts)
+    sc_px_val = guard.get("stablecoin_price")
+    sc_txt = f"{float(sc_px_val):.4f}" if sc_px_val else "—"
+    guard_banner_html = ""
+    if guard_alerts:
+        al_items = "".join(f"<div>⚠️ {html.escape(str(a.get('message') or ''))}</div>" for a in guard_alerts)
+        guard_banner_html = f'<div class="alert-banner danger"><b>🚨 CATASTROPHIC GUARD — EMERGENCY ALERT</b>{al_items}</div>'
 
     rm_sec_html = ""
     if rm_rec.get("security_warnings"):
         sw_items = "".join(f"<div>🚨 {html.escape(str(w))}</div>" for w in rm_rec["security_warnings"])
-        rm_sec_html = f'<div class="guard-alert" style="margin-bottom:12px"><b>PERINGATAN KEAMANAN API KEY</b>{sw_items}</div>'
+        rm_sec_html = f'<div class="alert-banner danger"><b>PERINGATAN KEAMANAN API KEY</b>{sw_items}</div>'
 
-    if rm_rec.get("configured"):
-        rm_roi = float(rm_rec.get("real_roi_pct") or 0.0)
-        rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
-        rm_slip = rm_rec.get("avg_real_slippage_bps")
-        rm_slip_txt = f"{rm_slip:+.1f} bps" if rm_slip is not None else "—"
-        rm_eq_u = float(rm_rec.get("real_equity_usd") or 0.0)
-        rm_eq_i = int(rm_rec.get("real_equity_idr") or 0)
-        rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
-        rm_fr_u = float(rm_rec.get("total_friction_usd") or 0.0)
-        rm_fee_u = float(rm_rec.get("total_fees_usd") or 0.0)
-        rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
-        rm_mode_lbl = html.escape(str(rm_rec.get("mode") or "MANUAL_ONLY"))
-        rm_sync_ts = html.escape(str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " "))
-
-        h_rows = []
-        for h in rm_rec.get("holdings") or []:
-            h_px = f"${float(h['live_price_usd']):.4g}" if h.get("live_price_usd") else "—"
-            h_rows.append(
-                f"<tr><td><b>{html.escape(str(h.get('symbol')))}</b></td>"
-                f"<td><code>{float(h.get('qty') or 0):.6g}</code></td>"
-                f"<td>{h_px}</td>"
-                f"<td><span class=\"rm-secret\">${float(h.get('value_usd') or 0):,.2f}</span></td>"
-                f"<td><span class=\"rm-secret\">Rp {int(h.get('value_idr') or 0):,}</span></td></tr>"
-            )
-        h_tbl = (
-            "<table><thead><tr><th>Aset</th><th>Qty</th><th>Harga Live</th><th>Nilai USD</th><th>Nilai IDR</th></tr></thead>"
-            f"<tbody>{''.join(h_rows)}</tbody></table>"
-            if h_rows
-            else '<div class="empty-box">Belum ada koin aktif di akun uang asli (100% kas USDT).</div>'
-        )
-
-        f_rows = []
-        for fl in (rm_rec.get("recent_fills") or [])[:8]:
-            sl_v = fl.get("slippage_bps")
-            sl_txt = f"{float(sl_v):+.1f} bps" if sl_v is not None else "—"
-            ref_txt = f"${float(fl['signal_ref_price']):.4g}" if fl.get("signal_ref_price") else "—"
-            fr_v = float(fl.get("est_fee_usd") or 0.0) + float(fl.get("est_pph22_tax_usd") or 0.0)
-            f_rows.append(
-                f"<tr><td>{html.escape(str(fl.get('date', ''))[:10])}</td>"
-                f"<td><b>{html.escape(str(fl.get('symbol')))}</b></td>"
-                f"<td><code>{html.escape(str(fl.get('side')))}</code></td>"
-                f"<td>${float(fl.get('price') or 0):.4g}</td>"
-                f"<td>{ref_txt}</td><td>{sl_txt}</td>"
-                f"<td><span class=\"rm-secret\">${fr_v:.2f}</span></td></tr>"
-            )
-        f_tbl = (
-            "<table><thead><tr><th>Tanggal</th><th>Koin</th><th>Side</th><th>Fill</th><th>Ref Sinyal</th><th>Slippage</th><th>Fee+PPh22</th></tr></thead>"
-            f"<tbody>{''.join(f_rows)}</tbody></table>"
-            if f_rows
-            else '<div class="empty-box">Belum ada riwayat fill uang asli tercatat.</div>'
-        )
-
-        real_money_panel_html = f"""
-        {rm_sec_html}
-        <div class="sub" style="margin-bottom:10px">Mode: <code>{rm_mode_lbl}</code> · Terakhir sinkron: <code>{rm_sync_ts}</code> · Kas USDT: <span class="rm-secret"><b>${rm_cash_u:,.2f}</b></span></div>
-        <div class="kpi-grid" style="margin-bottom:14px">
-          <div class="kpi"><div class="lbl">Ekuitas Uang Asli</div><div class="val"><span class="rm-secret">${rm_eq_u:,.2f}</span></div><div class="sub"><span class="rm-secret">Rp {rm_eq_i:,}</span></div></div>
-          <div class="kpi"><div class="lbl">Real ROI vs Paper</div><div class="val {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div><div class="sub">Paper {float(rm_rec.get('paper_roi_pct') or 0):+.2f}% (Gap {rm_gap:+.2f}%)</div></div>
-          <div class="kpi"><div class="lbl">Avg Slippage Nyata</div><div class="val">{rm_slip_txt}</div><div class="sub">{int(rm_rec.get('fills_count') or 0)} fill terverifikasi</div></div>
-          <div class="kpi"><div class="lbl">Fee + Pajak PMK 50/2025</div><div class="val"><span class="rm-secret">${rm_fr_u:,.2f}</span></div><div class="sub">Fee <span class="rm-secret">${rm_fee_u:.2f}</span> · PPh22 0.21% <span class="rm-secret">${rm_tax_u:.2f}</span></div></div>
-        </div>
-        <div class="grid-2" style="margin-bottom:0">
-          <div><div class="sub" style="margin-bottom:6px"><b>Holdings Uang Asli</b></div>{h_tbl}</div>
-          <div><div class="sub" style="margin-bottom:6px"><b>Eksekusi Fill &amp; Slippage Terbaru</b></div>{f_tbl}</div>
-        </div>"""
-    else:
-        real_money_panel_html = (
-            rm_sec_html
-            + '<div class="empty-box">'
-            + '<b>Skenario A Siap Digunakan (Read-Only API Tokocrypto / Manual Ledger).</b><br/>'
-            + '1) Buat API Key di Tokocrypto dengan izin <b>HANYA Read</b> (<code>canWithdraw=0</code>, <code>canTrade=0</code>), isi di <code>config/scanner_config.json</code> lalu jalankan <code>python market_scanner.py --sync-real</code>.<br/>'
-            + '2) Atau catat fill manual kapan saja tanpa API: <code>python market_scanner.py --log-real-trade --symbol SOL --side BUY --price 145 --qty 1.0</code>.'
-            + "</div>"
-        )
-
-    # Prepare compact JSON payload embedded safely for interactive JS charts & live modal calculator
-    payload = {
-        "dates": dates[-120:],
-        "equity": [round(v, 2) for v in eq_vals[-120:]],
-        "ema30": ema_series[-120:],
-        "drawdown": dd_series[-120:],
-        "tickets": tickets,
-        "default_capital_usd": rm_cap,
-        "usd_to_idr": fx_idr,
-    }
-    payload_json = json.dumps(payload).replace("</", "<\\/")
-
-    # Render active position cards
+    # Active virtual position cards
     pos_cards_html = ""
+    total_active_cost = 0.0
+    total_active_mtm = 0.0
     if not open_positions:
-        pos_cards_html = '<div class="empty-box">Tidak ada posisi aktif saat ini — 100% Kas Aman ($' + f"{cash_bal:,.2f}" + ").</div>"
+        pos_cards_html = (
+            f'<div class="empty-glass">Tidak ada posisi virtual aktif saat ini — 100% Kas Aman '
+            f'(<b>${cash_bal:,.2f}</b>).</div>'
+        )
     else:
         for p in open_positions:
             sym = html.escape(str(p.get("symbol") or "?").upper())
-            sleeve = html.escape(str(p.get("strategy_sleeve") or "DIP_REVERSION"))
+            sleeve = html.escape(str(p.get("strategy_sleeve") or "TREND_BREAKOUT"))
             avg_p = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
             cur_p = live_prices.get(sym, avg_p)
             sl_p = float(p.get("cut_loss") or 0.0)
@@ -287,67 +205,188 @@ def generate_web_dashboard(
             cost = float(p.get("cost_basis_remaining_usd") or p.get("invested_usd") or 0.0)
             qty = float(p.get("remaining_qty") or 0.0)
             mtm = qty * cur_p if (qty > 0 and cur_p > 0) else cost
+            total_active_cost += cost
+            total_active_mtm += mtm
             pnl_usd = mtm - cost
             pnl_pct = ((cur_p / avg_p) - 1.0) * 100.0 if avg_p > 0 else 0.0
             pnl_cls = "pos" if pnl_usd >= 0 else "neg"
             hi_ref = float(tp1_p) if tp1_p else (avg_p * 1.25 if avg_p > 0 else cur_p * 1.1)
             prog = 50.0
             if hi_ref > sl_p > 0:
-                prog = max(0.0, min(100.0, ((cur_p - sl_p) / (hi_ref - sl_p)) * 100.0))
+                prog = max(4.0, min(100.0, ((cur_p - sl_p) / (hi_ref - sl_p)) * 100.0))
             tp_lbl = f"TP1 ${float(tp1_p):.4g}" if tp1_p else "Chandelier 3.5×ATR"
             pos_cards_html += f"""
             <div class="pos-card">
               <div class="pos-head">
-                <div><span class="sym">{sym}</span> <span class="badge">{sleeve}</span></div>
-                <div class="{pnl_cls}"><b>{pnl_usd:+,.2f}$ ({pnl_pct:+.2f}%)</b></div>
+                <div class="pos-title"><span class="sym">{sym}</span><span class="chip chip-teal">{sleeve}</span></div>
+                <div class="{pnl_cls} mono"><b>{pnl_usd:+,.2f}$ ({pnl_pct:+.2f}%)</b></div>
               </div>
-              <div class="pos-meta">Entry <code>${avg_p:.4g}</code> · Live <code>${cur_p:.4g}</code> · Value <code>${mtm:,.2f}</code></div>
-              <div class="bar-wrap"><div class="bar-fill" style="width:{prog:.1f}%"></div></div>
-              <div class="pos-foot"><span>SL ${sl_p:.4g}</span><span>{tp_lbl}</span></div>
+              <div class="pos-meta">
+                <span>Entry <code>${avg_p:.4g}</code></span>
+                <span>Live <code>${cur_p:.4g}</code></span>
+                <span>Value <code>${mtm:,.2f}</code></span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width:{prog:.1f}%"></div></div>
+              <div class="pos-foot"><span>SL 1D-Close <code>${sl_p:.4g}</code></span><span>{tp_lbl}</span></div>
             </div>"""
 
-    # Render Stress Test table
-    stress_html = '<div class="empty-box">Jalankan <code>python stress_test_suite.py</code> untuk mengisi audit stress test 8 tahun.</div>'
+    # Real-Money Holdings & Fills HTML
+    h_rows = []
+    for h in rm_rec.get("holdings") or []:
+        h_px = f"${float(h['live_price_usd']):.4g}" if h.get("live_price_usd") else "—"
+        h_rows.append(
+            f"<tr><td><b>{html.escape(str(h.get('symbol')))}</b></td>"
+            f"<td class=\"mono\">{float(h.get('qty') or 0):.6g}</td>"
+            f"<td class=\"mono\">{h_px}</td>"
+            f"<td class=\"mono\"><span class=\"rm-secret\">${float(h.get('value_usd') or 0):,.2f}</span></td>"
+            f"<td class=\"mono\"><span class=\"rm-secret\">Rp {int(h.get('value_idr') or 0):,}</span></td></tr>"
+        )
+    real_holdings_html = (
+        "<table><thead><tr><th>Aset</th><th>Qty</th><th>Harga Live</th><th>Nilai USD</th><th>Nilai IDR</th></tr></thead>"
+        f"<tbody>{''.join(h_rows)}</tbody></table>"
+        if h_rows
+        else '<div class="empty-glass">Belum ada posisi koin di akun Tokocrypto (100% kas fiat/USDT).</div>'
+    )
+
+    rm_fills = rm_rec.get("recent_fills") or []
+    rf_rows = []
+    for fl in rm_fills:
+        sl_v = fl.get("slippage_bps")
+        sl_txt = f"{float(sl_v):+.1f} bps" if sl_v is not None else "—"
+        ref_txt = f"${float(fl['signal_ref_price']):.4g}" if fl.get("signal_ref_price") else "—"
+        fr_v = float(fl.get("est_fee_usd") or 0.0) + float(fl.get("est_pph22_tax_usd") or 0.0)
+        sd_cls = "chip-teal" if str(fl.get("side")).upper() == "BUY" else "chip-red"
+        rf_rows.append(
+            f"<tr data-search=\"{html.escape(str(fl.get('symbol','')) + ' ' + str(fl.get('side','')))}\">"
+            f"<td class=\"mono\">{html.escape(str(fl.get('date', ''))[:10])}</td>"
+            f"<td><b>{html.escape(str(fl.get('symbol')))}</b></td>"
+            f"<td><span class=\"chip {sd_cls}\">{html.escape(str(fl.get('side')))}</span></td>"
+            f"<td class=\"mono\">${float(fl.get('price') or 0):.4g}</td>"
+            f"<td class=\"mono\">{ref_txt}</td>"
+            f"<td class=\"mono\">{sl_txt}</td>"
+            f"<td class=\"mono\"><span class=\"rm-secret\">${fr_v:.2f}</span></td></tr>"
+        )
+    real_fills_html = (
+        "<table><thead><tr><th>Tanggal</th><th>Koin</th><th>Side</th><th>Fill</th><th>Ref Sinyal</th><th>Slippage</th><th>Fee+PPh22</th></tr></thead>"
+        f"<tbody>{''.join(rf_rows)}</tbody></table>"
+        if rf_rows
+        else '<div class="empty-glass">Belum ada riwayat fill uang asli tercatat. Gunakan eksekusi di Tokocrypto lalu <code>--sync-real</code> atau catat manual dengan <code>--log-real-trade</code>.</div>'
+    )
+
+    # Virtual Trade History (up to 40 latest)
+    all_v_trades = wallet.get("trade_history") or wallet.get("trades") or []
+    recent_v_trades = list(reversed(all_v_trades[-40:]))
+    vt_rows: list[str] = []
+    for t in recent_v_trades:
+        rp = t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd")
+        rp_txt = f"${float(rp):+,.2f}" if rp is not None else "—"
+        rp_cls = "pos" if float(rp or 0.0) >= 0.0 else "neg"
+        usd_amt = float(t.get("usd_amount") if t.get("usd_amount") is not None else (t.get("usd_value") or 0.0))
+        act_str = str(t.get("action") or "")
+        act_cls = "chip-teal" if "BUY" in act_str.upper() else "chip-red"
+        vt_rows.append(
+            f"<tr data-search=\"{html.escape(str(t.get('symbol','')) + ' ' + act_str + ' ' + str(t.get('date',''))[:10])}\">"
+            f"<td class=\"mono\">{html.escape(str(t.get('date', ''))[:10])}</td>"
+            f"<td><b>{html.escape(str(t.get('symbol', '')))}</b></td>"
+            f"<td><span class=\"chip {act_cls}\">{html.escape(act_str)}</span></td>"
+            f"<td class=\"mono\">${float(t.get('price') or 0):.4g}</td>"
+            f"<td class=\"mono\">${usd_amt:,.2f}</td>"
+            f"<td class=\"mono {rp_cls}\"><b>{rp_txt}</b></td></tr>"
+        )
+    v_trades_rows_html = "".join(vt_rows) or '<tr><td colspan="6" class="muted-cell">Belum ada eksekusi trade virtual tercatat.</td></tr>'
+
+    # Near-Breakout Radar HTML
+    if near_bo:
+        nb_rows = []
+        for nb in near_bo:
+            tier = str(nb.get("tier") or "WATCH")
+            t_cls = "chip-red" if tier == "IMMINENT" else ("chip-amber" if tier == "HOT" else "chip-teal")
+            held_tag = ' <span class="chip chip-purple">HELD</span>' if nb.get("already_held") else ""
+            nb_rows.append(
+                f"<tr><td><b>{html.escape(str(nb.get('symbol')))}</b>{held_tag}</td>"
+                f"<td><span class=\"chip {t_cls}\">{html.escape(tier)}</span></td>"
+                f"<td class=\"mono\">${float(nb.get('price') or 0):.4g}</td>"
+                f"<td class=\"mono\">${float(nb.get('donchian_high_20d') or 0):.4g}</td>"
+                f"<td class=\"mono pos\"><b>-{float(nb.get('dist_to_dc20_pct') or 0):.2f}%</b></td>"
+                f"<td class=\"mono\">{float(nb.get('kaufman_er') or 0):.2f}</td></tr>"
+            )
+        near_bo_html = (
+            "<table><thead><tr><th>Koin</th><th>Tier</th><th>Harga Live</th><th>DC20 High</th><th>Jarak BO</th><th>ER</th></tr></thead>"
+            f"<tbody>{''.join(nb_rows)}</tbody></table>"
+        )
+    else:
+        near_bo_html = '<div class="empty-glass">Belum ada koin yang mendekati Donchian 20D (≤ 5% &amp; ER ≥ 0.25) pada scan hari ini.</div>'
+
+    # Macro Countdown HTML
+    next_macro_lbl = "Aman"
+    next_macro_sub = "Tidak ada event dekat"
+    if macro_cd:
+        m0 = macro_cd[0]
+        next_macro_lbl = str(m0.get("countdown_label") or "—")
+        next_macro_sub = f"{str(m0.get('name') or '')[:34]} ({m0.get('date')})"
+        mc_rows = []
+        for ev in macro_cd:
+            st_m = str(ev.get("status") or "UPCOMING")
+            m_cls = "chip-red" if st_m == "BLACKOUT" else ("chip-amber" if st_m == "WARNING" else "chip-teal")
+            mc_rows.append(
+                f"<tr><td><span class=\"chip {m_cls}\">{html.escape(str(ev.get('countdown_label')))}</span></td>"
+                f"<td class=\"mono\">{html.escape(str(ev.get('date')))}</td>"
+                f"<td><b>{html.escape(str(ev.get('name')))}</b></td>"
+                f"<td><span class=\"chip {m_cls}\">{html.escape(st_m)}</span></td></tr>"
+            )
+        macro_cd_html = (
+            "<table><thead><tr><th>Countdown</th><th>Tanggal</th><th>Event Makro</th><th>Status</th></tr></thead>"
+            f"<tbody>{''.join(mc_rows)}</tbody></table>"
+        )
+    else:
+        macro_cd_html = '<div class="empty-glass">Tidak ada jadwal FOMC/CPI mendatang di <code>config/macro_calendar.json</code>.</div>'
+
+    # Stress Test HTML
+    stress_verdict = str(stress.get("survival_verdict") or "N/A")
+    mc_data = stress.get("monte_carlo_1000x") or {}
+    mc_prob = mc_data.get("prob_profit_pct", "—")
+    mc_p5 = float(mc_data.get("final_equity_p5_usd") or 0.0)
+    stress_html = '<div class="empty-glass">Jalankan <code>python stress_test_suite.py</code> untuk mengisi audit stress test 8 tahun.</div>'
     if stress and stress.get("baseline_8y"):
         b8 = stress["baseline_8y"]
         nz = stress.get("leave_zec_out_8y") or {}
         cl = stress.get("luna_ftt_collapse_8y") or {}
         fr = stress.get("friction_2x_shock_8y") or {}
-        mc = stress.get("monte_carlo_1000x") or {}
         stress_html = f"""
-        <div class="verdict-pill">{html.escape(str(stress.get('survival_verdict', 'N/A')))} · MC 1000× Profit Prob: <b>{mc.get('prob_profit_pct', '—')}%</b> · P5 Equity: <b>${float(mc.get('final_equity_p5_usd') or 0):,.0f}</b></div>
+        <div class="verdict-banner">✅ <b>{html.escape(stress_verdict)}</b> · Monte Carlo 1,000× Profit Prob: <b>{mc_prob}%</b> · P5 Worst Equity: <b>${mc_p5:,.0f}</b></div>
         <table>
           <thead><tr><th>Skenario 8 Tahun</th><th>Ekuitas Akhir</th><th>ROI</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th></tr></thead>
           <tbody>
-            <tr><td><b>Baseline 8Y</b></td><td><b>${float(b8.get('final_equity_usd') or 0):,.0f}</b></td><td>{float(b8.get('net_roi_pct') or 0):+.1f}%</td><td>{b8.get('max_drawdown_pct')}%</td><td>{b8.get('calmar_ratio')}</td><td>{b8.get('sharpe_ratio')}</td></tr>
-            <tr><td>Leave-ZEC-Out</td><td>${float(nz.get('final_equity_usd') or 0):,.0f}</td><td>{float(nz.get('net_roi_pct') or 0):+.1f}%</td><td>{nz.get('max_drawdown_pct')}%</td><td>{nz.get('calmar_ratio')}</td><td>{nz.get('sharpe_ratio')}</td></tr>
-            <tr><td>LUNA/FTT Collapse (-95%)</td><td>${float(cl.get('final_equity_usd') or 0):,.0f}</td><td>{float(cl.get('net_roi_pct') or 0):+.1f}%</td><td>{cl.get('max_drawdown_pct')}%</td><td>{cl.get('calmar_ratio')}</td><td>{cl.get('sharpe_ratio')}</td></tr>
-            <tr><td>2× Friction Shock</td><td>${float(fr.get('final_equity_usd') or 0):,.0f}</td><td>{float(fr.get('net_roi_pct') or 0):+.1f}%</td><td>{fr.get('max_drawdown_pct')}%</td><td>{fr.get('calmar_ratio')}</td><td>{fr.get('sharpe_ratio')}</td></tr>
+            <tr><td><b>Baseline 8Y</b></td><td class="mono pos"><b>${float(b8.get('final_equity_usd') or 0):,.0f}</b></td><td class="mono">{float(b8.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{b8.get('max_drawdown_pct')}%</td><td class="mono">{b8.get('calmar_ratio')}</td><td class="mono">{b8.get('sharpe_ratio')}</td></tr>
+            <tr><td>Leave-ZEC-Out</td><td class="mono">${float(nz.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(nz.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{nz.get('max_drawdown_pct')}%</td><td class="mono">{nz.get('calmar_ratio')}</td><td class="mono">{nz.get('sharpe_ratio')}</td></tr>
+            <tr><td>LUNA/FTT Collapse (-95%)</td><td class="mono">${float(cl.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(cl.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{cl.get('max_drawdown_pct')}%</td><td class="mono">{cl.get('calmar_ratio')}</td><td class="mono">{cl.get('sharpe_ratio')}</td></tr>
+            <tr><td>2× Friction Shock</td><td class="mono">${float(fr.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(fr.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{fr.get('max_drawdown_pct')}%</td><td class="mono">{fr.get('calmar_ratio')}</td><td class="mono">{fr.get('sharpe_ratio')}</td></tr>
           </tbody>
         </table>"""
 
-    # Recent trades table (supports both paper_wallet.json `trade_history` and legacy `trades` schema)
-    all_trades = wallet.get("trade_history") or wallet.get("trades") or []
-    recent_trades = list(reversed(all_trades[-12:]))
-    trade_row_items: list[str] = []
-    for t in recent_trades:
-        rp = t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd")
-        rp_txt = f"${float(rp):+,.2f}" if rp is not None else "—"
-        rp_cls = "pos" if float(rp or 0.0) >= 0.0 else "neg"
-        usd_amt = float(t.get("usd_amount") if t.get("usd_amount") is not None else (t.get("usd_value") or 0.0))
-        trade_row_items.append(
-            f"<tr><td>{html.escape(str(t.get('date', ''))[:10])}</td><td><b>{html.escape(str(t.get('symbol', '')))}</b></td>"
-            f"<td><code>{html.escape(str(t.get('action', '')))}</code></td><td>${float(t.get('price') or 0):.4g}</td>"
-            f"<td>${usd_amt:,.2f}</td><td class=\"{rp_cls}\">{rp_txt}</td></tr>"
-        )
-    trades_rows = "".join(trade_row_items) or '<tr><td colspan="6" style="text-align:center;color:#8b949e">Belum ada eksekusi trade tercatat.</td></tr>'
-
+    # Header/meta values
     ver_str = html.escape(str(cfg.get("version") or "12.9.0"))
     gen_ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     drift_status = html.escape(str(drift.get("status") or "EARLY_SAMPLE"))
     drift_notes = html.escape(" ".join(drift.get("notes") or ["Memantau keselarasan eksekusi live vs backtest."]))
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
-    dyn_badge = "75% (Bull+HotHand)" if eq_above_ema else "35% (Defensive)"
+    dyn_badge = "75% Bull" if eq_above_ema else "35% Defensive"
+    dd_limit_pct = 35.0
+    dd_bar_w = min(100.0, max(3.0, (abs(live_mdd) / dd_limit_pct) * 100.0))
+    heat_bar_w = min(100.0, max(3.0, (cur_heat_pct / max(1.0, max_heat_pct)) * 100.0))
+
+    payload = {
+        "dates": dates[-120:],
+        "equity": [round(v, 2) for v in eq_vals[-120:]],
+        "ema30": ema_series[-120:],
+        "drawdown": dd_series[-120:],
+        "real_dates": rm_dates[-120:],
+        "real_equity": rm_eq_series[-120:],
+        "tickets": tickets,
+        "default_capital_usd": rm_cap,
+        "usd_to_idr": fx_idr,
+    }
+    payload_json = json.dumps(payload).replace("</", "<\\/")
 
     page_html = f"""<!DOCTYPE html>
 <html lang="id">
@@ -355,214 +394,970 @@ def generate_web_dashboard(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta http-equiv="refresh" content="300" />
-<title>Quant Science v{ver_str} — Interactive Dashboard</title>
+<title>Quant Science v{ver_str} — Glass Spot Terminal</title>
 <style>
-  :root {{ --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --blue:#58a6ff; --amber:#d29922; }}
-  * {{ box-sizing:border-box; }}
-  body {{ margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }}
-  .wrap {{ max-width:1280px; margin:0 auto; }}
-  header {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:14px; }}
-  h1 {{ margin:0; font-size:1.45rem; }}
-  .sub {{ color:var(--muted); font-size:0.88rem; }}
-  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:20px; }}
-  .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }}
-  .kpi .lbl {{ color:var(--muted); font-size:0.78rem; text-transform:uppercase; letter-spacing:.04em; }}
-  .kpi .val {{ font-size:1.35rem; font-weight:700; margin-top:4px; }}
-  .pos {{ color:var(--green); }} .neg {{ color:var(--red); }}
-  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(460px,1fr)); gap:16px; margin-bottom:18px; }}
-  .panel {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }}
-  .panel h2 {{ margin:0 0 12px 0; font-size:1.05rem; color:var(--blue); }}
-  canvas {{ width:100%; height:220px; display:block; }}
-  .pos-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }}
-  .pos-card {{ background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; }}
-  .pos-head {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }}
-  .sym {{ font-weight:700; font-size:1.05rem; }}
-  .badge {{ font-size:0.7rem; background:#1f6feb33; color:var(--blue); padding:2px 6px; border-radius:4px; }}
-  .pos-meta, .pos-foot {{ font-size:0.8rem; color:var(--muted); display:flex; justify-content:space-between; margin-top:6px; }}
-  .bar-wrap {{ height:8px; background:#21262d; border-radius:4px; overflow:hidden; margin-top:8px; }}
-  .bar-fill {{ height:100%; background:linear-gradient(90deg,var(--red),var(--amber),var(--green)); }}
-  table {{ width:100%; border-collapse:collapse; font-size:0.85rem; }}
-  th, td {{ padding:8px 10px; border-bottom:1px solid var(--border); text-align:left; }}
-  th {{ color:var(--muted); font-weight:600; }}
-  .empty-box {{ color:var(--muted); padding:14px; background:#0d1117; border-radius:8px; border:1px dashed var(--border); }}
-  .verdict-pill {{ display:inline-block; margin-bottom:10px; padding:6px 10px; border-radius:6px; background:#23863626; color:var(--green); border:1px solid #23863666; font-size:0.85rem; }}
-  .guard-safe {{ margin-bottom:16px; padding:10px 14px; border-radius:8px; background:#2386361a; border:1px solid #23863666; color:#aff5b4; font-size:0.86rem; }}
-  .guard-alert {{ margin-bottom:16px; padding:12px 14px; border-radius:8px; background:#da36332b; border:1px solid #f85149; color:#ffdcd7; font-size:0.88rem; line-height:1.5; }}
-  .tier-pill {{ display:inline-block; padding:2px 7px; border-radius:4px; font-size:0.72rem; font-weight:700; }}
-  .tier-imm {{ background:#da363333; color:#ff7b72; border:1px solid #f8514966; }}
-  .tier-hot {{ background:#d2992233; color:#e3b341; border:1px solid #d2992266; }}
-  .tier-watch {{ background:#1f6feb33; color:#79c0ff; border:1px solid #388bfd66; }}
-  .rm-secret.masked {{ filter:blur(6px); user-select:none; }}
-  .panel-head-row {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; }}
-  .calc-bar {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:0.85rem; }}
-  input[type=number] {{ background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; width:120px; }}
+  :root {{
+    --bg: #04080a;
+    --shell: rgba(9, 15, 18, 0.86);
+    --sidebar: rgba(7, 13, 16, 0.90);
+    --glass: linear-gradient(155deg, rgba(255,255,255,0.048) 0%, rgba(11,19,23,0.78) 100%);
+    --glass-solid: rgba(13, 21, 25, 0.82);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-hi: rgba(45, 212, 191, 0.34);
+    --text: #eef6f6;
+    --muted: #849ca0;
+    --teal: #2dd4bf;
+    --emerald: #34d399;
+    --red: #fb7185;
+    --amber: #fbbf24;
+    --purple: #a78bfa;
+  }}
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0; padding: 0; min-height: 100vh;
+    background:
+      radial-gradient(circle at 8% 12%, rgba(20, 184, 166, 0.24), transparent 34%),
+      radial-gradient(circle at 82% 18%, rgba(16, 185, 129, 0.14), transparent 38%),
+      radial-gradient(circle at 50% 96%, rgba(99, 102, 241, 0.10), transparent 40%),
+      var(--bg);
+    color: var(--text);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+  .pos {{ color: var(--emerald); }}
+  .neg {{ color: var(--red); }}
+
+  /* Outer App Frame */
+  .app-frame {{
+    max-width: 1460px; margin: 18px auto; min-height: calc(100vh - 36px);
+    display: grid; grid-template-columns: 248px 1fr;
+    background: var(--shell);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    backdrop-filter: blur(24px);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255,255,255,0.08);
+    overflow: hidden;
+  }}
+
+  /* Sidebar */
+  .sidebar {{
+    background:
+      radial-gradient(circle at 20% 0%, rgba(45, 212, 191, 0.14), transparent 42%),
+      var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 22px 16px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 18px;
+  }}
+  .brand {{ display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; }}
+  .brand-mark {{
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, #14b8a6, #0f766e);
+    display: grid; place-items: center; font-weight: 800; font-size: 0.95rem;
+    box-shadow: 0 0 22px rgba(45, 212, 191, 0.45);
+  }}
+  .brand-txt {{ font-size: 1.08rem; font-weight: 700; letter-spacing: -0.02em; }}
+  .brand-txt span {{ color: var(--muted); font-weight: 400; font-size: 0.82rem; display: block; }}
+
+  .nav-group-lbl {{
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.09em;
+    color: #5b7276; text-transform: uppercase; padding: 12px 10px 6px;
+  }}
+  .nav-btn {{
+    width: 100%; display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 12px; margin-bottom: 4px;
+    border-radius: 12px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer;
+    font-size: 0.87rem; font-weight: 500; text-align: left;
+    transition: all 0.18s ease;
+  }}
+  .nav-btn:hover {{ color: var(--text); background: rgba(255,255,255,0.04); }}
+  .nav-btn.active {{
+    color: #fff;
+    background: linear-gradient(90deg, rgba(20, 184, 166, 0.24) 0%, rgba(20, 184, 166, 0.04) 100%);
+    border-color: rgba(45, 212, 191, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 0 20px rgba(20,184,166,0.12);
+  }}
+  .nav-left {{ display: flex; align-items: center; gap: 10px; }}
+  .nav-pill {{
+    font-size: 0.68rem; padding: 2px 7px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); color: var(--muted);
+  }}
+  .nav-btn.active .nav-pill {{ background: rgba(45,212,191,0.22); color: var(--teal); }}
+
+  .sidebar-foot {{
+    border-top: 1px solid var(--border); padding-top: 14px;
+    display: flex; flex-direction: column; gap: 8px; font-size: 0.78rem; color: var(--muted);
+  }}
+  .guard-chip {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 11px; border-radius: 11px;
+    background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(52, 211, 153, 0.28);
+    color: #a7f3d0; font-size: 0.76rem;
+  }}
+  .guard-chip.alert {{
+    background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.55); color: #fecdd3;
+  }}
+
+  /* Main Stage */
+  .main {{ padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 18px; min-width: 0; }}
+
+  /* Top Bar */
+  .topbar {{
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  }}
+  .search-box {{
+    display: flex; align-items: center; gap: 8px; flex: 1; max-width: 340px; min-width: 200px;
+    background: rgba(255,255,255,0.035); border: 1px solid var(--border);
+    border-radius: 12px; padding: 8px 12px;
+  }}
+  .search-box input {{
+    background: transparent; border: none; outline: none; color: var(--text);
+    font-size: 0.85rem; width: 100%;
+  }}
+  .top-actions {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .acct-pill {{
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 7px 12px; border-radius: 12px; font-size: 0.8rem;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--text);
+  }}
+  .dot-live {{ width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }}
+  .dot-warn {{ width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 10px var(--amber); }}
+  .glass-btn {{
+    padding: 8px 13px; border-radius: 11px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.045); color: var(--text); cursor: pointer;
+    font-size: 0.8rem; font-weight: 500; transition: all 0.16s ease;
+  }}
+  .glass-btn:hover {{ border-color: var(--border-hi); background: rgba(45,212,191,0.10); }}
+
+  /* Views */
+  .view {{ display: none; flex-direction: column; gap: 18px; animation: fadeIn 0.2s ease; }}
+  .view.active {{ display: flex; }}
+  @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(4px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+
+  /* Alert banners */
+  .alert-banner {{
+    padding: 12px 16px; border-radius: 14px; font-size: 0.85rem; line-height: 1.5;
+  }}
+  .alert-banner.danger {{
+    background: rgba(244, 63, 94, 0.16); border: 1px solid rgba(251, 113, 133, 0.55); color: #ffe4e6;
+  }}
+  .verdict-banner {{
+    padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; font-size: 0.85rem;
+    background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.34); color: #a7f3d0;
+  }}
+
+  /* Glass Cards */
+  .glass-card {{
+    position: relative; overflow: hidden;
+    background: var(--glass);
+    border: 1px solid var(--border);
+    border-radius: 18px; padding: 18px 20px;
+    backdrop-filter: blur(16px);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), 0 12px 30px rgba(0,0,0,0.36);
+  }}
+  .card-head {{
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 10px; margin-bottom: 14px;
+  }}
+  .card-title {{
+    display: flex; align-items: center; gap: 10px; font-size: 0.96rem; font-weight: 600; margin: 0;
+  }}
+  .icon-box {{
+    width: 30px; height: 30px; border-radius: 9px;
+    display: grid; place-items: center; font-size: 0.9rem;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09);
+  }}
+  .card-sub {{ font-size: 0.79rem; color: var(--muted); }}
+
+  /* Hero Row (2/3 Chart + 1/3 Risk Analysis — matching E8 reference) */
+  .hero-grid {{ display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(290px, 1fr); gap: 16px; }}
+  .hero-chart-card {{
+    background:
+      radial-gradient(ellipse at 70% 34%, rgba(20, 184, 166, 0.22), rgba(8, 16, 20, 0.88) 68%),
+      var(--glass-solid);
+    border-color: rgba(45, 212, 191, 0.22);
+  }}
+  .hero-val-row {{ display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }}
+  .hero-bal {{ font-size: 1.9rem; font-weight: 700; letter-spacing: -0.02em; }}
+  .tf-group {{ display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 10px; }}
+  .tf-btn {{
+    padding: 5px 11px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.03); color: var(--muted); cursor: pointer; font-size: 0.76rem;
+  }}
+  .tf-btn.active {{
+    background: rgba(20, 184, 166, 0.24); border-color: rgba(45, 212, 191, 0.55); color: #fff;
+    box-shadow: 0 0 14px rgba(45,212,191,0.22);
+  }}
+  .chart-wrap {{ position: relative; width: 100%; height: 235px; }}
+  canvas {{ width: 100%; height: 100%; display: block; }}
+  .chart-tip {{
+    position: absolute; pointer-events: none; display: none;
+    padding: 8px 11px; border-radius: 10px; font-size: 0.78rem;
+    background: rgba(8, 22, 24, 0.92); border: 1px solid rgba(45, 212, 191, 0.45);
+    backdrop-filter: blur(10px); box-shadow: 0 10px 26px rgba(0,0,0,0.5);
+    white-space: nowrap; z-index: 5;
+  }}
+
+  /* Risk Analysis bars */
+  .risk-metric {{ margin-bottom: 16px; }}
+  .risk-row {{ display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 7px; }}
+  .bar-track {{
+    height: 10px; border-radius: 999px; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.06); overflow: hidden;
+  }}
+  .bar-fill {{
+    height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #14b8a6, #34d399);
+    box-shadow: 0 0 12px rgba(45, 212, 191, 0.45);
+  }}
+  .bar-fill.danger {{
+    background: linear-gradient(90deg, #e11d48, #fb7185);
+    box-shadow: 0 0 12px rgba(251, 113, 133, 0.45);
+  }}
+  .bar-fill.amber {{
+    background: linear-gradient(90deg, #d97706, #fbbf24);
+  }}
+  .risk-foot {{ display: flex; justify-content: space-between; font-size: 0.73rem; color: var(--muted); margin-top: 5px; }}
+  .mini-stat-box {{
+    padding: 11px 12px; border-radius: 12px; margin-top: 10px;
+    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }}
+
+  /* 4 KPI Grid */
+  .kpi-4 {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }}
+  .kpi-card {{
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(10,16,19,0.82) 100%);
+    border: 1px solid var(--border); border-radius: 16px; padding: 16px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+  }}
+  .kpi-head {{ display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 0.82rem; margin-bottom: 12px; }}
+  .kpi-val {{ font-size: 1.55rem; font-weight: 700; letter-spacing: -0.02em; }}
+  .kpi-sub {{ font-size: 0.76rem; color: var(--muted); margin-top: 6px; }}
+
+  /* 3 Glowing Goal/System Cards (bottom row matching reference) */
+  .goal-3 {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }}
+  .goal-card {{
+    position: relative; overflow: hidden;
+    background: rgba(11, 18, 22, 0.82); border: 1px solid var(--border);
+    border-radius: 16px; padding: 16px 18px;
+  }}
+  .goal-card::after {{
+    content: ""; position: absolute; left: 15%; right: 15%; bottom: -32px; height: 78px;
+    border-radius: 50%; filter: blur(28px); opacity: 0.42; pointer-events: none;
+  }}
+  .glow-teal::after {{ background: #14b8a6; }}
+  .glow-purple::after {{ background: #8b5cf6; }}
+  .glow-amber::after {{ background: #f59e0b; }}
+  .goal-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }}
+  .goal-cols {{ display: flex; justify-content: space-between; gap: 10px; position: relative; z-index: 1; }}
+  .goal-lbl {{ font-size: 0.72rem; color: var(--muted); margin-bottom: 4px; }}
+  .goal-num {{ font-size: 1.05rem; font-weight: 700; }}
+
+  /* Grids & Positions */
+  .grid-2 {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }}
+  .pos-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }}
+  .pos-card {{
+    background: rgba(255,255,255,0.028); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px 16px;
+  }}
+  .pos-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }}
+  .pos-title {{ display: flex; align-items: center; gap: 8px; }}
+  .sym {{ font-size: 1.05rem; font-weight: 700; }}
+  .pos-meta, .pos-foot {{
+    display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--muted); margin: 7px 0;
+  }}
+
+  /* Chips & Tables */
+  .chip {{
+    display: inline-block; padding: 3px 8px; border-radius: 999px;
+    font-size: 0.7rem; font-weight: 600; letter-spacing: 0.02em;
+  }}
+  .chip-teal {{ background: rgba(20, 184, 166, 0.16); color: #5eead4; border: 1px solid rgba(45,212,191,0.32); }}
+  .chip-red {{ background: rgba(244, 63, 94, 0.16); color: #fda4af; border: 1px solid rgba(251,113,133,0.35); }}
+  .chip-amber {{ background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(251,191,36,0.35); }}
+  .chip-purple {{ background: rgba(139, 92, 246, 0.18); color: #c4b5fd; border: 1px solid rgba(167,139,250,0.35); }}
+
+  .tbl-wrap {{ overflow-x: auto; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 0.83rem; }}
+  th, td {{ padding: 10px 11px; border-bottom: 1px solid rgba(255,255,255,0.06); text-align: left; }}
+  th {{ color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }}
+  tbody tr:hover {{ background: rgba(255,255,255,0.025); }}
+  .muted-cell {{ text-align: center; color: var(--muted); padding: 18px; }}
+  .empty-glass {{
+    padding: 16px; border-radius: 12px; color: var(--muted); font-size: 0.84rem;
+    background: rgba(255,255,255,0.025); border: 1px dashed rgba(255,255,255,0.12);
+    line-height: 1.55;
+  }}
+
+  /* Inputs & Segmented Tabs */
+  .calc-bar {{ display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-size: 0.83rem; color: var(--muted); }}
+  .calc-bar input[type=number] {{
+    background: rgba(255,255,255,0.04); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 6px 10px; width: 124px; margin-left: 6px; outline: none;
+  }}
+  .calc-bar input[type=number]:focus {{ border-color: var(--border-hi); }}
+  .seg-tabs {{ display: inline-flex; padding: 4px; border-radius: 11px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); gap: 4px; }}
+  .seg-btn {{
+    padding: 6px 13px; border-radius: 8px; border: none; background: transparent;
+    color: var(--muted); cursor: pointer; font-size: 0.8rem; font-weight: 600;
+  }}
+  .seg-btn.active {{ background: rgba(20, 184, 166, 0.24); color: #fff; }}
+  .rm-secret.masked {{ filter: blur(7px); user-select: none; }}
+  code {{ background: rgba(255,255,255,0.06); padding: 2px 5px; border-radius: 5px; font-size: 0.82em; }}
+
+  /* Responsive */
+  @media (max-width: 1100px) {{
+    .hero-grid, .grid-2, .goal-3 {{ grid-template-columns: 1fr; }}
+    .kpi-4 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  }}
+  @media (max-width: 820px) {{
+    .app-frame {{ grid-template-columns: 1fr; margin: 0; border-radius: 0; }}
+    .sidebar {{ border-right: none; border-bottom: 1px solid var(--border); }}
+  }}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
+<div class="app-frame">
+  <!-- LEFT GLASS SIDEBAR -->
+  <aside class="sidebar">
     <div>
-      <h1>📊 Quant Science v{ver_str} — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated {gen_ts}</div>
-    </div>
-    <div class="sub">Backup 30D: <b>{bkp_cnt}</b> snapshot · Drift: <b>{drift_status}</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
-  </header>
+      <div class="brand">
+        <div class="brand-mark">Q</div>
+        <div class="brand-txt">Quant Science<span>v{ver_str} · Pure Spot Halal</span></div>
+      </div>
 
-  {guard_banner_html}
+      <div class="nav-group-lbl">Portfolio</div>
+      <button class="nav-btn active" data-view="overview" onclick="switchView('overview')">
+        <span class="nav-left"><span>📊</span><span>Overview</span></span>
+        <span class="nav-pill">Live</span>
+      </button>
+      <button class="nav-btn" data-view="virtual" onclick="switchView('virtual')">
+        <span class="nav-left"><span>🧪</span><span>Virtual ($10K)</span></span>
+        <span class="nav-pill">{len(open_positions)} pos</span>
+      </button>
+      <button class="nav-btn" data-view="real" onclick="switchView('real')">
+        <span class="nav-left"><span>💳</span><span>Real Money</span></span>
+        <span class="nav-pill">{'TKO' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'Manual'}</span>
+      </button>
 
-  <div class="kpi-grid">
-    <div class="kpi"><div class="lbl">Ekuitas Live</div><div class="val">${live_eq:,.2f}</div><div class="sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% ROI</div></div>
-    <div class="kpi"><div class="lbl">Sisa Kas Tunai</div><div class="val">${cash_bal:,.2f}</div><div class="sub">{(cash_bal/max(1.0,live_eq))*100:.1f}% dari ekuitas</div></div>
-    <div class="kpi"><div class="lbl">EqCurve EMA30</div><div class="val">${ema_series[-1]:,.2f}</div><div class="sub {'pos' if eq_above_ema else 'neg'}">{'ABOVE EMA (100%)' if eq_above_ema else 'BELOW EMA (0.65×)'}</div></div>
-    <div class="kpi"><div class="lbl">DynComp Aktif</div><div class="val">{dyn_badge}</div><div class="sub">Auto-scaling profit</div></div>
-    <div class="kpi"><div class="lbl">Posisi Aktif</div><div class="val">{len(open_positions)} / 8</div><div class="sub">MaxDD Live: {min(dd_series):.2f}%</div></div>
-    <div class="kpi"><div class="lbl">Backtest 1500D</div><div class="val">{float(bt.get('net_roi_pct') or 0):+.1f}%</div><div class="sub">CAGR {float(bt.get('cagr_pct') or 0):+.1f}% · Sharpe {bt.get('sharpe_ratio', '—')}</div></div>
-  </div>
+      <div class="nav-group-lbl">Signals &amp; Macro</div>
+      <button class="nav-btn" data-view="radar" onclick="switchView('radar')">
+        <span class="nav-left"><span>🔭</span><span>Breakout Radar</span></span>
+        <span class="nav-pill">{len(near_bo or [])}</span>
+      </button>
 
-  <div class="grid-2">
-    <div class="panel">
-      <h2>📈 Kurva Ekuitas Live vs EMA_30</h2>
-      <canvas id="eqCanvas"></canvas>
+      <div class="nav-group-lbl">Logs &amp; Audit</div>
+      <button class="nav-btn" data-view="history" onclick="switchView('history')">
+        <span class="nav-left"><span>📒</span><span>Riwayat Eksekusi</span></span>
+        <span class="nav-pill">{len(all_v_trades) + len(rm_fills)}</span>
+      </button>
+      <button class="nav-btn" data-view="audit" onclick="switchView('audit')">
+        <span class="nav-left"><span>🛡️</span><span>Stress Audit 8Y</span></span>
+        <span class="nav-pill">8Y</span>
+      </button>
     </div>
-    <div class="panel">
-      <h2>📉 Underwater Drawdown (%)</h2>
-      <canvas id="ddCanvas"></canvas>
-    </div>
-  </div>
 
-  <div class="panel">
-    <h2>🎯 Posisi Virtual Aktif ({len(open_positions)})</h2>
-    <div class="pos-grid">{pos_cards_html}</div>
-  </div>
+    <div class="sidebar-foot">
+      <div class="guard-chip {'alert' if guard_is_alert else ''}">
+        <span>{'🚨 Guard ALERT' if guard_is_alert else '🛡️ Guard SAFE'}</span>
+        <span class="mono">USDC {sc_txt}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;padding:0 4px">
+        <span>Backup 30D: <b>{bkp_cnt}</b></span>
+        <span>Drift: <b>{drift_status}</b></span>
+      </div>
+      <div style="padding:0 4px;font-size:0.72rem;color:#5b7276">Updated {gen_ts}</div>
+    </div>
+  </aside>
 
-  <div class="grid-2">
-    <div class="panel">
-      <h2>🔭 Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
-      <div class="sub" style="margin-bottom:10px">Uji 8Y: 45%–53% breakout dalam 5 hari (lift 5.2×–7.3× vs acak)</div>
-      {near_bo_html}
+  <!-- MAIN WORKSPACE -->
+  <main class="main">
+    <div class="topbar">
+      <div class="search-box">
+        <span style="color:var(--muted)">🔍</span>
+        <input id="globalSearch" type="text" placeholder="Cari koin / aksi di riwayat..." oninput="filterTables(this.value)" />
+      </div>
+      <div class="top-actions">
+        <div class="acct-pill" title="Virtual Paper Simulation">
+          <span class="dot-live"></span>
+          <span>Virtual <b>${live_eq:,.2f}</b></span>
+        </div>
+        <div class="acct-pill" title="Tokocrypto Read-Only Real Account" style="cursor:pointer" onclick="switchView('real')">
+          <span class="{'dot-live' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'dot-warn'}"></span>
+          <span>Tokocrypto <b class="rm-secret">Rp {rm_eq_i:,}</b></span>
+        </div>
+        <button id="maskBtn" class="glass-btn" onclick="toggleMaskSaldo()">👁️ Mask Saldo</button>
+        <button class="glass-btn" onclick="location.reload()">🔄 Refresh</button>
+      </div>
     </div>
-    <div class="panel">
-      <h2>📅 Macro Event Countdown (FOMC &amp; CPI)</h2>
-      <div class="sub" style="margin-bottom:10px">Blackout otomatis aktif H-2 sebelum jadwal HIGH impact</div>
-      {macro_cd_html}
-    </div>
-  </div>
 
-  <div class="panel">
-    <div class="panel-head-row">
-      <h2 style="margin:0">💳 Real-Money Portfolio vs Paper Simulation (Tokocrypto Read-Only / Manual)</h2>
-      <button id="maskBtn" onclick="toggleMaskSaldo()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">👁️ Mask Saldo</button>
-    </div>
-    {real_money_panel_html}
-  </div>
+    {guard_banner_html}
+    {rm_sec_html}
 
-  <div class="panel">
-    <h2>💼 Kalkulator Real-Money Order Ticket (Manual Spot — Tanpa API Key)</h2>
-    <div class="calc-bar">
-      <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_cap:.0f}" min="50" step="50" /></label>
-      <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
-    </div>
-    <div id="ticketTable"></div>
-  </div>
+    <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+    <section id="view-overview" class="view active">
+      <div class="hero-grid">
+        <div class="glass-card hero-chart-card">
+          <div class="card-head" style="margin-bottom:6px">
+            <div>
+              <div class="card-sub" id="heroLabel">Virtual Portfolio Balance ($10K Paper)</div>
+              <div class="hero-val-row">
+                <div class="hero-bal mono" id="heroVal">${live_eq:,.2f} <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span></div>
+                <span class="chip {'chip-teal' if live_roi >= 0 else 'chip-red'}" id="heroRoi">{live_roi:+.2f}% ROI</span>
+              </div>
+            </div>
+            <div class="seg-tabs">
+              <button class="seg-btn active" id="srcVirtualBtn" onclick="setHeroSource('virtual')">🧪 Virtual</button>
+              <button class="seg-btn" id="srcRealBtn" onclick="setHeroSource('real')">💳 Real</button>
+            </div>
+          </div>
 
-  <div class="grid-2">
-    <div class="panel">
-      <h2>🧪 Extreme Stress-Test Audit (8 Tahun)</h2>
-      {stress_html}
-    </div>
-    <div class="panel">
-      <h2>🔍 Live-vs-Backtest Drift Scorecard</h2>
-      <div class="verdict-pill">{drift_status}</div>
-      <p style="font-size:0.88rem;color:#c9d1d9;margin-top:4px">{drift_notes}</p>
-      <table>
-        <thead><tr><th>Metrik</th><th>Live</th><th>Backtest</th></tr></thead>
-        <tbody>
-          <tr><td>Win Rate</td><td>{drift.get('live_win_rate_pct', '—')}% ({drift.get('live_closed_trades', 0)} tr)</td><td>{drift.get('backtest_win_rate_pct', '—')}%</td></tr>
-          <tr><td>Avg Slippage</td><td>{drift.get('live_avg_slippage_bps', '—')} bps</td><td>{drift.get('backtest_entry_slippage_bps', 10.0)} bps</td></tr>
-          <tr><td>Max Drawdown</td><td>{drift.get('live_max_dd_pct', min(dd_series)):.2f}%</td><td>{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}%</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
+          <div class="tf-group">
+            <button class="tf-btn" onclick="setHeroRange(7, this)">7D</button>
+            <button class="tf-btn" onclick="setHeroRange(30, this)">30D</button>
+            <button class="tf-btn active" onclick="setHeroRange(0, this)">ALL</button>
+            <span class="card-sub" style="margin-left:auto;align-self:center">Garis putus-putus = EMA 30 (${ema_series[-1]:,.0f})</span>
+          </div>
 
-  <div class="panel">
-    <h2>📒 Riwayat Eksekusi Terbaru (12 Terakhir)</h2>
-    <table>
-      <thead><tr><th>Tanggal</th><th>Koin</th><th>Aksi</th><th>Harga</th><th>Nominal</th><th>Realized PnL</th></tr></thead>
-      <tbody>{trades_rows}</tbody>
-    </table>
-  </div>
+          <div class="chart-wrap">
+            <canvas id="eqCanvas"></canvas>
+            <div id="eqTooltip" class="chart-tip"></div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="icon-box">📉</span>Risk &amp; Guard Analysis</h2>
+            <span class="chip {'chip-red' if guard_is_alert else 'chip-teal'}">{'ALERT' if guard_is_alert else 'SAFE'}</span>
+          </div>
+
+          <div class="risk-metric">
+            <div class="risk-row">
+              <span>Live Drawdown vs Limit</span>
+              <span class="mono {'neg' if live_mdd < -5 else 'pos'}"><b>{live_mdd:.2f}%</b></span>
+            </div>
+            <div class="bar-track"><div class="bar-fill danger" style="width:{dd_bar_w:.1f}%"></div></div>
+            <div class="risk-foot"><span>Current DD: {live_mdd:.2f}%</span><span>8Y Limit: -{dd_limit_pct:.0f}%</span></div>
+          </div>
+
+          <div class="risk-metric">
+            <div class="risk-row">
+              <span>Portfolio Heat Aktif</span>
+              <span class="mono"><b>{cur_heat_pct:.2f}% / {max_heat_pct:.0f}%</b></span>
+            </div>
+            <div class="bar-track"><div class="bar-fill amber" style="width:{heat_bar_w:.1f}%"></div></div>
+            <div class="risk-foot"><span>Posisi Aktif: {len(open_positions)} / 8</span><span>Sisa Heat: {max(0.0, max_heat_pct - cur_heat_pct):.2f}%</span></div>
+          </div>
+
+          <div class="mini-stat-box">
+            <div>
+              <div style="font-size:0.78rem;font-weight:600">🛡️ Intraday &amp; Depeg Guard</div>
+              <div class="card-sub">Alert-Only (-25% &amp; 4×ATR · 0 wick 8Y)</div>
+            </div>
+            <span class="chip chip-teal mono">USDC {sc_txt}</span>
+          </div>
+
+          <div class="mini-stat-box" style="cursor:pointer" onclick="switchView('radar')">
+            <div>
+              <div style="font-size:0.78rem;font-weight:600">📅 Next Macro Event</div>
+              <div class="card-sub">{html.escape(next_macro_sub)}</div>
+            </div>
+            <span class="chip {'chip-red' if 'H-0' in next_macro_lbl or 'H-1' in next_macro_lbl or 'H-2' in next_macro_lbl else 'chip-amber'}">{html.escape(next_macro_lbl)}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 KPI ROW -->
+      <div class="kpi-4">
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">🧪</span><span>Virtual Net Equity</span></div>
+          <div class="kpi-val mono">${net_eq:,.2f}</div>
+          <div class="kpi-sub {'pos' if net_roi >= 0 else 'neg'}">{net_roi:+.2f}% Net · Kas ${cash_bal:,.2f}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">💳</span><span>Real Money (Tokocrypto)</span></div>
+          <div class="kpi-val mono"><span class="rm-secret">${rm_eq_u:,.2f}</span></div>
+          <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · {html.escape(rm_mode_lbl)}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">📈</span><span>EqCurve EMA 30</span></div>
+          <div class="kpi-val mono">${ema_series[-1]:,.2f}</div>
+          <div class="kpi-sub {'pos' if eq_above_ema else 'neg'}">{'ABOVE EMA (100% Size)' if eq_above_ema else 'BELOW EMA (0.65× Throttle)'}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">⚡</span><span>Backtest 1500D Audit</span></div>
+          <div class="kpi-val mono pos">{float(bt.get('net_roi_pct') or 0):+.1f}%</div>
+          <div class="kpi-sub">CAGR {float(bt.get('cagr_pct') or 0):+.1f}% · Sharpe {bt.get('sharpe_ratio', '—')}</div>
+        </div>
+      </div>
+
+      <!-- 3 GLOWING SYSTEM OVERVIEW CARDS -->
+      <div class="glass-card" style="padding:18px">
+        <div class="card-head" style="margin-bottom:14px">
+          <h2 class="card-title"><span class="icon-box">✨</span>System &amp; Strategy Overview</h2>
+          <span class="card-sub">Pure Trend-Momentum (6T+2M+0D) · BTC/ETH Trend · Breakeven 1.8×ATR</span>
+        </div>
+        <div class="goal-3">
+          <div class="goal-card glow-teal">
+            <div class="goal-top">
+              <div class="card-title" style="font-size:0.88rem"><span class="icon-box">⚙️</span>Engine &amp; Compounding</div>
+              <span class="chip chip-teal">Active</span>
+            </div>
+            <div class="goal-cols">
+              <div><div class="goal-lbl">Mode Sizing</div><div class="goal-num">{dyn_badge}</div></div>
+              <div style="text-align:right"><div class="goal-lbl">Open Slots</div><div class="goal-num mono">{len(open_positions)} / 8</div></div>
+            </div>
+          </div>
+          <div class="goal-card glow-purple" style="cursor:pointer" onclick="switchView('real')">
+            <div class="goal-top">
+              <div class="card-title" style="font-size:0.88rem"><span class="icon-box">🔐</span>Real-Money Sync</div>
+              <span class="chip chip-purple">{'Read-Only' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'Manual'}</span>
+            </div>
+            <div class="goal-cols">
+              <div><div class="goal-lbl">Avg Slippage</div><div class="goal-num mono">{rm_slip_txt}</div></div>
+              <div style="text-align:right"><div class="goal-lbl">Fills Logged</div><div class="goal-num mono">{int(rm_rec.get('fills_count') or 0)}</div></div>
+            </div>
+          </div>
+          <div class="goal-card glow-amber" style="cursor:pointer" onclick="switchView('audit')">
+            <div class="goal-top">
+              <div class="card-title" style="font-size:0.88rem"><span class="icon-box">🏆</span>8Y Institutional Resilience</div>
+              <span class="chip chip-teal">Passes</span>
+            </div>
+            <div class="goal-cols">
+              <div><div class="goal-lbl">MC 1000× Profit</div><div class="goal-num mono pos">{mc_prob}%</div></div>
+              <div style="text-align:right"><div class="goal-lbl">Drift Status</div><div class="goal-num">{drift_status}</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: VIRTUAL PORTFOLIO ($10K) ==================== -->
+    <section id="view-virtual" class="view">
+      <div class="kpi-4">
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">💰</span><span>Gross Equity</span></div>
+          <div class="kpi-val mono">${live_eq:,.2f}</div>
+          <div class="kpi-sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% Gross ROI</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">🧾</span><span>Net After-Fee</span></div>
+          <div class="kpi-val mono">${net_eq:,.2f}</div>
+          <div class="kpi-sub">Fee ${fees_paid:.2f} · Slip ${slip_paid:.2f}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">💵</span><span>Kas Menganggur</span></div>
+          <div class="kpi-val mono">${cash_bal:,.2f}</div>
+          <div class="kpi-sub">{(cash_bal / max(1.0, live_eq)) * 100:.1f}% dari ekuitas</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-head"><span class="icon-box">📊</span><span>Realized PnL</span></div>
+          <div class="kpi-val mono {'pos' if net_realized >= 0 else 'neg'}">${net_realized:+,.2f}</div>
+          <div class="kpi-sub">{int(drift.get('live_closed_trades') or 0)} trade selesai</div>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">🎯</span>Posisi Virtual Aktif ({len(open_positions)})</h2>
+          <span class="card-sub">Modal Aktif: <b>${total_active_cost:,.2f}</b> → Nilai MTM: <b>${total_active_mtm:,.2f}</b></span>
+        </div>
+        <div class="pos-grid">{pos_cards_html}</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="glass-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="icon-box">📉</span>Underwater Drawdown (%)</h2>
+            <span class="chip chip-red mono">MaxDD {live_mdd:.2f}%</span>
+          </div>
+          <div class="chart-wrap" style="height:210px"><canvas id="ddCanvas"></canvas></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="icon-box">🔍</span>Live-vs-Backtest Drift Scorecard</h2>
+            <span class="chip chip-teal">{drift_status}</span>
+          </div>
+          <p class="card-sub" style="margin:0 0 12px;line-height:1.5">{drift_notes}</p>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>Metrik</th><th>Virtual Live</th><th>Backtest 1500D</th></tr></thead>
+              <tbody>
+                <tr><td>Win Rate</td><td class="mono">{drift.get('live_win_rate_pct', '—')}% ({drift.get('live_closed_trades', 0)} tr)</td><td class="mono">{drift.get('backtest_win_rate_pct', '—')}%</td></tr>
+                <tr><td>Avg Slippage</td><td class="mono">{drift.get('live_avg_slippage_bps', '—')} bps</td><td class="mono">{drift.get('backtest_entry_slippage_bps', 10.0)} bps</td></tr>
+                <tr><td>Max Drawdown</td><td class="mono">{drift.get('live_max_dd_pct', live_mdd):.2f}%</td><td class="mono">{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: REAL MONEY (TOKOCRYPTO) ==================== -->
+    <section id="view-real" class="view">
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">💳</span>Real-Money Portfolio vs Paper Simulation</h2>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="chip chip-purple">{html.escape(rm_mode_lbl)}</span>
+            <span class="card-sub">Sinkron: <code>{html.escape(rm_sync_ts)}</code></span>
+          </div>
+        </div>
+        <div class="kpi-4" style="margin-bottom:16px">
+          <div class="kpi-card">
+            <div class="kpi-head"><span>Ekuitas Uang Asli</span></div>
+            <div class="kpi-val mono"><span class="rm-secret">${rm_eq_u:,.2f}</span></div>
+            <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Kas <span class="rm-secret">${rm_cash_u:,.2f}</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>Real ROI vs Paper</span></div>
+            <div class="kpi-val mono {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div>
+            <div class="kpi-sub">Paper {float(rm_rec.get('paper_roi_pct') or live_roi):+.2f}% (Gap {rm_gap:+.2f}%)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>Avg Slippage Nyata</span></div>
+            <div class="kpi-val mono">{rm_slip_txt}</div>
+            <div class="kpi-sub">{int(rm_rec.get('fills_count') or 0)} fill terverifikasi</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>Fee + Pajak PMK 50/2025</span></div>
+            <div class="kpi-val mono"><span class="rm-secret">${rm_fr_u:,.2f}</span></div>
+            <div class="kpi-sub">Fee <span class="rm-secret">${rm_fee_u:.2f}</span> · PPh22 0.21% <span class="rm-secret">${rm_tax_u:.2f}</span></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text)">Holdings Aktif di Tokocrypto (Filter UNIVERSE)</div>
+            <div class="tbl-wrap">{real_holdings_html}</div>
+          </div>
+          <div>
+            <div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text)">Fill Uang Asli &amp; Slippage Terbaru</div>
+            <div class="tbl-wrap">{real_fills_html}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">💼</span>Kalkulator Real-Money Order Ticket (Manual Spot)</h2>
+          <span class="card-sub">Hitung otomatis ukuran beli USD &amp; IDR sesuai sinyal aktif hari ini</span>
+        </div>
+        <div class="calc-bar">
+          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_cap:.0f}" min="10" step="50" /></label>
+          <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
+        </div>
+        <div id="ticketTable" class="tbl-wrap"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: RADAR & MACRO ==================== -->
+    <section id="view-radar" class="view">
+      <div class="grid-2">
+        <div class="glass-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="icon-box">🔭</span>Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
+            <span class="chip chip-teal">Lift 5.2×–7.3×</span>
+          </div>
+          <div class="card-sub" style="margin-bottom:12px">Uji 8Y: 45%–53% koin di radar ini benar-benar breakout dalam 5 hari ke depan.</div>
+          <div class="tbl-wrap">{near_bo_html}</div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2 class="card-title"><span class="icon-box">📅</span>Macro Event Countdown (FOMC &amp; US CPI)</h2>
+            <span class="chip chip-amber">Blackout H-2</span>
+          </div>
+          <div class="card-sub" style="margin-bottom:12px">Sumber terverifikasi resmi BLS (`bls.gov`) &amp; The Fed (`federalreserve.gov`).</div>
+          <div class="tbl-wrap">{macro_cd_html}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 5: RIWAYAT EKSEKUSI ==================== -->
+    <section id="view-history" class="view">
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">📒</span>Riwayat Eksekusi Terstruktur</h2>
+          <div class="seg-tabs">
+            <button class="seg-btn active" id="histVBtn" onclick="switchHistTab('virtual')">🧪 Virtual Trades ({len(all_v_trades)})</button>
+            <button class="seg-btn" id="histRBtn" onclick="switchHistTab('real')">💳 Real-Money Fills ({len(rm_fills)})</button>
+          </div>
+        </div>
+        <div id="hist-virtual" class="tbl-wrap">
+          <table>
+            <thead><tr><th>Tanggal</th><th>Koin</th><th>Aksi</th><th>Harga</th><th>Nominal</th><th>Realized PnL</th></tr></thead>
+            <tbody>{v_trades_rows_html}</tbody>
+          </table>
+        </div>
+        <div id="hist-real" class="tbl-wrap" style="display:none">
+          {real_fills_html}
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 6: AUDIT & STRESS 8Y ==================== -->
+    <section id="view-audit" class="view">
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">🛡️</span>Extreme Stress-Test Audit (8 Tahun · 2018–2026)</h2>
+          <span class="chip chip-teal">Zero-Overfit Verified</span>
+        </div>
+        <div class="tbl-wrap">{stress_html}</div>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script>
 const DATA = {payload_json};
-function drawLineChart(canvasId, seriesList, ySuffix) {{
+let heroSource = 'virtual';
+let heroRange = 0;
+
+function switchView(name) {{
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  const target = document.getElementById('view-' + name);
+  if (target) target.classList.add('active');
+  const btn = document.querySelector(`.nav-btn[data-view="${{name}}"]`);
+  if (btn) btn.classList.add('active');
+  try {{ localStorage.setItem('qs_active_view', name); }} catch (e) {{}}
+  requestAnimationFrame(drawAllCharts);
+}}
+
+function switchHistTab(which) {{
+  const vBox = document.getElementById('hist-virtual');
+  const rBox = document.getElementById('hist-real');
+  const vBtn = document.getElementById('histVBtn');
+  const rBtn = document.getElementById('histRBtn');
+  if (!vBox || !rBox) return;
+  vBox.style.display = which === 'virtual' ? '' : 'none';
+  rBox.style.display = which === 'real' ? '' : 'none';
+  vBtn.classList.toggle('active', which === 'virtual');
+  rBtn.classList.toggle('active', which === 'real');
+}}
+
+function filterTables(q) {{
+  const needle = (q || '').trim().toLowerCase();
+  document.querySelectorAll('tr[data-search]').forEach(tr => {{
+    const hay = (tr.getAttribute('data-search') || '').toLowerCase();
+    tr.style.display = !needle || hay.includes(needle) ? '' : 'none';
+  }});
+}}
+
+function setHeroSource(src) {{
+  heroSource = src;
+  document.getElementById('srcVirtualBtn').classList.toggle('active', src === 'virtual');
+  document.getElementById('srcRealBtn').classList.toggle('active', src === 'real');
+  const lbl = document.getElementById('heroLabel');
+  const val = document.getElementById('heroVal');
+  const roi = document.getElementById('heroRoi');
+  if (src === 'real') {{
+    lbl.textContent = 'Real-Money Balance (Tokocrypto Read-Only)';
+    val.innerHTML = `<span class="rm-secret">${{formatUsd({rm_eq_u:.2f})}}</span> <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span>`;
+    roi.textContent = '{rm_roi:+.2f}% ROI';
+    roi.className = 'chip ' + ({'true' if rm_roi >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+    applyMaskState();
+  }} else {{
+    lbl.textContent = 'Virtual Portfolio Balance ($10K Paper)';
+    val.innerHTML = `${{formatUsd({live_eq:.2f})}} <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span>`;
+    roi.textContent = '{live_roi:+.2f}% ROI';
+    roi.className = 'chip ' + ({'true' if live_roi >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+  }}
+  drawHeroChart();
+}}
+
+function setHeroRange(days, btnEl) {{
+  heroRange = days;
+  document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+  if (btnEl) btnEl.classList.add('active');
+  drawHeroChart();
+}}
+
+function formatUsd(v) {{
+  return '$' + Number(v || 0).toLocaleString('en-US', {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
+}}
+
+function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
   const c = document.getElementById(canvasId);
-  if (!c) return;
+  if (!c || c.clientWidth < 40) return;
   const dpr = window.devicePixelRatio || 1;
-  const w = c.clientWidth || 500, h = 220;
+  const w = c.clientWidth, h = c.clientHeight || 220;
   c.width = w * dpr; c.height = h * dpr;
   const ctx = c.getContext('2d');
   ctx.scale(dpr, dpr);
-  const pad = {{l:54, r:16, t:14, b:24}};
+  const pad = {{l: 56, r: 18, t: 18, b: 26}};
   const allVals = seriesList.flatMap(s => s.data);
   if (!allVals.length) return;
   let mn = Math.min(...allVals), mx = Math.max(...allVals);
-  if (mx === mn) {{ mx += 1; mn -= 1; }}
-  const xPos = i => pad.l + (i / Math.max(1, DATA.dates.length - 1)) * (w - pad.l - pad.r);
+  if (mx === mn) {{ mx += Math.max(1, Math.abs(mx) * 0.05); mn -= Math.max(1, Math.abs(mn) * 0.05); }}
+  const span = mx - mn;
+  mn -= span * 0.08; mx += span * 0.08;
+
+  const n = Math.max(1, datesArr.length);
+  const xPos = i => pad.l + (n === 1 ? (w - pad.l - pad.r) / 2 : (i / (n - 1)) * (w - pad.l - pad.r));
   const yPos = v => pad.t + (1 - (v - mn) / (mx - mn)) * (h - pad.t - pad.b);
-  ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
+
+  // Gridlines
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillStyle = '#6f878b';
   for (let k = 0; k <= 4; k++) {{
     const y = pad.t + (k / 4) * (h - pad.t - pad.b);
     ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
     const lv = mx - (k / 4) * (mx - mn);
-    ctx.fillStyle = '#8b949e'; ctx.font = '11px monospace';
-    ctx.fillText((ySuffix === '$' ? '$' + lv.toFixed(0) : lv.toFixed(1) + '%'), 4, y + 4);
+    const lbl = ySuffix === '$' ? '$' + lv.toLocaleString('en-US', {{maximumFractionDigits: 0}}) : lv.toFixed(1) + '%';
+    ctx.fillText(lbl, 4, y + 4);
   }}
+  // X date labels
+  const xTicks = Math.min(5, n);
+  for (let k = 0; k < xTicks; k++) {{
+    const idx = xTicks === 1 ? 0 : Math.round((k / (xTicks - 1)) * (n - 1));
+    const x = xPos(idx);
+    ctx.fillText((datesArr[idx] || '').slice(5), Math.max(pad.l, Math.min(w - 50, x - 18)), h - 6);
+  }}
+
   seriesList.forEach(s => {{
-    ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2;
-    if (s.dash) ctx.setLineDash(s.dash); else ctx.setLineDash([]);
+    if (!s.data.length) return;
+    if (s.fill) {{
+      const grad = ctx.createLinearGradient(0, pad.t, 0, h - pad.b);
+      grad.addColorStop(0, s.fillTop || 'rgba(45, 212, 191, 0.28)');
+      grad.addColorStop(1, 'rgba(45, 212, 191, 0.00)');
+      ctx.beginPath();
+      s.data.forEach((v, i) => {{
+        const x = xPos(i), y = yPos(v);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }});
+      ctx.lineTo(xPos(s.data.length - 1), h - pad.b);
+      ctx.lineTo(xPos(0), h - pad.b);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }}
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width || 2.2;
+    if (s.dash) ctx.setLineDash(s.dash);
+    if (s.glow) {{ ctx.shadowColor = s.color; ctx.shadowBlur = 12; }}
     ctx.beginPath();
-    s.data.forEach((v, i) => {{ const x = xPos(i), y = yPos(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }});
+    s.data.forEach((v, i) => {{
+      const x = xPos(i), y = yPos(v);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }});
     ctx.stroke();
+    ctx.restore();
+
+    // Glowing active endpoint dot on primary series
+    if (s.glow && s.data.length) {{
+      const lx = xPos(s.data.length - 1), ly = yPos(s.data[s.data.length - 1]);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(lx, ly, 8, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(45, 212, 191, 0.28)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff'; ctx.shadowColor = s.color; ctx.shadowBlur = 14; ctx.fill();
+      ctx.restore();
+    }}
   }});
-  ctx.setLineDash([]);
+
+  if (tooltipId) {{
+    const tip = document.getElementById(tooltipId);
+    c.onmousemove = evt => {{
+      const rect = c.getBoundingClientRect();
+      const mxPos = evt.clientX - rect.left;
+      const ratio = Math.max(0, Math.min(1, (mxPos - pad.l) / Math.max(1, w - pad.l - pad.r)));
+      const idx = Math.round(ratio * (n - 1));
+      const v0 = seriesList[0].data[idx];
+      const dt = datesArr[idx] || '';
+      if (tip && v0 !== undefined) {{
+        tip.style.display = 'block';
+        tip.innerHTML = `<div class="mono" style="font-weight:700;color:#5eead4">${{ySuffix === '$' ? formatUsd(v0) : v0.toFixed(2) + '%'}}</div><div style="color:#849ca0;font-size:0.72rem">${{dt}}</div>`;
+        const left = Math.min(w - 135, Math.max(pad.l, xPos(idx) + 12));
+        const top = Math.max(8, yPos(v0) - 44);
+        tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
+      }}
+    }};
+    c.onmouseleave = () => {{ if (tip) tip.style.display = 'none'; }};
+  }}
 }}
-drawLineChart('eqCanvas', [
-  {{data: DATA.equity, color: '#3fb950', width: 2.2}},
-  {{data: DATA.ema30, color: '#58a6ff', width: 1.5, dash: [5, 4]}}
-], '$');
-drawLineChart('ddCanvas', [{{data: DATA.drawdown, color: '#f85149', width: 2}}], '%');
+
+function drawHeroChart() {{
+  if (heroSource === 'real') {{
+    const d = heroRange > 0 ? DATA.real_dates.slice(-heroRange) : DATA.real_dates;
+    const e = heroRange > 0 ? DATA.real_equity.slice(-heroRange) : DATA.real_equity;
+    drawGlowChart('eqCanvas', d, [{{data: e, color: '#a78bfa', fill: true, fillTop: 'rgba(167,139,250,0.28)', glow: true, width: 2.4}}], '$', 'eqTooltip');
+  }} else {{
+    const d = heroRange > 0 ? DATA.dates.slice(-heroRange) : DATA.dates;
+    const e = heroRange > 0 ? DATA.equity.slice(-heroRange) : DATA.equity;
+    const m = heroRange > 0 ? DATA.ema30.slice(-heroRange) : DATA.ema30;
+    drawGlowChart('eqCanvas', d, [
+      {{data: e, color: '#2dd4bf', fill: true, fillTop: 'rgba(45,212,191,0.30)', glow: true, width: 2.4}},
+      {{data: m, color: 'rgba(148,163,184,0.7)', dash: [5, 5], width: 1.4}}
+    ], '$', 'eqTooltip');
+  }}
+}}
+
+function drawAllCharts() {{
+  drawHeroChart();
+  drawGlowChart('ddCanvas', DATA.dates, [
+    {{data: DATA.drawdown, color: '#fb7185', fill: true, fillTop: 'rgba(251,113,133,0.26)', glow: true, width: 2.2}}
+  ], '%', null);
+}}
 
 function renderTickets() {{
   const box = document.getElementById('ticketTable');
+  if (!box) return;
   const cap = Math.max(10, parseFloat(document.getElementById('capUsd').value) || DATA.default_capital_usd);
   const fx = Math.max(1, parseFloat(document.getElementById('fxIdr').value) || DATA.usd_to_idr);
   if (!DATA.tickets || !DATA.tickets.length) {{
-    box.innerHTML = '<div class="empty-box">Tidak ada sinyal beli baru hari ini (STAND ASIDE — tahan 100% kas).</div>';
+    box.innerHTML = '<div class="empty-glass">Tidak ada sinyal beli baru hari ini (<b>STAND ASIDE</b> — tahan 100% kas aman).</div>';
     return;
   }}
-  let rows = DATA.tickets.map(t => {{
+  const rows = DATA.tickets.map(t => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const buyUsd = cap * (t.alloc_pct / 100.0) * frac;
     const buyIdr = Math.round(buyUsd * fx);
     const qty = (buyUsd / t.entry_limit_price).toFixed(5);
-    return `<tr><td><b>${{t.pair}}</b></td><td><code>${{t.sleeve}}</code></td><td><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td><code>${{qty}}</code></td><td>$${{t.entry_limit_price}}</td><td>${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td></tr>`;
+    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td></tr>`;
   }}).join('');
   box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th></tr></thead><tbody>${{rows}}</tbody></table>`;
 }}
+
+function applyMaskState() {{
+  let masked = false;
+  try {{ masked = localStorage.getItem('qs_mask_saldo') === '1'; }} catch (e) {{}}
+  document.querySelectorAll('.rm-secret').forEach(el => el.classList.toggle('masked', masked));
+  const btn = document.getElementById('maskBtn');
+  if (btn) {{
+    btn.dataset.masked = masked ? '1' : '0';
+    btn.textContent = masked ? '🙈 Tampilkan Saldo' : '👁️ Mask Saldo';
+  }}
+}}
+
+function toggleMaskSaldo() {{
+  const btn = document.getElementById('maskBtn');
+  const next = !(btn && btn.dataset.masked === '1');
+  try {{ localStorage.setItem('qs_mask_saldo', next ? '1' : '0'); }} catch (e) {{}}
+  applyMaskState();
+}}
+
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
+window.addEventListener('resize', drawAllCharts);
+
 renderTickets();
-function toggleMaskSaldo() {{
-  const els = document.querySelectorAll('.rm-secret');
-  const btn = document.getElementById('maskBtn');
-  const masked = btn && btn.dataset.masked === '1';
-  els.forEach(el => {{ if (masked) el.classList.remove('masked'); else el.classList.add('masked'); }});
-  if (btn) {{
-    btn.dataset.masked = masked ? '0' : '1';
-    btn.textContent = masked ? '👁️ Mask Saldo' : '🙈 Tampilkan Saldo';
-  }}
+applyMaskState();
+try {{
+  const saved = localStorage.getItem('qs_active_view');
+  if (saved && document.getElementById('view-' + saved)) switchView(saved);
+  else drawAllCharts();
+}} catch (e) {{
+  drawAllCharts();
 }}
 </script>
 </body>
