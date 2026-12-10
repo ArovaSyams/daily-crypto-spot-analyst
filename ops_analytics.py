@@ -152,6 +152,83 @@ def compute_live_vs_backtest_drift(
     }
 
 
+TOKOCRYPTO_MIN_ORDER_USDT = 5.0
+TOKOCRYPTO_UNSUPPORTED_USDT = {"ZEC"}
+
+
+def compute_adaptive_small_cap_allocation(
+    capital_usd: float,
+    base_alloc_pct: float,
+    t1_frac: float = 1.0,
+    rank_idx: int = 0,
+    symbol: str = "",
+    adaptive_enabled: bool = True,
+    min_order_usdt: float = TOKOCRYPTO_MIN_ORDER_USDT,
+) -> dict[str, Any]:
+    """Compute small-capital adaptive sizing (Tahap 1/2/3) & Tokocrypto _USDT minimum ($5.00) eligibility."""
+    cap = max(0.0, float(capital_usd))
+    sym = str(symbol or "").upper().strip()
+    unsupported = sym in TOKOCRYPTO_UNSUPPORTED_USDT
+
+    if (not adaptive_enabled) or cap > 500.0:
+        stage = 3
+        stage_label = "Tahap 3 (> $500 · Full v12.9.0)"
+        eff_alloc = float(base_alloc_pct)
+        skip_rank = False
+        buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
+    elif cap < 100.0:
+        stage = 1
+        stage_label = "Tahap 1 (< $100 · Fokus Rank #1)"
+        if rank_idx > 0:
+            eff_alloc = 0.0
+            skip_rank = True
+            buy_usd = 0.0
+        else:
+            eff_alloc = min(50.0, max(35.0, float(base_alloc_pct)))
+            skip_rank = False
+            buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
+            if cap >= min_order_usdt:
+                safe_floor = min(cap, max(min_order_usdt, 5.50))
+                if buy_usd < safe_floor:
+                    buy_usd = safe_floor
+                    eff_alloc = (buy_usd / cap) * 100.0 if cap > 0 else 0.0
+    else:
+        stage = 2
+        stage_label = "Tahap 2 ($100–$500 · Transisi 20–25%)"
+        eff_alloc = min(25.0, max(20.0, float(base_alloc_pct)))
+        skip_rank = False
+        buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
+        if cap >= min_order_usdt and buy_usd < min_order_usdt:
+            buy_usd = min(cap, max(min_order_usdt, 5.50))
+            eff_alloc = (buy_usd / cap) * 100.0
+
+    buy_usd = round(max(0.0, buy_usd), 2)
+    eff_alloc = round(max(0.0, eff_alloc), 1)
+
+    if unsupported:
+        tko_status = "UNSUPPORTED_USDT"
+        tko_note = f"Tidak listing di Tokocrypto _USDT ({sym})"
+    elif skip_rank:
+        tko_status = "SKIP_FOKUS_1"
+        tko_note = "Cadangan (Tahap 1 fokus 100% ke Rank #1)"
+    elif buy_usd < min_order_usdt:
+        tko_status = "BELOW_MIN_5"
+        tko_note = f"Di bawah min. ${min_order_usdt:.2f} USDT Tokocrypto — tunggu top up"
+    else:
+        tko_status = "READY"
+        tko_note = f"Siap Order (>= ${min_order_usdt:.2f} USDT)"
+
+    return {
+        "stage": stage,
+        "stage_label": stage_label,
+        "effective_alloc_pct": eff_alloc,
+        "buy_now_usd": buy_usd,
+        "skip_rank": skip_rank,
+        "tokocrypto_status": tko_status,
+        "tokocrypto_note": tko_note,
+    }
+
+
 def build_real_money_order_tickets(
     trend_candidates: list[dict[str, Any]] | None = None,
     mom_candidates: list[dict[str, Any]] | None = None,
@@ -159,10 +236,11 @@ def build_real_money_order_tickets(
     capital_usd: float = 1000.0,
     usd_to_idr: float = 16000.0,
     config: dict[str, Any] | None = None,
+    adaptive_small_cap: bool = True,
 ) -> list[dict[str, Any]]:
-    """Generate ready-to-execute manual spot order tickets scaled to custom real-money USD & IDR capital."""
+    """Generate ready-to-execute manual spot order tickets scaled to custom USD/IDR capital with Tahap 1/2/3 adaptation."""
     cfg = config or {}
-    cap = max(10.0, float(capital_usd))
+    cap = max(0.0, float(capital_usd))
     fx = max(1.0, float(usd_to_idr))
     tickets: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -172,17 +250,28 @@ def build_real_money_order_tickets(
         px = float(cand.get("price") or 0.0)
         if not sym or sym in seen or px <= 0.0:
             return
+        rank_idx = len(tickets)
         seen.add(sym)
-        budget_usd = round(cap * (alloc_pct / 100.0), 2)
-        buy_now_usd = round(budget_usd * t1_frac, 2)
-        qty = round(buy_now_usd / px, 6)
+        adp = compute_adaptive_small_cap_allocation(
+            capital_usd=cap,
+            base_alloc_pct=alloc_pct,
+            t1_frac=t1_frac,
+            rank_idx=rank_idx,
+            symbol=sym,
+            adaptive_enabled=adaptive_small_cap,
+        )
+        eff_alloc = float(adp["effective_alloc_pct"])
+        buy_now_usd = float(adp["buy_now_usd"])
+        budget_usd = round(buy_now_usd / max(0.01, float(t1_frac)), 2) if buy_now_usd > 0 else 0.0
+        qty = round(buy_now_usd / px, 6) if (px > 0 and buy_now_usd > 0) else 0.0
         risk_pct = round(((px - float(sl_px)) / px) * 100.0, 2) if (sl_px and float(sl_px) > 0 and float(sl_px) < px) else None
         tickets.append(
             {
                 "symbol": sym,
                 "pair": f"{sym}/USDT",
                 "sleeve": sleeve,
-                "alloc_pct": round(alloc_pct, 1),
+                "base_alloc_pct": round(alloc_pct, 1),
+                "alloc_pct": eff_alloc,
                 "total_budget_usd": budget_usd,
                 "buy_now_usd": buy_now_usd,
                 "buy_now_idr": int(round(buy_now_usd * fx)),
@@ -193,6 +282,10 @@ def build_real_money_order_tickets(
                 "tp1_price": round(float(tp1_px), 6) if tp1_px else None,
                 "tp2_price": round(float(tp2_px), 6) if tp2_px else None,
                 "tranche_note": "100% Entry (Chandelier Trail)" if t1_frac >= 0.99 else "40% T1 Sekarang (DCA T2 35% / T3 25%)",
+                "adaptive_stage": adp["stage"],
+                "adaptive_stage_label": adp["stage_label"],
+                "tokocrypto_status": adp["tokocrypto_status"],
+                "tokocrypto_note": adp["tokocrypto_note"],
             }
         )
 
@@ -209,7 +302,7 @@ def build_real_money_order_tickets(
     for c in (mom_candidates or [])[:2]:
         px = float(c.get("price") or 0.0)
         atr = float(c.get("atr_14") or 0.0)
-        sl = max(0.0001, px - float(cfg.get("mom_rotation_chandelier_mult", 2.8)) * atr) if (px > 0 and atr > 0) else None
+        sl = max(0.0001, px - float(cfg.get("mom_rotation_chandelier_mult", 3.5)) * atr) if (px > 0 and atr > 0) else None
         alloc = float(cfg.get("mom_rotation_alloc_pct", 14.0))
         _add_ticket(c, "MOM_ROTATION", alloc, sl, None, None, 1.0)
 
@@ -223,19 +316,20 @@ def build_real_money_order_tickets(
 def format_order_tickets_markdown(tickets: list[dict[str, Any]], capital_usd: float, usd_to_idr: float) -> str:
     """Render Real-Money Order Tickets as a concise Markdown table."""
     if not tickets:
-        return f"### 💼 Real-Money Order Ticket (Modal Acuan `\${capital_usd:,.0f}` / `Rp {int(round(capital_usd * usd_to_idr)):,}`)\n- Tidak ada order beli baru hari ini (`STAND ASIDE` — tahan 100% kas).\n"
+        return f"### 💼 Real-Money Order Ticket (Modal Acuan `${capital_usd:,.2f}` / `Rp {int(round(capital_usd * usd_to_idr)):,}`)\n- Tidak ada order beli baru hari ini (`STAND ASIDE` — tahan 100% kas).\n"
+    stage_lbl = str(tickets[0].get("adaptive_stage_label") or "Standard")
     lines = [
-        f"### 💼 Real-Money Order Ticket (Modal Acuan `\${capital_usd:,.0f}` / `Rp {int(round(capital_usd * usd_to_idr)):,}`)",
-        "> *100% Manual Approve di Binance Spot — tidak membutuhkan API key trading.*",
+        f"### 💼 Real-Money Order Ticket (Modal Acuan `${capital_usd:,.2f}` / `Rp {int(round(capital_usd * usd_to_idr)):,}` · `{stage_lbl}`)",
+        "> *100% Manual Approve di Tokocrypto Spot (`_USDT`, min `$5.00`) — izin API hanya Read-Only.*",
         "",
-        "| Pair | Sleeve | Beli Sekarang (USD / IDR) | Qty Koin | Limit Entry | SL (1D Close) | TP1 / Exit |",
+        "| Pair | Sleeve | Beli Sekarang (USD / IDR) | Qty Koin | Limit Entry | SL (1D Close) | Status Tokocrypto |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
     ]
     for t in tickets:
         sl_txt = f"`${t['stop_loss_1d_close']}` (-{t['stop_distance_pct']}%)" if t["stop_loss_1d_close"] else "—"
-        tp_txt = f"`${t['tp1_price']}` / `${t['tp2_price']}`" if t["tp1_price"] else "Chandelier 3.5×ATR"
+        tko_txt = str(t.get("tokocrypto_note") or "Siap Order")
         lines.append(
-            f"| **{t['pair']}** | `{t['sleeve']}` | **${t['buy_now_usd']:,.2f}** (`Rp {t['buy_now_idr']:,}`) | `{t['quantity']}` | `${t['entry_limit_price']}` | {sl_txt} | {tp_txt} |"
+            f"| **{t['pair']}** | `{t['sleeve']}` ({t.get('alloc_pct')}%) | **${t['buy_now_usd']:,.2f}** (`Rp {t['buy_now_idr']:,}`) | `{t['quantity']}` | `${t['entry_limit_price']}` | {sl_txt} | {tko_txt} |"
         )
     return "\n".join(lines) + "\n"
 

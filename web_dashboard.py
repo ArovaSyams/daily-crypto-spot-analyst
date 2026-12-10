@@ -171,7 +171,8 @@ def generate_web_dashboard(
     rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
     rm_mode_lbl = str(rm_rec.get("mode") or "MANUAL_ONLY")
     rm_sync_ts = str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " ")
-    rm_ticket_cap = rm_eq_u if (rm_configured and rm_eq_u >= 10.0) else rm_cap
+    rm_ticket_cap = rm_eq_u if (rm_configured and rm_eq_u > 0.0) else rm_cap
+    rm_adaptive_def = bool((cfg.get("real_money_sync") or {}).get("adaptive_small_cap", True))
     rm_cashflows = rm_rec.get("cashflows") or []
     rm_curve = real_wallet.get("equity_curve") or []
     rm_dates = [str(pt.get("date") or "")[:10] for pt in rm_curve] if rm_curve else [dates[-1]]
@@ -1084,12 +1085,17 @@ def generate_web_dashboard(
       <div class="glass-card">
         <div class="card-head">
           <h2 class="card-title"><span class="icon-box">💼</span>Kalkulator Real-Money Order Ticket (Manual Spot)</h2>
-          <span class="card-sub">Default otomatis mengikuti Ekuitas Real Live Anda (bisa diubah manual kapan saja)</span>
+          <span class="card-sub">Default otomatis mengikuti Ekuitas Real Live Anda + adaptasi modal kecil Tokocrypto (`min $5 USDT`)</span>
         </div>
         <div class="calc-bar">
-          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_ticket_cap:.2f}" min="10" step="50" /></label>
+          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_ticket_cap:.2f}" min="1" step="5" /></label>
           <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text)">
+            <input id="autoAdaptCap" type="checkbox" {'checked' if rm_adaptive_def else ''} />
+            <span>Mode Auto-Adaptif Modal Kecil (Tahap 1/2/3)</span>
+          </label>
         </div>
+        <div id="adaptStageBanner" class="verdict-banner" style="margin-bottom:12px"></div>
         <div id="ticketTable" class="tbl-wrap"></div>
       </div>
     </section>
@@ -1348,23 +1354,91 @@ function drawAllCharts() {{
   ], '%', null);
 }}
 
+function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn) {{
+  const minUsdt = 5.0;
+  const unsupported = (sym || '').toUpperCase() === 'ZEC';
+  let stage = 3;
+  let stageLabel = 'Tahap 3 (> $500 · Full System v12.9.0: 12%–14% · Maks 8 slot)';
+  let effPct = basePct;
+  let skipRank = false;
+  let buyUsd = cap * (effPct / 100.0) * t1Frac;
+
+  if (adaptOn && cap <= 500.0) {{
+    if (cap < 100.0) {{
+      stage = 1;
+      stageLabel = 'Tahap 1 (< $100 / < Rp 1.6jt · Fokus Rank #1 ~35% · Min $5.50 · Maks 2–3 koin)';
+      if (rankIdx > 0) {{
+        effPct = 0.0;
+        skipRank = true;
+        buyUsd = 0.0;
+      }} else {{
+        effPct = Math.min(50.0, Math.max(35.0, basePct));
+        buyUsd = cap * (effPct / 100.0) * t1Frac;
+        if (cap >= minUsdt) {{
+          const safeFloor = Math.min(cap, 5.50);
+          if (buyUsd < safeFloor) {{
+            buyUsd = safeFloor;
+            effPct = cap > 0 ? (buyUsd / cap) * 100.0 : 0.0;
+          }}
+        }}
+      }}
+    }} else {{
+      stage = 2;
+      stageLabel = 'Tahap 2 ($100–$500 / Rp 1.6–8jt · Transisi 20%–25% · Maks 4–5 koin)';
+      effPct = Math.min(25.0, Math.max(20.0, basePct));
+      buyUsd = cap * (effPct / 100.0) * t1Frac;
+      if (cap >= minUsdt && buyUsd < minUsdt) {{
+        buyUsd = Math.min(cap, 5.50);
+        effPct = (buyUsd / cap) * 100.0;
+      }}
+    }}
+  }}
+  buyUsd = Math.max(0.0, buyUsd);
+
+  let statusChip = '<span class="chip chip-teal">✅ Siap Order (≥ $5)</span>';
+  if (unsupported) {{
+    statusChip = '<span class="chip chip-red">❌ Tidak listing di Tokocrypto _USDT</span>';
+  }} else if (skipRank) {{
+    statusChip = '<span class="chip chip-amber">⏸️ Cadangan (Fokus #1)</span>';
+  }} else if (buyUsd < minUsdt) {{
+    statusChip = '<span class="chip chip-red">⚠️ &lt; Min. $5.00 USDT</span>';
+  }}
+  return {{ stage, stageLabel, effPct, buyUsd, statusChip, skipRank }};
+}}
+
 function renderTickets() {{
   const box = document.getElementById('ticketTable');
+  const banner = document.getElementById('adaptStageBanner');
   if (!box) return;
-  const cap = Math.max(10, parseFloat(document.getElementById('capUsd').value) || DATA.default_capital_usd);
+  const rawCap = parseFloat(document.getElementById('capUsd').value);
+  const cap = Number.isFinite(rawCap) ? Math.max(0, rawCap) : DATA.default_capital_usd;
   const fx = Math.max(1, parseFloat(document.getElementById('fxIdr').value) || DATA.usd_to_idr);
+  const adaptEl = document.getElementById('autoAdaptCap');
+  const adaptOn = adaptEl ? !!adaptEl.checked : true;
+  try {{ localStorage.setItem('qs_auto_adapt', adaptOn ? '1' : '0'); }} catch (e) {{}}
+
+  if (banner) {{
+    const probe = calcAdaptiveAlloc(cap, 12.0, 1.0, 0, 'SOL', adaptOn);
+    const minNote = cap < 5.0
+      ? ` · ⚠️ Saldo saat ini <b>$${{cap.toFixed(2)}}</b> (&lt; min. <b>$5.00 USDT</b> / ~Rp ${{Math.round(5 * fx).toLocaleString('id-ID')}}) — parkir kas dulu sampai top up berikutnya.`
+      : '';
+    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + probe.stageLabel : '📐 <b>Mode Standar v12.9.0:</b> Proporsi penuh backtest (12%–14%)') + minNote;
+  }}
+
   if (!DATA.tickets || !DATA.tickets.length) {{
     box.innerHTML = '<div class="empty-glass">Tidak ada sinyal beli baru hari ini (<b>STAND ASIDE</b> — tahan 100% kas aman).</div>';
     return;
   }}
-  const rows = DATA.tickets.map(t => {{
+  const rows = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
-    const buyUsd = cap * (t.alloc_pct / 100.0) * frac;
+    const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
+    const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, t.symbol || '', adaptOn);
+    const buyUsd = adp.buyUsd;
     const buyIdr = Math.round(buyUsd * fx);
-    const qty = (buyUsd / t.entry_limit_price).toFixed(5);
-    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td></tr>`;
+    const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
+    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td></tr>`;
   }}).join('');
-  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th></tr></thead><tbody>${{rows}}</tbody></table>`;
+  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rows}}</tbody></table>`;
 }}
 
 function applyMaskState() {{
@@ -1387,6 +1461,13 @@ function toggleMaskSaldo() {{
 
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
+if (document.getElementById('autoAdaptCap')) {{
+  try {{
+    const sAdapt = localStorage.getItem('qs_auto_adapt');
+    if (sAdapt === '0' || sAdapt === '1') document.getElementById('autoAdaptCap').checked = (sAdapt === '1');
+  }} catch (e) {{}}
+  document.getElementById('autoAdaptCap').addEventListener('change', renderTickets);
+}}
 window.addEventListener('resize', drawAllCharts);
 
 renderTickets();

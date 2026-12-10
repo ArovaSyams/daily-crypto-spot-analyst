@@ -98,6 +98,7 @@
     "ignore_assets": [],
     "fee_bps": 15.0,
     "pph22_tax_bps": 21.0,
+    "adaptive_small_cap": true,
     "show_nominal_in_telegram": false
   }
 }

@@ -4808,6 +4808,56 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertAlmostEqual(rec4["real_twr_pct"], 10.0, places=2)
             self.assertEqual(rec4["cashflows"][0]["type"], "AUTO_WITHDRAW")
 
+    def test_v1210_adaptive_small_cap_order_tickets_and_tokocrypto_min(self):
+        import ops_analytics
+        import web_dashboard
+
+        cands = [
+            {"symbol": "SOL", "price": 150.0, "chandelier_stop_price": 135.0},
+            {"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.7},
+        ]
+
+        # 1. Stage 1 (< $100, e.g. $30): focuses 35% on Rank #1 ($10.50 READY), Rank #2 -> SKIP_FOKUS_1
+        t_s1 = ops_analytics.build_real_money_order_tickets(trend_candidates=cands, capital_usd=30.0, usd_to_idr=16000.0, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(t_s1[0]["adaptive_stage"], 1)
+        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 10.50, places=2)
+        self.assertEqual(t_s1[0]["tokocrypto_status"], "READY")
+        self.assertEqual(t_s1[1]["buy_now_usd"], 0.0)
+        self.assertEqual(t_s1[1]["tokocrypto_status"], "SKIP_FOKUS_1")
+
+        # 2. Stage 1 tiny ($12): floors Rank #1 safely to $5.50 above Tokocrypto $5.00 minNotional
+        t_tiny = ops_analytics.build_real_money_order_tickets(trend_candidates=cands[:1], capital_usd=12.0, config=ms.DEFAULT_CONFIG)
+        self.assertAlmostEqual(t_tiny[0]["buy_now_usd"], 5.50, places=2)
+        self.assertEqual(t_tiny[0]["tokocrypto_status"], "READY")
+
+        # 3. Sub-$5 account ($3.28): flags BELOW_MIN_5 cleanly
+        t_sub = ops_analytics.build_real_money_order_tickets(trend_candidates=cands[:1], capital_usd=3.28, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(t_sub[0]["tokocrypto_status"], "BELOW_MIN_5")
+
+        # 4. Unsupported ZEC on Tokocrypto _USDT flags UNSUPPORTED_USDT
+        t_zec = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "ZEC", "price": 50.0, "chandelier_stop_price": 45.0}],
+            capital_usd=200.0,
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertEqual(t_zec[0]["tokocrypto_status"], "UNSUPPORTED_USDT")
+
+        # 5. Stage 2 ($250): transitions to 20%-25% per slot
+        t_s2 = ops_analytics.build_real_money_order_tickets(trend_candidates=cands, capital_usd=250.0, config=ms.DEFAULT_CONFIG)
+        self.assertEqual(t_s2[0]["adaptive_stage"], 2)
+        self.assertGreaterEqual(t_s2[0]["alloc_pct"], 20.0)
+        self.assertLessEqual(t_s2[0]["alloc_pct"], 25.0)
+        self.assertEqual(t_s2[1]["tokocrypto_status"], "READY")
+
+        # 6. Dashboard embeds interactive adaptive mode toggle & Tokocrypto $5 checker
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "dash.html")
+            txt = out_html.read_text(encoding="utf-8")
+            self.assertIn("autoAdaptCap", txt)
+            self.assertIn("calcAdaptiveAlloc", txt)
+            self.assertIn("Mode Auto-Adaptif Modal Kecil", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

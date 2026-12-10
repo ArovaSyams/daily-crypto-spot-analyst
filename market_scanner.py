@@ -153,6 +153,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ignore_assets": [],
         "fee_bps": 15.0,
         "pph22_tax_bps": 21.0,
+        "adaptive_small_cap": True,
         "show_nominal_in_telegram": False,
     },
 }
@@ -10047,37 +10048,15 @@ def run_scan(
         save_json(PAPER_WALLET_PATH, paper_wallet)
         save_cache_json(CACHE_PATH, cache_store)
 
-        # Quant Science v12.7.0+: Auto-Backup 30D, Drift Scorecard, Real-Money Tickets, Near-Breakout Radar & Macro Countdown
+        # Quant Science v12.7.0+: Tokocrypto Read-Only Sync, Auto-Backup 30D, Drift, Adaptive Real-Money Tickets, Near-BO Radar & Macro Countdown
         state_backup_info: dict[str, Any] = {}
         drift_scorecard: dict[str, Any] = {}
         real_money_tickets: list[dict[str, Any]] = []
         near_breakout_radar: list[dict[str, Any]] = []
         macro_countdown: list[dict[str, Any]] = []
-        try:
-            import ops_analytics  # local stdlib module
-
-            state_backup_info = ops_analytics.backup_critical_state(
-                BASE_DIR, today=today, keep_days=int(config.get("backup_retention_days", DEFAULT_CONFIG["backup_retention_days"]))
-            )
-            bt_ref = portfolio_bt_summary or load_json(PORTFOLIO_BACKTEST_JSON_PATH, {})
-            drift_scorecard = ops_analytics.compute_live_vs_backtest_drift(paper_wallet, bt_ref, config=config)
-            real_money_tickets = ops_analytics.build_real_money_order_tickets(
-                trend_candidates=trend_top3,
-                mom_candidates=mom_top2,
-                dip_candidates=top3,
-                capital_usd=float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"])),
-                usd_to_idr=float(config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"])),
-                config=config,
-            )
-            held_syms = {str(p.get("symbol") or "").upper() for p in audited_positions if p.get("symbol")}
-            near_breakout_radar = ops_analytics.compute_near_breakout_radar(
-                assets, held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
-            )
-            macro_countdown = ops_analytics.get_upcoming_macro_countdown(BASE_DIR, today=today, limit=3)
-        except Exception as exc:
-            warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
-
         real_money_tg_line = ""
+        rm_rec: dict[str, Any] = {}
+        show_nom_tg = bool((config.get("real_money_sync") or {}).get("show_nominal_in_telegram", False))
         try:
             import tokocrypto_sync
 
@@ -10095,10 +10074,51 @@ def run_scan(
             rm_rec = tokocrypto_sync.reconcile_real_vs_paper(
                 rm_sync_res.get("wallet"), paper_wallet, live_prices=live_px_scan, config=config
             )
-            show_nom_tg = bool((config.get("real_money_sync") or {}).get("show_nominal_in_telegram", False))
             real_money_tg_line = tokocrypto_sync.format_real_money_telegram_line(rm_rec, show_nominal=show_nom_tg)
         except Exception as exc:
             warnings.append(f"[REAL-MONEY SYNC WARNING] {exc}")
+
+        try:
+            import ops_analytics  # local stdlib module
+
+            state_backup_info = ops_analytics.backup_critical_state(
+                BASE_DIR, today=today, keep_days=int(config.get("backup_retention_days", DEFAULT_CONFIG["backup_retention_days"]))
+            )
+            bt_ref = portfolio_bt_summary or load_json(PORTFOLIO_BACKTEST_JSON_PATH, {})
+            drift_scorecard = ops_analytics.compute_live_vs_backtest_drift(paper_wallet, bt_ref, config=config)
+            cfg_rm_cap = float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"]))
+            eff_rm_cap = (
+                float(rm_rec["real_equity_usd"])
+                if (rm_rec.get("configured") and float(rm_rec.get("real_equity_usd") or 0.0) >= 5.0)
+                else cfg_rm_cap
+            )
+            adaptive_sc = bool((config.get("real_money_sync") or {}).get("adaptive_small_cap", True))
+            real_money_tickets = ops_analytics.build_real_money_order_tickets(
+                trend_candidates=trend_top3,
+                mom_candidates=mom_top2,
+                dip_candidates=top3,
+                capital_usd=eff_rm_cap,
+                usd_to_idr=float(config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"])),
+                config=config,
+                adaptive_small_cap=adaptive_sc,
+            )
+            if real_money_tickets and rm_rec.get("configured"):
+                t0 = real_money_tickets[0]
+                tko_parts = []
+                for tk in real_money_tickets[:2]:
+                    if show_nom_tg and float(tk.get("buy_now_usd") or 0.0) > 0.0:
+                        tko_parts.append(f"{tk['pair']} {tk['alloc_pct']}% (${tk['buy_now_usd']:.2f}/Rp {tk['buy_now_idr']:,} · {tk['tokocrypto_status']})")
+                    else:
+                        tko_parts.append(f"{tk['pair']} {tk['alloc_pct']}% ({tk['tokocrypto_status']})")
+                ticket_note = f"\n🎫 <b>Order Ticket ({t0.get('adaptive_stage_label')}):</b> " + " · ".join(tko_parts)
+                real_money_tg_line = (real_money_tg_line + ticket_note).strip()
+            held_syms = {str(p.get("symbol") or "").upper() for p in audited_positions if p.get("symbol")}
+            near_breakout_radar = ops_analytics.compute_near_breakout_radar(
+                assets, held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
+            )
+            macro_countdown = ops_analytics.get_upcoming_macro_countdown(BASE_DIR, today=today, limit=3)
+        except Exception as exc:
+            warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
 
         scan_payload = {
             "version": SCANNER_VERSION,
