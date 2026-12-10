@@ -52,7 +52,7 @@
   <header>
     <div>
       <h1>📊 Quant Science v12.9.0 — Interactive Spot Dashboard</h1>
-      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 20:03 Turkey Standard Time</div>
+      <div class="sub">100% Pure Spot Halal • Pure Trend-Momentum (6T+2M+0D + BTC/ETH Trend) • EqCurve EMA30 • DynComp 75/50/35% • Updated 2026-12-10 20:23 Turkey Standard Time</div>
     </div>
     <div class="sub">Backup 30D: <b>2</b> snapshot · Drift: <b>EARLY_SAMPLE</b> · <button onclick="location.reload()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">🔄 Refresh</button></div>
   </header>
@@ -120,7 +120,19 @@
       <h2 style="margin:0">💳 Real-Money Portfolio vs Paper Simulation (Tokocrypto Read-Only / Manual)</h2>
       <button id="maskBtn" onclick="toggleMaskSaldo()" style="background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:0.8rem">👁️ Mask Saldo</button>
     </div>
-    <div class="empty-box"><b>Skenario A Siap Digunakan (Read-Only API Tokocrypto / Manual Ledger).</b><br/>1) Buat API Key di Tokocrypto dengan izin <b>HANYA Read</b> (<code>canWithdraw=0</code>, <code>canTrade=0</code>), isi di <code>config/scanner_config.json</code> lalu jalankan <code>python market_scanner.py --sync-real</code>.<br/>2) Atau catat fill manual kapan saja tanpa API: <code>python market_scanner.py --log-real-trade --symbol SOL --side BUY --price 145 --qty 1.0</code>.</div>
+    
+        
+        <div class="sub" style="margin-bottom:10px">Mode: <code>TOKOCRYPTO_READ_ONLY</code> · Terakhir sinkron: <code>2026-12-10 20:23:06</code> · Kas USDT: <span class="rm-secret"><b>$0.63</b></span></div>
+        <div class="kpi-grid" style="margin-bottom:14px">
+          <div class="kpi"><div class="lbl">Ekuitas Uang Asli</div><div class="val"><span class="rm-secret">$0.63</span></div><div class="sub"><span class="rm-secret">Rp 10,080</span></div></div>
+          <div class="kpi"><div class="lbl">Real ROI vs Paper</div><div class="val neg">-99.94%</div><div class="sub">Paper -9.23% (Gap -90.71%)</div></div>
+          <div class="kpi"><div class="lbl">Avg Slippage Nyata</div><div class="val">—</div><div class="sub">0 fill terverifikasi</div></div>
+          <div class="kpi"><div class="lbl">Fee + Pajak PMK 50/2025</div><div class="val"><span class="rm-secret">$0.00</span></div><div class="sub">Fee <span class="rm-secret">$0.00</span> · PPh22 0.21% <span class="rm-secret">$0.00</span></div></div>
+        </div>
+        <div class="grid-2" style="margin-bottom:0">
+          <div><div class="sub" style="margin-bottom:6px"><b>Holdings Uang Asli</b></div><div class="empty-box">Belum ada koin aktif di akun uang asli (100% kas USDT).</div></div>
+          <div><div class="sub" style="margin-bottom:6px"><b>Eksekusi Fill &amp; Slippage Terbaru</b></div><div class="empty-box">Belum ada riwayat fill uang asli tercatat.</div></div>
+        </div>
   </div>
 
   <div class="panel">

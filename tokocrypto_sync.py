@@ -29,6 +29,7 @@ from typing import Any
 USER_AGENT = "DailyCryptoSpotAnalyst/12.10 (ReadOnlySync)"
 TOKOCRYPTO_BASE_URL = "https://www.tokocrypto.com"
 STABLE_QUOTE_ASSETS = {"USDT", "USDC", "BUSD", "FDUSD"}
+IDR_QUOTE_ASSETS = {"IDR", "BIDR"}
 
 
 class TokocryptoAPIError(RuntimeError):
@@ -354,17 +355,14 @@ def sync_real_money_portfolio(
             "wallet": wallet,
         }
 
-    # Security audit on API key permissions
+    # Security audit on API key / account permissions
+    # Note: Tokocrypto /open/v1/account/spot reports `canTrade=1` at the KYC-account level even on Read-Only keys,
+    # whereas `canWithdraw=1` is the critical withdrawal hazard we must always flag loudly.
     sec_warnings: list[str] = []
     if acct.get("can_withdraw"):
         sec_warnings.append(
-            "BAHAYA KEAMANAN: API Key Tokocrypto Anda memiliki izin WITHDRAW aktif (canWithdraw=1)! "
+            "BAHAYA KEAMANAN: API Key / Akun Tokocrypto Anda memiliki izin WITHDRAW aktif (canWithdraw=1)! "
             "Segera matikan izin Withdraw di API Management Tokocrypto."
-        )
-    if acct.get("can_trade"):
-        sec_warnings.append(
-            "PERINGATAN KEAMANAN: API Key Tokocrypto Anda memiliki izin SPOT TRADE aktif (canTrade=1). "
-            "Untuk Skenario A, cukup aktifkan izin READ-ONLY saja."
         )
 
     filter_univ = bool(rm_cfg.get("filter_to_universe", True))
@@ -374,6 +372,8 @@ def sync_real_money_portfolio(
 
     usdt_free = 0.0
     usdt_locked = 0.0
+    idr_free = 0.0
+    idr_locked = 0.0
     holdings: list[dict[str, Any]] = []
     total_holdings_usd = 0.0
     symbols_to_query: set[str] = set()
@@ -385,6 +385,10 @@ def sync_real_money_portfolio(
         if sym == quote_ccy or (quote_ccy == "USDT" and sym in STABLE_QUOTE_ASSETS):
             usdt_free += float(a["free"])
             usdt_locked += float(a["locked"])
+            continue
+        if sym in IDR_QUOTE_ASSETS:
+            idr_free += float(a["free"])
+            idr_locked += float(a["locked"])
             continue
         in_univ = (sym in univ_set) if univ_set else True
         if filter_univ and univ_set and not in_univ:
@@ -440,7 +444,8 @@ def sync_real_money_portfolio(
             new_fills_count += 1
 
     all_synced = sorted(existing_fills.values(), key=lambda x: (str(x.get("date") or ""), int(x.get("timestamp_ms") or 0)))
-    total_equity_usd = usdt_free + usdt_locked + total_holdings_usd
+    idr_cash_usd = (idr_free + idr_locked) / max(1.0, fx_idr)
+    total_equity_usd = usdt_free + usdt_locked + idr_cash_usd + total_holdings_usd
 
     # If wallet has never been initialized with an explicit real deposit, anchor initial_capital_usd to first live sync
     if not wallet.get("last_synced_at") and not wallet.get("manual_fills") and not cfg.get("real_money_capital_usd"):
@@ -450,6 +455,8 @@ def sync_real_money_portfolio(
     wallet["quote_currency"] = quote_ccy
     wallet["usdt_free"] = round(usdt_free, 2)
     wallet["usdt_locked"] = round(usdt_locked, 2)
+    wallet["idr_free"] = round(idr_free, 2)
+    wallet["idr_locked"] = round(idr_locked, 2)
     wallet["holdings"] = sorted(holdings, key=lambda h: -float(h.get("value_usd") or 0.0))
     wallet["synced_fills"] = all_synced[-200:]
     wallet["security_warnings"] = sec_warnings
@@ -597,7 +604,8 @@ def reconcile_real_vs_paper(
             }
         )
 
-    cash_usd = float(rw.get("usdt_free") or 0.0) + float(rw.get("usdt_locked") or 0.0)
+    idr_cash_usd = (float(rw.get("idr_free") or 0.0) + float(rw.get("idr_locked") or 0.0)) / max(1.0, fx_idr)
+    cash_usd = float(rw.get("usdt_free") or 0.0) + float(rw.get("usdt_locked") or 0.0) + idr_cash_usd
     real_eq_usd = round(cash_usd + holdings_val_usd, 2) if has_data else round(init_real, 2)
     real_eq_idr = int(round(real_eq_usd * fx_idr))
     real_roi_pct = round(((real_eq_usd / init_real) - 1.0) * 100.0, 2) if has_data else 0.0
