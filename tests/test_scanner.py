@@ -4714,21 +4714,22 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertTrue(any("WITHDRAW" in w for w in res["security_warnings"]))
             self.assertEqual(res["new_fills"], 1)
 
-            # Reconciliation checks Real ROI (+5.0%) vs Paper ROI (+2.0%), slippage (+20.0 bps), and PMK 50/2025 tax (0.21%)
+            # Reconciliation checks initial NAV=100.0 (0.0% TWR on bootstrap), slippage (+20.0 bps), and PMK 50/2025 tax (0.21%)
             rec = ts.reconcile_real_vs_paper(
                 res["wallet"],
                 {"initial_balance_usd": 10000.0, "equity_curve": [{"date": "2026-12-10", "equity_usd": 10200.0}]},
                 live_prices=live_px,
                 config=cfg,
             )
-            self.assertAlmostEqual(rec["real_roi_pct"], 5.0, places=2)
+            self.assertAlmostEqual(rec["nav_index"], 100.0, places=2)
+            self.assertAlmostEqual(rec["real_twr_pct"], 0.0, places=2)
             self.assertAlmostEqual(rec["paper_roi_pct"], 2.0, places=2)
             self.assertAlmostEqual(rec["avg_real_slippage_bps"], 20.0, places=1)
             self.assertAlmostEqual(rec["total_pph22_tax_usd"], round(450.90 * 0.0021, 2), places=2)
 
             # Privacy-preserving Telegram line hides nominal $ and Rp when show_nominal=False
             tg_line = ts.format_real_money_telegram_line(rec, show_nominal=False)
-            self.assertIn("+5.00%", tg_line)
+            self.assertIn("+0.00%", tg_line)
             self.assertNotIn("Rp ", tg_line)
             self.assertNotIn("$1,050", tg_line)
 
@@ -4745,6 +4746,67 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("Real-Money Portfolio vs Paper Simulation", txt)
             self.assertIn("toggleMaskSaldo()", txt)
             self.assertIn("PERINGATAN KEAMANAN API KEY", txt)
+
+    def test_v1210_auto_deposit_withdraw_and_twr_nav_immunity(self):
+        import tokocrypto_sync as ts
+
+        class _StatefulTkoClient(ts.TokocryptoReadOnlyClient):
+            def __init__(self):
+                super().__init__("k", "s")
+                self.assets = [
+                    {"asset": "USDT", "free": 500.0, "locked": 0.0, "total": 500.0},
+                    {"asset": "SOL", "free": 5.0, "locked": 0.0, "total": 5.0},  # 5 * $100 = $500 -> total $1,000
+                ]
+
+            def get_spot_account(self):
+                return {"can_trade": True, "can_withdraw": False, "can_deposit": True, "assets": list(self.assets)}
+
+            def get_filled_orders(self, symbol_pair, start_time_ms=None, limit=50):
+                return []
+
+            def get_crypto_deposits(self, start_time_ms=None):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            cfg = {**ms.DEFAULT_CONFIG, "usd_to_idr_rate": 16000.0, "real_money_sync": {**ms.DEFAULT_CONFIG["real_money_sync"], "enabled": True}}
+            cli = _StatefulTkoClient()
+
+            # Sync 1: Bootstrap at $1,000 -> NAV=100.0, TWR=0.0%
+            r1 = ts.sync_real_money_portfolio(troot, config=cfg, live_prices={"SOL": 100.0}, universe_symbols={"SOL"}, client=cli)
+            rec1 = ts.reconcile_real_vs_paper(r1["wallet"], {}, live_prices={"SOL": 100.0}, config=cfg)
+            self.assertAlmostEqual(rec1["nav_index"], 100.0, places=2)
+            self.assertAlmostEqual(rec1["real_twr_pct"], 0.0, places=2)
+            self.assertAlmostEqual(rec1["net_contributed_usd"], 1000.0, places=2)
+
+            # Sync 2: SOL rallies $100 -> $120 (+$100 profit, equity $1,100) -> NAV=110.0, TWR=+10.0%
+            r2 = ts.sync_real_money_portfolio(troot, config=cfg, live_prices={"SOL": 120.0}, universe_symbols={"SOL"}, client=cli)
+            rec2 = ts.reconcile_real_vs_paper(r2["wallet"], {}, live_prices={"SOL": 120.0}, config=cfg)
+            self.assertAlmostEqual(rec2["nav_index"], 110.0, places=2)
+            self.assertAlmostEqual(rec2["real_twr_pct"], 10.0, places=2)
+            self.assertAlmostEqual(rec2["net_profit_usd"], 100.0, places=2)
+
+            # Sync 3: User deposits Rp 16,000,000 (+$1,000 IDR via bank VA, ZERO manual command!)
+            cli.assets.append({"asset": "IDR", "free": 16000000.0, "locked": 0.0, "total": 16000000.0})
+            r3 = ts.sync_real_money_portfolio(troot, config=cfg, live_prices={"SOL": 120.0}, universe_symbols={"SOL"}, client=cli)
+            rec3 = ts.reconcile_real_vs_paper(r3["wallet"], {}, live_prices={"SOL": 120.0}, config=cfg)
+            self.assertAlmostEqual(rec3["real_equity_usd"], 2100.0, places=2)
+            self.assertAlmostEqual(rec3["net_contributed_usd"], 2000.0, places=2)
+            self.assertAlmostEqual(rec3["net_profit_usd"], 100.0, places=2)   # Profit stays $100, NOT fake $1,100!
+            self.assertAlmostEqual(rec3["nav_index"], 110.0, places=2)        # NAV stays 110.0!
+            self.assertAlmostEqual(rec3["real_twr_pct"], 10.0, places=2)      # TWR stays +10.0%!
+            self.assertEqual(rec3["cashflows"][0]["type"], "AUTO_DEPOSIT")
+
+            # Sync 4: User withdraws Rp 8,000,000 (-$500) -> equity $1,600, contrib $1,500, NAV STILL 110.0!
+            cli.assets[-1] = {"asset": "IDR", "free": 8000000.0, "locked": 0.0, "total": 8000000.0}
+            r4 = ts.sync_real_money_portfolio(troot, config=cfg, live_prices={"SOL": 120.0}, universe_symbols={"SOL"}, client=cli)
+            rec4 = ts.reconcile_real_vs_paper(r4["wallet"], {}, live_prices={"SOL": 120.0}, config=cfg)
+            self.assertAlmostEqual(rec4["real_equity_usd"], 1600.0, places=2)
+            self.assertAlmostEqual(rec4["net_contributed_usd"], 1500.0, places=2)
+            self.assertAlmostEqual(rec4["net_profit_usd"], 100.0, places=2)
+            self.assertAlmostEqual(rec4["nav_index"], 110.0, places=2)
+            self.assertAlmostEqual(rec4["real_twr_pct"], 10.0, places=2)
+            self.assertEqual(rec4["cashflows"][0]["type"], "AUTO_WITHDRAW")
 
 
 if __name__ == "__main__":

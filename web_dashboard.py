@@ -156,7 +156,12 @@ def generate_web_dashboard(
     rm_configured = bool(rm_rec.get("configured"))
     rm_eq_u = float(rm_rec.get("real_equity_usd") or 0.0)
     rm_eq_i = int(rm_rec.get("real_equity_idr") or 0)
-    rm_roi = float(rm_rec.get("real_roi_pct") or 0.0)
+    rm_contrib_u = float(rm_rec.get("net_contributed_usd") if rm_rec.get("net_contributed_usd") is not None else rm_cap)
+    rm_contrib_i = int(rm_rec.get("net_contributed_idr") or round(rm_contrib_u * fx_idr))
+    rm_net_prof_u = float(rm_rec.get("net_profit_usd") or 0.0)
+    rm_net_prof_i = int(rm_rec.get("net_profit_idr") or 0)
+    rm_nav = float(rm_rec.get("nav_index") or 100.0)
+    rm_roi = float(rm_rec.get("real_twr_pct") if rm_rec.get("real_twr_pct") is not None else (rm_rec.get("real_roi_pct") or 0.0))
     rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
     rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
     rm_slip = rm_rec.get("avg_real_slippage_bps")
@@ -166,6 +171,8 @@ def generate_web_dashboard(
     rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
     rm_mode_lbl = str(rm_rec.get("mode") or "MANUAL_ONLY")
     rm_sync_ts = str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " ")
+    rm_ticket_cap = rm_eq_u if (rm_configured and rm_eq_u >= 10.0) else rm_cap
+    rm_cashflows = rm_rec.get("cashflows") or []
     rm_curve = real_wallet.get("equity_curve") or []
     rm_dates = [str(pt.get("date") or "")[:10] for pt in rm_curve] if rm_curve else [dates[-1]]
     rm_eq_series = [round(float(pt.get("equity_usd") or rm_eq_u), 2) for pt in rm_curve] if rm_curve else [round(rm_eq_u, 2)]
@@ -271,6 +278,24 @@ def generate_web_dashboard(
         f"<tbody>{''.join(rf_rows)}</tbody></table>"
         if rf_rows
         else '<div class="empty-glass">Belum ada riwayat fill uang asli tercatat. Gunakan eksekusi di Tokocrypto lalu <code>--sync-real</code> atau catat manual dengan <code>--log-real-trade</code>.</div>'
+    )
+
+    cf_rows = []
+    for cf in rm_cashflows[:8]:
+        cf_amt = float(cf.get("amount_usd") or 0.0)
+        cf_cls = "chip-teal" if cf_amt >= 0.0 else "chip-red"
+        cf_rows.append(
+            f"<tr><td class=\"mono\">{html.escape(str(cf.get('date', ''))[:10])}</td>"
+            f"<td><span class=\"chip {cf_cls}\">{html.escape(str(cf.get('type', '')))}</span></td>"
+            f"<td class=\"mono\"><span class=\"rm-secret\">{cf_amt:+,.2f}$</span></td>"
+            f"<td class=\"mono\"><span class=\"rm-secret\">Rp {int(cf.get('amount_idr') or 0):+,}</span></td>"
+            f"<td class=\"mono\">{float(cf.get('nav_at_event') or 100.0):.2f}</td></tr>"
+        )
+    real_cashflows_html = (
+        "<table><thead><tr><th>Tanggal</th><th>Tipe</th><th>Nominal USD</th><th>Nominal IDR</th><th>NAV Saat Event</th></tr></thead>"
+        f"<tbody>{''.join(cf_rows)}</tbody></table>"
+        if cf_rows
+        else '<div class="empty-glass">Belum ada top up / withdraw baru terdeteksi sejak sinkronisasi awal (NAV dimulai di <b>100.00</b>). Setiap deposit baru otomatis terdeteksi tanpa perlu input manual.</div>'
     )
 
     # Virtual Trade History (up to 40 latest)
@@ -383,7 +408,7 @@ def generate_web_dashboard(
         "real_dates": rm_dates[-120:],
         "real_equity": rm_eq_series[-120:],
         "tickets": tickets,
-        "default_capital_usd": rm_cap,
+        "default_capital_usd": round(rm_ticket_cap, 2),
         "usd_to_idr": fx_idr,
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
@@ -1023,23 +1048,23 @@ def generate_web_dashboard(
             <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Kas <span class="rm-secret">${rm_cash_u:,.2f}</span></div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-head"><span>Real ROI vs Paper</span></div>
+            <div class="kpi-head"><span>Modal Disetor &amp; Net Profit</span></div>
+            <div class="kpi-val mono {'pos' if rm_net_prof_u >= 0 else 'neg'}"><span class="rm-secret">{rm_net_prof_u:+,.2f}$</span></div>
+            <div class="kpi-sub">Setor <span class="rm-secret">Rp {rm_contrib_i:,}</span> · Net <span class="rm-secret">Rp {rm_net_prof_i:+,}</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>Real TWR (NAV) vs Paper</span></div>
             <div class="kpi-val mono {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div>
-            <div class="kpi-sub">Paper {float(rm_rec.get('paper_roi_pct') or live_roi):+.2f}% (Gap {rm_gap:+.2f}%)</div>
+            <div class="kpi-sub">NAV <code>{rm_nav:.2f}</code> · Paper {float(rm_rec.get('paper_roi_pct') or live_roi):+.2f}% (Gap {rm_gap:+.2f}%)</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-head"><span>Avg Slippage Nyata</span></div>
+            <div class="kpi-head"><span>Slippage &amp; Pajak PMK 50/2025</span></div>
             <div class="kpi-val mono">{rm_slip_txt}</div>
-            <div class="kpi-sub">{int(rm_rec.get('fills_count') or 0)} fill terverifikasi</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-head"><span>Fee + Pajak PMK 50/2025</span></div>
-            <div class="kpi-val mono"><span class="rm-secret">${rm_fr_u:,.2f}</span></div>
-            <div class="kpi-sub">Fee <span class="rm-secret">${rm_fee_u:.2f}</span> · PPh22 0.21% <span class="rm-secret">${rm_tax_u:.2f}</span></div>
+            <div class="kpi-sub">Fee <span class="rm-secret">${rm_fee_u:.2f}</span> · PPh22 0.21% <span class="rm-secret">${rm_tax_u:.2f}</span> ({int(rm_rec.get('fills_count') or 0)} fill)</div>
           </div>
         </div>
 
-        <div class="grid-2">
+        <div class="grid-2" style="margin-bottom:16px">
           <div>
             <div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text)">Holdings Aktif di Tokocrypto (Filter UNIVERSE)</div>
             <div class="tbl-wrap">{real_holdings_html}</div>
@@ -1049,15 +1074,20 @@ def generate_web_dashboard(
             <div class="tbl-wrap">{real_fills_html}</div>
           </div>
         </div>
+
+        <div>
+          <div class="card-sub" style="margin-bottom:8px;font-weight:600;color:var(--text)">🔄 Riwayat Auto-Deposit / Withdraw (Deteksi Otomatis Anti-Distorsi ROI)</div>
+          <div class="tbl-wrap">{real_cashflows_html}</div>
+        </div>
       </div>
 
       <div class="glass-card">
         <div class="card-head">
           <h2 class="card-title"><span class="icon-box">💼</span>Kalkulator Real-Money Order Ticket (Manual Spot)</h2>
-          <span class="card-sub">Hitung otomatis ukuran beli USD &amp; IDR sesuai sinyal aktif hari ini</span>
+          <span class="card-sub">Default otomatis mengikuti Ekuitas Real Live Anda (bisa diubah manual kapan saja)</span>
         </div>
         <div class="calc-bar">
-          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_cap:.0f}" min="10" step="50" /></label>
+          <label>Modal Nyata (USD): <input id="capUsd" type="number" value="{rm_ticket_cap:.2f}" min="10" step="50" /></label>
           <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
         </div>
         <div id="ticketTable" class="tbl-wrap"></div>

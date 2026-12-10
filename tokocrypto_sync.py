@@ -192,6 +192,45 @@ class TokocryptoReadOnlyClient:
             )
         return filled
 
+    def get_crypto_deposits(self, start_time_ms: int | None = None) -> list[dict[str, Any]]:
+        """Fetch GET /open/v1/deposits (confirmed on-chain crypto deposits, status=1)."""
+        params: dict[str, Any] = {"status": 1}
+        if start_time_ms is not None:
+            params["startTime"] = int(start_time_ms)
+        try:
+            payload = self._signed_get("/open/v1/deposits", params=params)
+        except Exception:
+            return []
+        d = payload.get("data")
+        rows = d.get("list") if isinstance(d, dict) else (d or [])
+        out: list[dict[str, Any]] = []
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            if int(r.get("status") or 0) != 1:
+                continue
+            amt = float(r.get("amount") or 0.0)
+            asset = str(r.get("asset") or "").upper().strip()
+            if not asset or amt <= 0.0:
+                continue
+            ts_ms = int(r.get("insertTime") or r.get("applyTime") or 0)
+            dt_iso = (
+                datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).date().isoformat()
+                if ts_ms > 0
+                else datetime.now(timezone.utc).date().isoformat()
+            )
+            dep_id = str(r.get("id") or r.get("txId") or f"{asset}-{ts_ms}-{amt}")
+            out.append(
+                {
+                    "deposit_id": dep_id,
+                    "asset": asset,
+                    "amount": amt,
+                    "timestamp_ms": ts_ms,
+                    "date": dt_iso,
+                }
+            )
+        return out
+
 
 def default_real_wallet(
     initial_capital_usd: float = 1000.0,
@@ -203,12 +242,19 @@ def default_real_wallet(
         "quote_currency": "USDT",
         "mode": "MANUAL_ONLY",
         "initial_capital_usd": round(float(initial_capital_usd), 2),
+        "net_contributed_usd": round(float(initial_capital_usd), 2),
+        "nav_index": 100.0,
+        "nav_units": 0.0,
         "usd_to_idr": round(float(usd_to_idr), 2),
         "usdt_free": round(float(initial_capital_usd), 2),
         "usdt_locked": 0.0,
+        "idr_free": 0.0,
+        "idr_locked": 0.0,
         "holdings": [],
         "synced_fills": [],
         "manual_fills": [],
+        "cashflows": [],
+        "seen_deposit_ids": [],
         "equity_curve": [],
         "security_warnings": [],
         "last_synced_at": None,
@@ -421,7 +467,7 @@ def sync_real_money_portfolio(
                 symbols_to_query.add(s_p)
 
     existing_fills = {str(f.get("order_id")): f for f in (wallet.get("synced_fills") or []) if f.get("order_id")}
-    new_fills_count = 0
+    new_fills_list: list[dict[str, Any]] = []
     for sym_q in sorted(symbols_to_query)[:10]:
         pair = f"{sym_q}_{quote_ccy}"
         try:
@@ -441,15 +487,107 @@ def sync_real_money_portfolio(
             o["est_fee_usd"] = est_fee
             o["est_pph22_tax_usd"] = est_tax
             existing_fills[oid] = o
-            new_fills_count += 1
+            new_fills_list.append(o)
 
+    new_fills_count = len(new_fills_list)
     all_synced = sorted(existing_fills.values(), key=lambda x: (str(x.get("date") or ""), int(x.get("timestamp_ms") or 0)))
-    idr_cash_usd = (idr_free + idr_locked) / max(1.0, fx_idr)
-    total_equity_usd = usdt_free + usdt_locked + idr_cash_usd + total_holdings_usd
 
-    # If wallet has never been initialized with an explicit real deposit, anchor initial_capital_usd to first live sync
-    if not wallet.get("last_synced_at") and not wallet.get("manual_fills") and not cfg.get("real_money_capital_usd"):
-        wallet["initial_capital_usd"] = round(max(1.0, total_equity_usd), 2)
+    # Previous cash & NAV state before updating balances
+    prev_idr_usd = (float(wallet.get("idr_free") or 0.0) + float(wallet.get("idr_locked") or 0.0)) / max(1.0, fx_idr)
+    prev_cash_usd = float(wallet.get("usdt_free") or 0.0) + float(wallet.get("usdt_locked") or 0.0) + prev_idr_usd
+    idr_cash_usd = (idr_free + idr_locked) / max(1.0, fx_idr)
+    cur_cash_usd = usdt_free + usdt_locked + idr_cash_usd
+    total_equity_usd = cur_cash_usd + total_holdings_usd
+
+    # Auto-Cashflow (Crypto Deposits API + Fiat/Bank Delta Detector) & Time-Weighted Return (NAV) Engine
+    cashflows = list(wallet.get("cashflows") or [])
+    seen_dep_ids = set(str(x) for x in (wallet.get("seen_deposit_ids") or []))
+    nav_units = float(wallet.get("nav_units") or 0.0)
+    nav_index = float(wallet.get("nav_index") or 100.0)
+    net_contrib = float(wallet.get("net_contributed_usd") or 0.0)
+    auto_cf_events: list[dict[str, Any]] = []
+
+    if nav_units <= 1e-8 or not wallet.get("last_synced_at"):
+        # First live sync / NAV bootstrap: anchor cleanly at NAV=100.00 (0.00% TWR)
+        nav_index = 100.0
+        nav_units = round(total_equity_usd / 100.0, 8) if total_equity_usd > 0.0 else 0.0
+        net_contrib = round(total_equity_usd, 2)
+        wallet["initial_capital_usd"] = net_contrib
+        # Record existing crypto deposit IDs so historical deposits aren't double-counted later
+        for d_init in api_client.get_crypto_deposits():
+            seen_dep_ids.add(str(d_init["deposit_id"]))
+    else:
+        # 1. Expected cash change from newly synced BUY/SELL orders
+        trade_cash_delta = 0.0
+        for nf in new_fills_list:
+            amt_u = float(nf.get("usd_amount") or 0.0)
+            fr_u = float(nf.get("est_fee_usd") or 0.0) + float(nf.get("est_pph22_tax_usd") or 0.0)
+            if str(nf.get("side") or "").upper() == "BUY":
+                trade_cash_delta -= (amt_u + fr_u)
+            elif str(nf.get("side") or "").upper() == "SELL":
+                trade_cash_delta += (amt_u - fr_u)
+
+        # 2. Confirmed on-chain crypto deposits from GET /open/v1/deposits
+        crypto_dep_total_usd = 0.0
+        crypto_cash_dep_usd = 0.0
+        for dep in api_client.get_crypto_deposits():
+            did = str(dep["deposit_id"])
+            if did in seen_dep_ids:
+                continue
+            seen_dep_ids.add(did)
+            d_asset = str(dep["asset"]).upper()
+            d_amt = float(dep["amount"])
+            if d_asset in STABLE_QUOTE_ASSETS:
+                d_usd = d_amt
+                crypto_cash_dep_usd += d_usd
+            elif d_asset in IDR_QUOTE_ASSETS:
+                d_usd = d_amt / max(1.0, fx_idr)
+                crypto_cash_dep_usd += d_usd
+            else:
+                d_usd = d_amt * prices.get(d_asset, 0.0)
+            if d_usd >= 0.5:
+                crypto_dep_total_usd += d_usd
+                auto_cf_events.append(
+                    {
+                        "id": f"DEP-{did}",
+                        "date": dep["date"],
+                        "type": "CRYPTO_DEPOSIT",
+                        "asset": d_asset,
+                        "amount_usd": round(d_usd, 2),
+                        "amount_idr": int(round(d_usd * fx_idr)),
+                        "source": "tokocrypto_deposits_api",
+                    }
+                )
+
+        # 3. Auto Fiat/Bank Deposit & Withdraw Delta Detector (catches IDR VA/QRIS top-ups & withdrawals)
+        unexplained_cash_delta = (cur_cash_usd - prev_cash_usd) - trade_cash_delta - crypto_cash_dep_usd
+        fiat_cf_usd = unexplained_cash_delta if abs(unexplained_cash_delta) >= 1.0 else 0.0
+        if fiat_cf_usd != 0.0:
+            auto_cf_events.append(
+                {
+                    "id": f"AUTO-CF-{now.strftime('%Y%m%d%H%M%S')}",
+                    "date": today_iso,
+                    "type": "AUTO_DEPOSIT" if fiat_cf_usd > 0.0 else "AUTO_WITHDRAW",
+                    "asset": "IDR/USDT",
+                    "amount_usd": round(fiat_cf_usd, 2),
+                    "amount_idr": int(round(fiat_cf_usd * fx_idr)),
+                    "source": "auto_cashflow_delta",
+                }
+            )
+
+        # 4. Exact NAV / Time-Weighted Return update (external cashflows mint/burn units without distorting NAV)
+        ext_cf_usd = crypto_dep_total_usd + fiat_cf_usd
+        pre_cf_equity = max(0.0, total_equity_usd - ext_cf_usd)
+        if pre_cf_equity > 0.0 and nav_units > 1e-8:
+            nav_index = pre_cf_equity / nav_units
+        elif total_equity_usd <= 0.0:
+            nav_units = 0.0
+        if ext_cf_usd != 0.0 and nav_index > 1e-6:
+            nav_units = max(0.0, nav_units + (ext_cf_usd / nav_index))
+            net_contrib = round(max(0.0, net_contrib + ext_cf_usd), 2)
+            for ev in auto_cf_events:
+                ev["nav_at_event"] = round(nav_index, 4)
+            cashflows.extend(auto_cf_events)
 
     wallet["mode"] = "TOKOCRYPTO_READ_ONLY"
     wallet["quote_currency"] = quote_ccy
@@ -457,6 +595,11 @@ def sync_real_money_portfolio(
     wallet["usdt_locked"] = round(usdt_locked, 2)
     wallet["idr_free"] = round(idr_free, 2)
     wallet["idr_locked"] = round(idr_locked, 2)
+    wallet["nav_index"] = round(nav_index, 4)
+    wallet["nav_units"] = round(nav_units, 8)
+    wallet["net_contributed_usd"] = round(net_contrib, 2)
+    wallet["cashflows"] = cashflows[-100:]
+    wallet["seen_deposit_ids"] = sorted(seen_dep_ids)[-500:]
     wallet["holdings"] = sorted(holdings, key=lambda h: -float(h.get("value_usd") or 0.0))
     wallet["synced_fills"] = all_synced[-200:]
     wallet["security_warnings"] = sec_warnings
@@ -608,7 +751,20 @@ def reconcile_real_vs_paper(
     cash_usd = float(rw.get("usdt_free") or 0.0) + float(rw.get("usdt_locked") or 0.0) + idr_cash_usd
     real_eq_usd = round(cash_usd + holdings_val_usd, 2) if has_data else round(init_real, 2)
     real_eq_idr = int(round(real_eq_usd * fx_idr))
-    real_roi_pct = round(((real_eq_usd / init_real) - 1.0) * 100.0, 2) if has_data else 0.0
+
+    # NAV / Time-Weighted Return (TWR) & Net Contributed Capital (immune to monthly deposits/withdrawals)
+    net_contrib_usd = float(rw.get("net_contributed_usd") if rw.get("net_contributed_usd") is not None else init_real)
+    net_contrib_idr = int(round(net_contrib_usd * fx_idr))
+    net_profit_usd = round(real_eq_usd - net_contrib_usd, 2) if has_data else 0.0
+    net_profit_idr = int(round(net_profit_usd * fx_idr))
+    nav_units = float(rw.get("nav_units") or 0.0)
+    if has_data and nav_units > 1e-8:
+        live_nav = round(real_eq_usd / nav_units, 4)
+        real_twr_pct = round(live_nav - 100.0, 2)
+    else:
+        live_nav = float(rw.get("nav_index") or 100.0)
+        real_twr_pct = round(((real_eq_usd / max(1.0, net_contrib_usd)) - 1.0) * 100.0, 2) if (has_data and net_contrib_usd > 0.0) else 0.0
+    real_roi_pct = real_twr_pct
 
     # Paper ROI reference
     p_init = max(1.0, float(pw.get("initial_balance_usd") or 10000.0))
@@ -631,6 +787,12 @@ def reconcile_real_vs_paper(
         "exchange": str(rw.get("exchange") or "tokocrypto").upper(),
         "quote_currency": str(rw.get("quote_currency") or "USDT").upper(),
         "initial_capital_usd": round(init_real, 2),
+        "net_contributed_usd": round(net_contrib_usd, 2),
+        "net_contributed_idr": net_contrib_idr,
+        "net_profit_usd": net_profit_usd,
+        "net_profit_idr": net_profit_idr,
+        "nav_index": round(live_nav, 2),
+        "real_twr_pct": real_twr_pct,
         "usdt_cash_usd": round(cash_usd, 2),
         "real_equity_usd": real_eq_usd,
         "real_equity_idr": real_eq_idr,
@@ -645,6 +807,7 @@ def reconcile_real_vs_paper(
         "fills_count": len(all_fills),
         "holdings": holdings_mtm,
         "recent_fills": list(reversed(all_fills[-12:])),
+        "cashflows": list(reversed((rw.get("cashflows") or [])[-12:])),
         "security_warnings": list(rw.get("security_warnings") or []),
         "last_synced_at": rw.get("last_synced_at"),
         "last_error": rw.get("last_error"),
