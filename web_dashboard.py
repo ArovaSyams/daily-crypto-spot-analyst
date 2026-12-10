@@ -395,6 +395,9 @@ def generate_web_dashboard(
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta http-equiv="refresh" content="300" />
 <title>Quant Science v{ver_str} — Glass Spot Terminal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <style>
   :root {{
     --bg: #04080a;
@@ -421,10 +424,16 @@ def generate_web_dashboard(
       radial-gradient(circle at 50% 96%, rgba(99, 102, 241, 0.10), transparent 40%),
       var(--bg);
     color: var(--text);
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: -0.01em;
     -webkit-font-smoothing: antialiased;
   }}
-  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+  button, input {{ font-family: inherit; }}
+  .mono {{
+    font-family: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }}
+  .hero-bal, .kpi-val, .goal-num, td {{ font-variant-numeric: tabular-nums; }}
   .pos {{ color: var(--emerald); }}
   .neg {{ color: var(--red); }}
 
@@ -1205,7 +1214,7 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
   // Gridlines
   ctx.strokeStyle = 'rgba(255,255,255,0.06)';
   ctx.lineWidth = 1;
-  ctx.font = '11px ui-monospace, monospace';
+  ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
   ctx.fillStyle = '#6f878b';
   for (let k = 0; k <= 4; k++) {{
     const y = pad.t + (k / 4) * (h - pad.t - pad.b);
