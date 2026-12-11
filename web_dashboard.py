@@ -414,6 +414,7 @@ def generate_web_dashboard(
         "real_dates": rm_dates[-120:],
         "real_equity": rm_eq_series[-120:],
         "tickets": tickets,
+        "unsupported_symbols": latest_scan.get("tokocrypto_unsupported_symbols") or ["ZEC"],
         "near_radar": (near_bo or [])[:3],
         "default_capital_usd": round(rm_ticket_cap, 2),
         "usd_to_idr": round(fx_idr, 2),
@@ -1368,16 +1369,25 @@ function drawAllCharts() {{
   ], '%', null);
 }}
 
-function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn) {{
+function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMeta) {{
   const minUsdt = 5.0;
-  const unsupported = (sym || '').toUpperCase() === 'ZEC';
+  const unsuppList = Array.isArray(DATA.unsupported_symbols) ? DATA.unsupported_symbols : ['ZEC'];
+  const unsupported = unsuppList.includes((sym || '').toUpperCase());
+  const meta = extraMeta || {{}};
   let stage = 3;
-  let stageLabel = 'Tahap 3 (> $500 · Full System v12.9.0: 12%–14% · Maks 8 slot)';
+  let stageLabel = 'Tahap 3 (> $500 · Full System v{ver_str}: 12%–14% · Maks 8 slot)';
   let effPct = basePct;
   let skipRank = false;
   let buyUsd = cap * (effPct / 100.0) * t1Frac;
 
-  if (adaptOn && cap <= 500.0) {{
+  if (unsupported) {{
+    stage = cap < 100.0 ? 1 : (cap <= 500.0 ? 2 : 3);
+    if (stage === 1) stageLabel = 'Tahap 1 (< $100 / < Rp 1.6jt · Fokus Rank #1 ~35% · Min $5.50 · Maks 2–3 koin)';
+    else if (stage === 2) stageLabel = 'Tahap 2 ($100–$500 / Rp 1.6–8jt · Transisi 20%–25% · Maks 4–5 koin)';
+    effPct = 0.0;
+    skipRank = true;
+    buyUsd = 0.0;
+  }} else if (adaptOn && cap <= 500.0) {{
     if (cap < 100.0) {{
       stage = 1;
       stageLabel = 'Tahap 1 (< $100 / < Rp 1.6jt · Fokus Rank #1 ~35% · Min $5.50 · Maks 2–3 koin)';
@@ -1411,11 +1421,15 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn) {{
 
   let statusChip = '<span class="chip chip-teal">✅ Siap Order (≥ $5)</span>';
   if (unsupported) {{
-    statusChip = '<span class="chip chip-red">❌ Tidak listing di Tokocrypto _USDT</span>';
+    const repNote = meta.replaced_by ? ` (Diganti ${{meta.replaced_by}}/USDT)` : '';
+    statusChip = `<span class="chip chip-red">❌ Non-Tokocrypto _USDT${{repNote}}</span>`;
   }} else if (skipRank) {{
     statusChip = '<span class="chip chip-amber">⏸️ Cadangan (Fokus #1)</span>';
   }} else if (buyUsd < minUsdt) {{
     statusChip = '<span class="chip chip-red">⚠️ &lt; Min. $5.00 USDT</span>';
+  }}
+  if (!unsupported && meta.substituted_from && !skipRank) {{
+    statusChip = `<span class="chip chip-purple">🔄 Pengganti ${{meta.substituted_from}}</span> ` + statusChip;
   }}
   return {{ stage, stageLabel, effPct, buyUsd, statusChip, skipRank }};
 }}
@@ -1470,15 +1484,27 @@ function renderTickets() {{
     const minNote = cap < 5.0
       ? ` · ⚠️ Modal <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}) di bawah min. <b>$5.00 USDT</b> (Rp ${{minUsdtIdr.toLocaleString('id-ID')}})`
       : ` · Estimasi 1 posisi berikutnya: <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}} · ${{estAdp.effPct.toFixed(1)}}%)`;
-    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + estAdp.stageLabel : '📐 <b>Mode Standar v12.9.0:</b> Proporsi penuh 12%–14%') + minNote;
+    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + estAdp.stageLabel : '📐 <b>Mode Standar v{ver_str}:</b> Proporsi penuh 12%–14%') + minNote;
   }}
 
+  const unsuppSet = new Set((Array.isArray(DATA.unsupported_symbols) ? DATA.unsupported_symbols : ['ZEC']).map(s => String(s).toUpperCase()));
   if (!DATA.tickets || !DATA.tickets.length) {{
-    const radar = DATA.near_radar || [];
+    const rawRadar = DATA.near_radar || [];
+    const radar = [
+      ...rawRadar.filter(nb => !unsuppSet.has(String(nb.symbol || '').toUpperCase())),
+      ...rawRadar.filter(nb => unsuppSet.has(String(nb.symbol || '').toUpperCase())),
+    ];
+    const hasUnsuppRadar = rawRadar.some(nb => unsuppSet.has(String(nb.symbol || '').toUpperCase()));
+    const firstSuppRadar = radar.find(nb => !unsuppSet.has(String(nb.symbol || '').toUpperCase()));
     let radarHtml = '';
     if (radar.length) {{
       const rRows = radar.map((nb, idx) => {{
-        const adp = calcAdaptiveAlloc(cap, 12.0, 1.0, idx, nb.symbol || '', adaptOn);
+        const symU = String(nb.symbol || '').toUpperCase();
+        const extra = unsuppSet.has(symU) && firstSuppRadar
+          ? {{ replaced_by: firstSuppRadar.symbol }}
+          : ((!unsuppSet.has(symU) && idx === 0 && hasUnsuppRadar && rawRadar[0] && unsuppSet.has(String(rawRadar[0].symbol || '').toUpperCase()))
+            ? {{ substituted_from: rawRadar[0].symbol }} : {{}});
+        const adp = calcAdaptiveAlloc(cap, 12.0, 1.0, idx, nb.symbol || '', adaptOn, extra);
         const bUsd = adp.buyUsd;
         const bIdr = Math.round(bUsd * fx);
         const qty = bUsd > 0 && nb.price > 0 ? (bUsd / nb.price).toFixed(5) : '0.00000';
@@ -1495,12 +1521,15 @@ function renderTickets() {{
   const rows = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
-    const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, t.symbol || '', adaptOn);
+    const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, t.symbol || '', adaptOn, {{ substituted_from: t.substituted_from, replaced_by: t.replaced_by }});
     const buyUsd = adp.buyUsd;
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
     const copyTxt = `BUY ${{t.pair}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Limit $${{t.entry_limit_price}}${{t.stop_loss_1d_close ? ' | SL $' + t.stop_loss_1d_close : ''}}`;
-    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td><td><button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button></td></tr>`;
+    const actionBtn = buyUsd > 0
+      ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
+      : `<span class="card-sub">—</span>`;
+    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td><td>${{actionBtn}}</td></tr>`;
   }}).join('');
   box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th><th>Status Tokocrypto</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>`;
 }}

@@ -164,15 +164,27 @@ def compute_adaptive_small_cap_allocation(
     symbol: str = "",
     adaptive_enabled: bool = True,
     min_order_usdt: float = TOKOCRYPTO_MIN_ORDER_USDT,
+    unsupported_symbols: set[str] | None = None,
 ) -> dict[str, Any]:
     """Compute small-capital adaptive sizing (Tahap 1/2/3) & Tokocrypto _USDT minimum ($5.00) eligibility."""
     cap = max(0.0, float(capital_usd))
     sym = str(symbol or "").upper().strip()
-    unsupported = sym in TOKOCRYPTO_UNSUPPORTED_USDT
+    unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else TOKOCRYPTO_UNSUPPORTED_USDT
+    unsupported = sym in unsupp_set
 
-    if (not adaptive_enabled) or cap > 500.0:
+    if unsupported:
+        stage = 1 if cap < 100.0 else (2 if cap <= 500.0 else 3)
+        stage_label = (
+            "Tahap 1 (< $100 · Fokus Rank #1)"
+            if stage == 1
+            else ("Tahap 2 ($100–$500 · Transisi 20–25%)" if stage == 2 else "Tahap 3 (> $500 · Full v12.10.0)")
+        )
+        eff_alloc = 0.0
+        skip_rank = True
+        buy_usd = 0.0
+    elif (not adaptive_enabled) or cap > 500.0:
         stage = 3
-        stage_label = "Tahap 3 (> $500 · Full v12.9.0)"
+        stage_label = "Tahap 3 (> $500 · Full v12.10.0)"
         eff_alloc = float(base_alloc_pct)
         skip_rank = False
         buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
@@ -237,34 +249,109 @@ def build_real_money_order_tickets(
     usd_to_idr: float = 16000.0,
     config: dict[str, Any] | None = None,
     adaptive_small_cap: bool = True,
+    unsupported_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate ready-to-execute manual spot order tickets scaled to custom USD/IDR capital with Tahap 1/2/3 adaptation."""
+    """Generate ready-to-execute manual spot order tickets with Tokocrypto non-listing auto-substitution."""
     cfg = config or {}
     cap = max(0.0, float(capital_usd))
     fx = max(1.0, float(usd_to_idr))
-    tickets: list[dict[str, Any]] = []
+    unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else set(TOKOCRYPTO_UNSUPPORTED_USDT)
+    supported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
+    unsupported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
     seen: set[str] = set()
 
-    def _add_ticket(cand: dict[str, Any], sleeve: str, alloc_pct: float, sl_px: float | None, tp1_px: float | None, tp2_px: float | None, t1_frac: float) -> None:
-        sym = str(cand.get("symbol") or "").upper()
+    def _collect_sleeve(
+        cands: list[dict[str, Any]] | None,
+        sleeve: str,
+        extractor: Any,
+        max_supported: int = 2,
+    ) -> None:
+        taken_supported = 0
+        skipped_unsupp_syms: list[str] = []
+        first_sub_sym: str | None = None
+        unsupp_idx_start = len(unsupported_specs)
+
+        for cand in (cands or []):
+            sym = str(cand.get("symbol") or "").upper().strip()
+            px = float(cand.get("price") or 0.0)
+            if not sym or sym in seen or px <= 0.0:
+                continue
+            alloc_pct, sl_px, tp1_px, tp2_px, t1_frac = extractor(cand, px)
+            if sym in unsupp_set:
+                seen.add(sym)
+                skipped_unsupp_syms.append(sym)
+                unsupported_specs.append((cand, sleeve, alloc_pct, sl_px, tp1_px, tp2_px, t1_frac, None))
+                continue
+            if taken_supported >= max_supported:
+                continue
+            seen.add(sym)
+            taken_supported += 1
+            sub_from: str | None = None
+            if skipped_unsupp_syms:
+                sub_from = ", ".join(skipped_unsupp_syms)
+                skipped_unsupp_syms = []
+                if first_sub_sym is None:
+                    first_sub_sym = sym
+            supported_specs.append((cand, sleeve, alloc_pct, sl_px, tp1_px, tp2_px, t1_frac, sub_from))
+
+        if first_sub_sym:
+            for ui in range(unsupp_idx_start, len(unsupported_specs)):
+                c_u, slv_u, al_u, sl_u, t1_u, t2_u, fr_u, _ = unsupported_specs[ui]
+                unsupported_specs[ui] = (c_u, slv_u, al_u, sl_u, t1_u, t2_u, fr_u, first_sub_sym)
+
+    def _extract_trend(c: dict[str, Any], px: float) -> tuple[float, float | None, float | None, float | None, float]:
+        sl = c.get("chandelier_stop_price")
+        alloc = float(c.get("vol_target_alloc_pct") or cfg.get("trend_sleeve_alloc_pct", 12.0))
+        if px > 0 and sl and float(sl) < px:
+            dist = max(3.0, ((px - float(sl)) / px) * 100.0)
+            target_r = float(cfg.get("vol_target_risk_pct", 2.5))
+            alloc = round(min(float(cfg.get("vol_target_max_alloc_pct", 22.0)), max(float(cfg.get("vol_target_min_alloc_pct", 6.0)), (target_r / dist) * 100.0)), 1)
+        return alloc, sl, None, None, 1.0
+
+    def _extract_mom(c: dict[str, Any], px: float) -> tuple[float, float | None, float | None, float | None, float]:
+        atr = float(c.get("atr_14") or 0.0)
+        sl = max(0.0001, px - float(cfg.get("mom_rotation_chandelier_mult", 3.5)) * atr) if (px > 0 and atr > 0) else None
+        alloc = float(cfg.get("mom_rotation_alloc_pct", 14.0))
+        return alloc, sl, None, None, 1.0
+
+    def _extract_dip(c: dict[str, Any], _px: float) -> tuple[float, float | None, float | None, float | None, float]:
+        alloc = float(c.get("max_position_size_pct") or 5.0)
+        return alloc, c.get("alg_cut_loss"), c.get("alg_tp1_price"), c.get("alg_tp2_price"), 0.40
+
+    _collect_sleeve(trend_candidates, "TREND_BREAKOUT", _extract_trend, max_supported=2)
+    _collect_sleeve(mom_candidates, "MOM_ROTATION", _extract_mom, max_supported=2)
+    _collect_sleeve(dip_candidates, "DIP_REVERSION", _extract_dip, max_supported=2)
+
+    tickets: list[dict[str, Any]] = []
+    for idx, (cand, sleeve, alloc_pct, sl_px, tp1_px, tp2_px, t1_frac, sub_meta) in enumerate(
+        supported_specs + unsupported_specs
+    ):
+        sym = str(cand.get("symbol") or "").upper().strip()
         px = float(cand.get("price") or 0.0)
-        if not sym or sym in seen or px <= 0.0:
-            return
-        rank_idx = len(tickets)
-        seen.add(sym)
+        is_unsupp = sym in unsupp_set
         adp = compute_adaptive_small_cap_allocation(
             capital_usd=cap,
             base_alloc_pct=alloc_pct,
             t1_frac=t1_frac,
-            rank_idx=rank_idx,
+            rank_idx=idx,
             symbol=sym,
             adaptive_enabled=adaptive_small_cap,
+            unsupported_symbols=unsupp_set,
         )
         eff_alloc = float(adp["effective_alloc_pct"])
         buy_now_usd = float(adp["buy_now_usd"])
         budget_usd = round(buy_now_usd / max(0.01, float(t1_frac)), 2) if buy_now_usd > 0 else 0.0
         qty = round(buy_now_usd / px, 6) if (px > 0 and buy_now_usd > 0) else 0.0
         risk_pct = round(((px - float(sl_px)) / px) * 100.0, 2) if (sl_px and float(sl_px) > 0 and float(sl_px) < px) else None
+
+        substituted_from = None if is_unsupp else sub_meta
+        replaced_by = sub_meta if is_unsupp else None
+        tko_note = str(adp["tokocrypto_note"])
+        if substituted_from:
+            tko_note = f"Pengganti {substituted_from} (non-Tokocrypto) · {tko_note}"
+        elif replaced_by:
+            tko_note = f"Tidak listing di Tokocrypto _USDT ({sym}) — diganti {replaced_by}/USDT"
+
         tickets.append(
             {
                 "symbol": sym,
@@ -285,30 +372,11 @@ def build_real_money_order_tickets(
                 "adaptive_stage": adp["stage"],
                 "adaptive_stage_label": adp["stage_label"],
                 "tokocrypto_status": adp["tokocrypto_status"],
-                "tokocrypto_note": adp["tokocrypto_note"],
+                "tokocrypto_note": tko_note,
+                "substituted_from": substituted_from,
+                "replaced_by": replaced_by,
             }
         )
-
-    for c in (trend_candidates or [])[:2]:
-        px = float(c.get("price") or 0.0)
-        sl = c.get("chandelier_stop_price")
-        alloc = float(c.get("vol_target_alloc_pct") or cfg.get("trend_sleeve_alloc_pct", 12.0))
-        if px > 0 and sl and float(sl) < px:
-            dist = max(3.0, ((px - float(sl)) / px) * 100.0)
-            target_r = float(cfg.get("vol_target_risk_pct", 2.5))
-            alloc = round(min(float(cfg.get("vol_target_max_alloc_pct", 22.0)), max(float(cfg.get("vol_target_min_alloc_pct", 6.0)), (target_r / dist) * 100.0)), 1)
-        _add_ticket(c, "TREND_BREAKOUT", alloc, sl, None, None, 1.0)
-
-    for c in (mom_candidates or [])[:2]:
-        px = float(c.get("price") or 0.0)
-        atr = float(c.get("atr_14") or 0.0)
-        sl = max(0.0001, px - float(cfg.get("mom_rotation_chandelier_mult", 3.5)) * atr) if (px > 0 and atr > 0) else None
-        alloc = float(cfg.get("mom_rotation_alloc_pct", 14.0))
-        _add_ticket(c, "MOM_ROTATION", alloc, sl, None, None, 1.0)
-
-    for c in (dip_candidates or [])[:2]:
-        alloc = float(c.get("max_position_size_pct") or 5.0)
-        _add_ticket(c, "DIP_REVERSION", alloc, c.get("alg_cut_loss"), c.get("alg_tp1_price"), c.get("alg_tp2_price"), 0.40)
 
     return tickets
 

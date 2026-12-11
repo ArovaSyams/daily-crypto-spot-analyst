@@ -61,6 +61,41 @@ def fetch_live_usdt_idr_rate(timeout: int = 5) -> float | None:
     return None
 
 
+def fetch_supported_usdt_symbols(timeout: int = 5) -> set[str] | None:
+    """Fetch spot-tradable _USDT base symbols from Tokocrypto public /open/v1/common/symbols."""
+    url = f"{TOKOCRYPTO_BASE_URL}/open/v1/common/symbols"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = (payload.get("data") or {}).get("list") or []
+        supported: set[str] = set()
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("quoteAsset") or "").upper() != "USDT":
+                continue
+            if r.get("spotTradingEnable") is False:
+                continue
+            base = str(r.get("baseAsset") or "").upper().strip()
+            if base:
+                supported.add(base)
+        return supported if len(supported) >= 20 else None
+    except Exception:
+        return None
+
+
+def compute_tokocrypto_unsupported_symbols(
+    universe_symbols: set[str] | list[str] | tuple[str, ...],
+    timeout: int = 5,
+) -> set[str] | None:
+    """Return subset of universe_symbols lacking spot _USDT support on Tokocrypto (or None offline)."""
+    supported = fetch_supported_usdt_symbols(timeout=timeout)
+    if supported is None:
+        return None
+    return {str(s).upper().strip() for s in universe_symbols if str(s).strip() and str(s).upper().strip() not in supported}
+
+
 def fetch_live_spot_prices(symbols: set[str] | list[str] | None = None, timeout: int = 6) -> dict[str, float]:
     """Fetch live USDT spot ticker prices from Binance public REST for requested symbols (fails gracefully offline)."""
     wanted = {str(s).upper().strip() for s in (symbols or []) if s}

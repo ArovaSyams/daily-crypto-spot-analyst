@@ -9018,6 +9018,7 @@ def _format_telegram_html(
     near_breakout_radar: list[dict[str, Any]] | None = None,
     macro_countdown: list[dict[str, Any]] | None = None,
     real_money_line: str = "",
+    unsupported_symbols: set[str] | None = None,
 ) -> tuple[str, str]:
     """Build visual Rich-Card HTML (blockquotes, sparkline, gauges, SL->TP1 bars) & plain-text Telegram briefing."""
     e = html.escape
@@ -9169,6 +9170,7 @@ def _format_telegram_html(
         # Section 3: Daily Trade Decision & Actionable Reasoning
         tr_picks = list(trend_top3 or [])
         dp_picks = list(top3 or [])
+        unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else {"ZEC"}
         sa_active = bool((stand_aside_info or {}).get("active", not (tr_picks or dp_picks)))
         sa_reason = str((stand_aside_info or {}).get("reason") or "").strip()
 
@@ -9176,8 +9178,14 @@ def _format_telegram_html(
         if not sa_active and (tr_picks or dp_picks):
             tg_lines.append("🎯 <b>KEPUTUSAN TRADE HARIAN: SINYAL ENTRY LOLOS GATE</b>")
             plain_lines.append("KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE")
+            displayed_tr_syms: set[str] = set()
+            tr_has_unsupp = False
             for c in tr_picks[:2]:
                 csym = str(c.get("symbol") or "?")
+                displayed_tr_syms.add(csym.upper())
+                is_u = csym.upper() in unsupp_set
+                if is_u:
+                    tr_has_unsupp = True
                 cpx = c.get("price")
                 csl = c.get("chandelier_stop_price")
                 cbo = c.get("donchian_breakout_pct")
@@ -9185,11 +9193,28 @@ def _format_telegram_html(
                 sl_pct_s = f" ({((float(csl) - float(cpx)) / float(cpx) * 100.0):.1f}%)" if (cpx and csl) else ""
                 bo_s = f"+{float(cbo):.2f}% di atas High 20D" if cbo is not None else "Donchian 20D Breakout"
                 cmf_s = f" • CMF {float(ccmf):+.2f}" if ccmf is not None else ""
+                u_tag = " ⚠️ <i>(Non-Tokocrypto _USDT)</i>" if is_u else ""
                 tg_lines.append(
-                    f"• 🚀 <b>{e(csym)}</b> <code>[TREND BREAKOUT]</code> @ <b>{e(fmt_price(cpx))}</b>\n"
+                    f"• 🚀 <b>{e(csym)}</b> <code>[TREND BREAKOUT]</code>{u_tag} @ <b>{e(fmt_price(cpx))}</b>\n"
                     f"  └ Alasan: {e(bo_s)}{e(cmf_s)} | Chandelier SL <code>{e(fmt_price(csl))}</code>{e(sl_pct_s)} (Runner tanpa batas TP)"
                 )
-                plain_lines.append(f"- [TREND] {csym} @ {fmt_price(cpx)} | Chandelier SL {fmt_price(csl)}")
+                plain_lines.append(f"- [TREND] {csym}{' [Non-Tokocrypto]' if is_u else ''} @ {fmt_price(cpx)} | Chandelier SL {fmt_price(csl)}")
+            if tr_has_unsupp:
+                tr_subs = [x for x in tr_picks if str(x.get("symbol") or "").upper() not in unsupp_set][:2]
+                if tr_subs:
+                    for sub in tr_subs:
+                        ssym = str(sub.get("symbol") or "?")
+                        if ssym.upper() not in displayed_tr_syms:
+                            spx = sub.get("price")
+                            ssl = sub.get("chandelier_stop_price")
+                            tg_lines.append(
+                                f"  └ 🔄 <b>Pengganti Tokocrypto _USDT:</b> 🚀 <b>{e(ssym)}</b> @ <b>{e(fmt_price(spx))}</b> "
+                                f"| Chandelier SL <code>{e(fmt_price(ssl))}</code>"
+                            )
+                            plain_lines.append(f"  * Pengganti Tokocrypto: {ssym} @ {fmt_price(spx)} | Chandelier SL {fmt_price(ssl)}")
+                else:
+                    tg_lines.append("  └ ⚠️ <i>Belum ada pengganti Tokocrypto _USDT yang lolos hari ini — tahan kas.</i>")
+                    plain_lines.append("  * Belum ada pengganti Tokocrypto _USDT hari ini.")
             for c in dp_picks[:2]:
                 csym = str(c.get("symbol") or "?")
                 cpx = c.get("price")
@@ -9200,8 +9225,9 @@ def _format_telegram_html(
                 cconv = c.get("conviction_index")
                 cscore = (c.get("scores") or {}).get("total")
                 cpw = c.get("posterior_win_prob_pct")
+                u_tag = " ⚠️ <i>(Non-Tokocrypto _USDT)</i>" if csym.upper() in unsupp_set else ""
                 tg_lines.append(
-                    f"• 🎯 <b>{e(csym)}</b> <code>[DIP REVERSION]</code> @ <b>{e(fmt_price(cpx))}</b> (Alokasi <code>{calloc}%</code>)\n"
+                    f"• 🎯 <b>{e(csym)}</b> <code>[DIP REVERSION]</code>{u_tag} @ <b>{e(fmt_price(cpx))}</b> (Alokasi <code>{calloc}%</code>)\n"
                     f"  └ Kualitas: Conv <code>{cconv}</code> • Skor <code>{cscore}/100</code> • WinProb <code>{cpw}%</code>\n"
                     f"  └ Rencana: SL <code>{e(fmt_price(csl))}</code> • TP1 <code>{e(fmt_price(ctp1))}</code> • TP2 <code>{e(fmt_price(ctp2))}</code>"
                 )
@@ -9456,6 +9482,7 @@ def dispatch_notifications(
     near_breakout_radar: list[dict[str, Any]] | None = None,
     macro_countdown: list[dict[str, Any]] | None = None,
     real_money_line: str = "",
+    unsupported_symbols: set[str] | None = None,
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -9504,6 +9531,7 @@ def dispatch_notifications(
         near_breakout_radar=near_breakout_radar,
         macro_countdown=macro_countdown,
         real_money_line=real_money_line,
+        unsupported_symbols=unsupported_symbols,
     )
 
     if tg_token and tg_chat:
@@ -10081,6 +10109,17 @@ def run_scan(
         except Exception as exc:
             warnings.append(f"[REAL-MONEY SYNC WARNING] {exc}")
 
+        tko_unsupp_syms: set[str] | None = None
+        if not dry_run:
+            try:
+                import tokocrypto_sync
+
+                tko_unsupp_syms = tokocrypto_sync.compute_tokocrypto_unsupported_symbols(
+                    [u["symbol"] for u in UNIVERSE if not u.get("benchmark")]
+                )
+            except Exception:
+                tko_unsupp_syms = None
+
         try:
             import ops_analytics  # local stdlib module
 
@@ -10105,16 +10144,24 @@ def run_scan(
                 usd_to_idr=eff_fx_idr,
                 config=config,
                 adaptive_small_cap=adaptive_sc,
+                unsupported_symbols=tko_unsupp_syms,
             )
             if real_money_tickets and rm_rec.get("configured"):
-                t0 = real_money_tickets[0]
-                tko_parts = []
-                for tk in real_money_tickets[:2]:
-                    if show_nom_tg and float(tk.get("buy_now_usd") or 0.0) > 0.0:
-                        tko_parts.append(f"{tk['pair']} {tk['alloc_pct']}% (${tk['buy_now_usd']:.2f}/Rp {tk['buy_now_idr']:,} · {tk['tokocrypto_status']})")
-                    else:
-                        tko_parts.append(f"{tk['pair']} {tk['alloc_pct']}% ({tk['tokocrypto_status']})")
-                ticket_note = f"\n🎫 <b>Order Ticket ({t0.get('adaptive_stage_label')}):</b> " + " · ".join(tko_parts)
+                buyable_tks = [t for t in real_money_tickets if t.get("tokocrypto_status") != "UNSUPPORTED_USDT"]
+                unsupp_tks = [t for t in real_money_tickets if t.get("tokocrypto_status") == "UNSUPPORTED_USDT"]
+                if buyable_tks:
+                    t0 = buyable_tks[0]
+                    tko_parts = []
+                    for tk in buyable_tks[:2]:
+                        sub_tag = f" [Pengganti {tk['substituted_from']}]" if tk.get("substituted_from") else ""
+                        if show_nom_tg and float(tk.get("buy_now_usd") or 0.0) > 0.0:
+                            tko_parts.append(f"{tk['pair']}{sub_tag} {tk['alloc_pct']}% (${tk['buy_now_usd']:.2f}/Rp {tk['buy_now_idr']:,} · {tk['tokocrypto_status']})")
+                        else:
+                            tko_parts.append(f"{tk['pair']}{sub_tag} {tk['alloc_pct']}% ({tk['tokocrypto_status']})")
+                    ticket_note = f"\n🎫 <b>Order Ticket ({t0.get('adaptive_stage_label')}):</b> " + " · ".join(tko_parts)
+                else:
+                    u_syms = ", ".join(t.get("symbol") or "?" for t in unsupp_tks)
+                    ticket_note = f"\n🎫 <b>Order Ticket:</b> ⚠️ {u_syms} tidak listing di Tokocrypto _USDT &amp; belum ada pengganti hari ini — tahan kas."
                 real_money_tg_line = (real_money_tg_line + ticket_note).strip()
             held_syms = {str(p.get("symbol") or "").upper() for p in audited_positions if p.get("symbol")}
             near_breakout_radar = ops_analytics.compute_near_breakout_radar(
@@ -10137,6 +10184,7 @@ def run_scan(
             "state_backup": state_backup_info,
             "live_vs_backtest_drift": drift_scorecard,
             "real_money_order_tickets": real_money_tickets,
+            "tokocrypto_unsupported_symbols": sorted(tko_unsupp_syms) if tko_unsupp_syms is not None else ["ZEC"],
             "near_breakout_radar": near_breakout_radar,
             "macro_countdown": macro_countdown,
             "stand_aside": stand_aside_info,
@@ -10250,6 +10298,7 @@ def run_scan(
             near_breakout_radar=near_breakout_radar,
             macro_countdown=macro_countdown,
             real_money_line=real_money_tg_line,
+            unsupported_symbols=tko_unsupp_syms,
         )
         paper_wallet["last_notified_net_equity_usd"] = float(
             paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))

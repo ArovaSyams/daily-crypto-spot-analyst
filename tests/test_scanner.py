@@ -5117,6 +5117,74 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertEqual(rec3["net_contributed_idr"], 56892)
             self.assertEqual(rec3["net_profit_idr"], 0)
 
+    def test_v1210_tokocrypto_zec_auto_substitute_tickets_telegram_and_dashboard(self):
+        import ops_analytics
+        import web_dashboard
+
+        cands_with_zec_first = [
+            {"symbol": "ZEC", "price": 50.0, "chandelier_stop_price": 45.0, "donchian_breakout_pct": 4.2, "cmf_20d": 0.14},
+            {"symbol": "SOL", "price": 150.0, "chandelier_stop_price": 135.0, "donchian_breakout_pct": 3.1, "cmf_20d": 0.10},
+            {"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.7, "donchian_breakout_pct": 2.5, "cmf_20d": 0.08},
+        ]
+
+        # 1. Stage 1 (<$100): ZEC at #1 is automatically bypassed so SOL gets promoted to #1 BUY READY (35%)!
+        t_s1 = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands_with_zec_first,
+            capital_usd=30.0,
+            usd_to_idr=16000.0,
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertEqual([t["symbol"] for t in t_s1], ["SOL", "NEAR", "ZEC"])
+        self.assertEqual(t_s1[0]["tokocrypto_status"], "READY")
+        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 10.50, places=2)
+        self.assertEqual(t_s1[0]["substituted_from"], "ZEC")
+        self.assertIn("Pengganti ZEC", t_s1[0]["tokocrypto_note"])
+        self.assertEqual(t_s1[1]["tokocrypto_status"], "SKIP_FOKUS_1")
+        self.assertEqual(t_s1[2]["tokocrypto_status"], "UNSUPPORTED_USDT")
+        self.assertEqual(t_s1[2]["buy_now_usd"], 0.0)
+        self.assertEqual(t_s1[2]["replaced_by"], "SOL")
+        self.assertIn("diganti SOL/USDT", t_s1[2]["tokocrypto_note"])
+
+        # 2. Stage 2 ($250): both SOL & NEAR become READY, while ZEC remains trailing non-buyable
+        t_s2 = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands_with_zec_first,
+            capital_usd=250.0,
+            usd_to_idr=16000.0,
+            config=ms.DEFAULT_CONFIG,
+        )
+        self.assertEqual([t["tokocrypto_status"] for t in t_s2], ["READY", "READY", "UNSUPPORTED_USDT"])
+        self.assertEqual(t_s2[0]["substituted_from"], "ZEC")
+        self.assertGreater(t_s2[1]["buy_now_usd"], 40.0)
+
+        # 3. Telegram formatter shows Non-Tokocrypto tag on ZEC and surfaces #3 Tokocrypto replacement NEAR
+        tg_html, plain_txt = ms._format_telegram_html(
+            now_str="2026-12-11T08:00:00+03:00",
+            macro_status={"regime": "BULL_SPOT_SCAN", "fng_value": 55, "btc_above_ema50": True},
+            stand_aside_info={"active": False},
+            top3=[],
+            radar_alerts=[],
+            paper_summary={"initial_balance_usd": 10000.0, "total_equity_usd": 10000.0, "cash_balance_usd": 10000.0, "total_roi_pct": 0.0},
+            trend_top3=cands_with_zec_first,
+            unsupported_symbols={"ZEC"},
+        )
+        self.assertIn("Non-Tokocrypto _USDT", tg_html)
+        self.assertIn("Pengganti Tokocrypto _USDT:", tg_html)
+        self.assertIn("NEAR", tg_html)
+        self.assertIn("Pengganti Tokocrypto: NEAR", plain_txt)
+
+        # 4. Dashboard JSON embeds unsupported_symbols & JS handles Pengganti + Diganti chips
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            out_html = web_dashboard.generate_web_dashboard(
+                base_dir=td,
+                output_path=td / "dash.html",
+                order_tickets=t_s1,
+            )
+            txt = out_html.read_text(encoding="utf-8")
+            self.assertIn("unsupported_symbols", txt)
+            self.assertIn("Pengganti", txt)
+            self.assertIn("Diganti", txt)
+
 
 if __name__ == "__main__":
     unittest.main()
