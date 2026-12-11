@@ -5284,6 +5284,123 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("Universe Health", html_txt)
             self.assertIn("FREEZE_ENTRY", html_txt)
 
+    def test_v1210_monthly_catchup_trigger_auto_universe_update_and_telegram(self):
+        import discover_candidates as dc
+        import json
+        from datetime import date
+
+        # 1. Catch-up monthly trigger: laptop off on Dec 1 -> catches up on Dec 5, then stops on Dec 6
+        cfg = {**ms.DEFAULT_CONFIG, "run_monthly_discovery_on_day": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            h_p = td / "scans_history.jsonl"
+            j_p = td / "trade_journal.jsonl"
+            d_p = td / "discovery_latest.json"
+            h_p.write_text('{"date":"2026-11-30"}\n', encoding="utf-8")
+            d_p.write_text(json.dumps({"generated_at": "2026-11-01T08:00:00+03:00", "evaluated_count": 5}), encoding="utf-8")
+
+            ok_dec5, reason_dec5 = ms.needs_bootstrap_discovery(
+                date(2026, 12, 5), {"positions": []}, cfg, history_path=h_p, journal_path=j_p, discovery_path=d_p
+            )
+            self.assertTrue(ok_dec5)
+            self.assertIn("2026-12", reason_dec5)
+
+            # Once run on Dec 5, Dec 6 does NOT re-trigger
+            d_p.write_text(json.dumps({"generated_at": "2026-12-05T08:00:00+03:00", "evaluated_count": 5}), encoding="utf-8")
+            ok_dec6, _ = ms.needs_bootstrap_discovery(
+                date(2026, 12, 6), {"positions": []}, cfg, history_path=h_p, journal_path=j_p, discovery_path=d_p
+            )
+            self.assertFalse(ok_dec6)
+
+            # 2. apply_auto_universe_update: adds Top-100 winner, prunes >#125 non-open, protects open >#125, keeps #115 buffer
+            cur_u = [
+                {"symbol": "BTC", "name": "Bitcoin", "coingecko_id": "bitcoin", "binance_symbol": "BTCUSDT", "benchmark": True},
+                {"symbol": "ETH", "name": "Ethereum", "coingecko_id": "ethereum", "binance_symbol": "ETHUSDT", "benchmark": True},
+                {"symbol": "SOL", "name": "Solana", "coingecko_id": "solana", "binance_symbol": "SOLUSDT", "benchmark": False},
+                {"symbol": "BUF", "name": "BufferCoin", "coingecko_id": "buffercoin", "binance_symbol": "BUFUSDT", "benchmark": False},
+                {"symbol": "OLD1", "name": "DroppedFree", "coingecko_id": "dropped-free", "binance_symbol": "OLD1USDT", "benchmark": False},
+                {"symbol": "OLD2", "name": "DroppedOpen", "coingecko_id": "dropped-open", "binance_symbol": "OLD2USDT", "benchmark": False},
+            ]
+            top125_mock = [
+                {"symbol": "BTC", "id": "bitcoin", "market_cap_rank": 1},
+                {"symbol": "ETH", "id": "ethereum", "market_cap_rank": 2},
+                {"symbol": "SOL", "id": "solana", "market_cap_rank": 6},
+                {"symbol": "NEW1", "id": "new-winner", "market_cap_rank": 55},
+                {"symbol": "BUF", "id": "buffercoin", "market_cap_rank": 115},
+            ] + [{"symbol": f"FIL{i}", "id": f"filler-{i}", "market_cap_rank": i + 10} for i in range(60)]
+
+            eval_cands = [
+                {
+                    "symbol": "NEW1",
+                    "name": "New Winner",
+                    "coingecko_id": "new-winner",
+                    "binance_symbol": "NEW1USDT",
+                    "market_cap_rank": 55,
+                    "discovery_score": 76.5,
+                    "bt_expectancy_pct": 4.2,
+                    "bt_win_rate_pct": 54.0,
+                    "history_bars_1d": 800,
+                },
+                {
+                    "symbol": "WEAK",
+                    "name": "Weak Coin",
+                    "coingecko_id": "weak-coin",
+                    "binance_symbol": "WEAKUSDT",
+                    "market_cap_rank": 80,
+                    "discovery_score": 52.0,
+                    "bt_expectancy_pct": 1.0,
+                    "history_bars_1d": 500,
+                },
+            ]
+            wl_mock = {"positions": [{"symbol": "OLD2", "status": "ACTIVE_DCA", "closed_at": None}]}
+            reg_p = td / "universe_registry.json"
+            upd = dc.apply_auto_universe_update(
+                current_universe=cur_u,
+                evaluated_candidates=eval_cands,
+                top125_coins=top125_mock,
+                watchlist=wl_mock,
+                config=cfg,
+                tokocrypto_supported={"NEW1", "SOL"},
+                registry_path=reg_p,
+                now_str="2026-12-05T08:00:00+03:00",
+                dry_run=False,
+            )
+            self.assertEqual([a["symbol"] for a in upd["added"]], ["NEW1"])
+            self.assertTrue(upd["added"][0]["tokocrypto_supported"])
+            self.assertEqual([p["symbol"] for p in upd["pruned"]], ["OLD1"])
+            self.assertEqual(upd["kept_protected_open"], ["OLD2"])
+            self.assertEqual(upd["universe_count_before"], 6)
+            self.assertEqual(upd["universe_count_after"], 6)
+            self.assertTrue(reg_p.exists())
+
+            # Reload test into ms.UNIVERSE safely with cleanup
+            orig_univ = list(ms.UNIVERSE)
+            try:
+                ms.reload_universe(reg_p)
+                syms_reloaded = [u["symbol"] for u in ms.UNIVERSE]
+                self.assertIn("NEW1", syms_reloaded)
+                self.assertIn("BUF", syms_reloaded)
+                self.assertIn("OLD2", syms_reloaded)
+                self.assertNotIn("OLD1", syms_reloaded)
+            finally:
+                ms.UNIVERSE[:] = orig_univ
+
+            # 3. Telegram monthly discovery briefing contains clear summary
+            tg_msg = ms.format_monthly_discovery_telegram(
+                {
+                    "reason": "Jadwal screening bulanan rutin (2026-12)",
+                    "evaluated_count": 12,
+                    "excluded_count": 65,
+                    "universe_update": upd,
+                    "top_candidates": [{"symbol": "WEAK", "rank": 80, "score": 52.0}],
+                }
+            )
+            self.assertIn("NEW1", tg_msg)
+            self.assertIn("OLD1", tg_msg)
+            self.assertIn("OLD2", tg_msg)
+            self.assertIn("+1", tg_msg)
+            self.assertIn("-1", tg_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

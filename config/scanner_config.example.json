@@ -80,6 +80,10 @@
   "stagnation_alert_days": 45,
   "daily_schedule_time_local": "07:05",
   "run_monthly_discovery_on_day": 1,
+  "auto_update_universe_enabled": true,
+  "auto_universe_min_score": 65.0,
+  "auto_universe_max_size": 35,
+  "auto_universe_prune_rank": 125,
   "notifications": {
     "enabled": false,
     "telegram_bot_token": "",

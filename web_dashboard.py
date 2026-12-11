@@ -52,6 +52,7 @@ def generate_web_dashboard(
     stress = _load_json_safe(root / "data" / "stress_test_latest.json", {})
     guard = _load_json_safe(root / "data" / "intraday_guard_latest.json", {})
     uh_file = _load_json_safe(root / "data" / "universe_health_latest.json", {})
+    disc_file = _load_json_safe(root / "data" / "discovery_latest.json", {})
     real_wallet = _load_json_safe(root / "state" / "real_money_wallet.json", {})
     cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
 
@@ -452,6 +453,31 @@ def generate_web_dashboard(
         )
     else:
         universe_health_html = '<div class="empty-glass">Audit kesehatan UNIVERSE akan terisi otomatis pada scan harian berikutnya.</div>'
+
+    # Monthly Auto-Universe Rebalance Summary Strip
+    disc_upd = disc_file.get("universe_update") or {}
+    disc_gen = str(disc_file.get("generated_at") or "")[:10] or "—"
+    if disc_upd:
+        u_bef = int(disc_upd.get("universe_count_before") or 0)
+        u_aft = int(disc_upd.get("universe_count_after") or 0)
+        u_add = disc_upd.get("added") or []
+        u_prn = disc_upd.get("pruned") or []
+        add_txt = ", ".join(f"{a.get('symbol')}(#{a.get('rank')})" for a in u_add) if u_add else "0 koin baru"
+        prn_txt = ", ".join(str(p.get("symbol")) for p in u_prn) if u_prn else "0 koin keluar"
+        monthly_rebal_html = (
+            f'<div class="verdict-banner" style="margin-bottom:12px">'
+            f'🔄 <b>Auto-Universe Bulanan ({html.escape(disc_gen)}):</b> '
+            f'<code>{u_bef} → {u_aft} koin</code> · '
+            f'<span class="pos"><b>+{len(u_add)} Masuk</b></span> ({html.escape(add_txt)}) · '
+            f'<span class="neg"><b>-{len(u_prn)} Keluar</b></span> ({html.escape(prn_txt)})'
+            f'</div>'
+        )
+    else:
+        monthly_rebal_html = (
+            f'<div class="card-sub" style="margin-bottom:10px">'
+            f'🔄 <b>Auto-Universe Bulanan:</b> Aktif otomatis setiap awal bulan (catch-up ≥ tgl {int(cfg.get("run_monthly_discovery_on_day", 1))}) · Scan terakhir: <code>{html.escape(disc_gen)}</code>'
+            f'</div>'
+        )
 
     # Header/meta values
     ver_str = html.escape(str(cfg.get("version") or "12.10.0"))
@@ -1220,6 +1246,7 @@ def generate_web_dashboard(
           <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span>
         </div>
         <div class="card-sub" style="margin-bottom:12px">Memantau status Binance Spot, keutuhan data 1D, kolaps volume 24H (&lt;$1M), &amp; keluar Top-150 CoinGecko. Koin bermasalah otomatis ditandai <code>FREEZE_ENTRY</code> (posisi terbuka tetap dikawal SL/Chandelier).</div>
+        {monthly_rebal_html}
         <div class="tbl-wrap">{universe_health_html}</div>
       </div>
     </section>

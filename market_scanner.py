@@ -37,6 +37,7 @@ DATA_DIR = BASE_DIR / "data"
 REPORTS_DIR = BASE_DIR / "reports"
 HISTORY_DIR = BASE_DIR / "history"
 CONFIG_PATH = CONFIG_DIR / "scanner_config.json"
+UNIVERSE_REGISTRY_PATH = CONFIG_DIR / "universe_registry.json"
 WATCHLIST_PATH = STATE_DIR / "watchlist_state.json"
 PAPER_WALLET_PATH = STATE_DIR / "paper_wallet.json"
 MACRO_CALENDAR_PATH = CONFIG_DIR / "macro_calendar.json"
@@ -136,6 +137,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "stagnation_alert_days": 45,
     "daily_schedule_time_local": "07:05",
     "run_monthly_discovery_on_day": 1,
+    "auto_update_universe_enabled": True,
+    "auto_universe_min_score": 65.0,
+    "auto_universe_max_size": 35,
+    "auto_universe_prune_rank": 125,
     "notifications": {
         "enabled": False,
         "telegram_bot_token": "",
@@ -519,6 +524,8 @@ UNIVERSE: list[dict[str, Any]] = [
     },
 ]
 
+CORE_UNIVERSE: list[dict[str, Any]] = [dict(u) for u in UNIVERSE]
+
 
 def atomic_write_text(path: Path, content: str) -> None:
     """Write text atomically via a process/thread-unique temporary file and os.replace."""
@@ -569,6 +576,55 @@ def save_json(path: Path, data: Any, backup: bool | None = None) -> None:
 def save_cache_json(path: Path, data: Any) -> None:
     """Write compact cache JSON atomically without indentation whitespace."""
     atomic_write_text(path, json.dumps(data, separators=(",", ":"), ensure_ascii=False))
+
+
+def reload_universe(registry_path: Path | None = None) -> list[dict[str, Any]]:
+    """Reload active UNIVERSE in-place from config/universe_registry.json (always preserving BTC/ETH benchmarks)."""
+    reg_path = registry_path or UNIVERSE_REGISTRY_PATH
+    if not reg_path.exists():
+        return UNIVERSE
+    raw = load_json(reg_path, {})
+    rows = raw.get("assets") if isinstance(raw, dict) else (raw if isinstance(raw, list) else None)
+    if not isinstance(rows, list) or len(rows) < 2:
+        return UNIVERSE
+
+    cleaned: list[dict[str, Any]] = []
+    seen_syms: set[str] = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        sym = str(item.get("symbol") or "").upper().strip()
+        cid = str(item.get("coingecko_id") or "").lower().strip()
+        if not sym or not cid or sym in seen_syms:
+            continue
+        seen_syms.add(sym)
+        entry = dict(item)
+        entry["symbol"] = sym
+        entry["coingecko_id"] = cid
+        entry["binance_symbol"] = str(entry.get("binance_symbol") or f"{sym}USDT").upper().strip()
+        entry.setdefault("name", sym)
+        entry.setdefault("category", "Layer 1 / Utility")
+        entry.setdefault("shariah_tier", "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT")
+        entry.setdefault("llama_chain_names", [])
+        entry.setdefault("llama_fee_slugs", [])
+        entry.setdefault("github_repo", "")
+        entry["benchmark"] = bool(entry.get("benchmark", sym in {"BTC", "ETH"}))
+        entry.setdefault("shariah_note", "Auto-added via Monthly Top-100 Discovery pre-filter.")
+        cleaned.append(entry)
+
+    # Always guarantee core BTC & ETH benchmarks exist
+    core_by_sym = {u["symbol"].upper(): dict(u) for u in CORE_UNIVERSE}
+    for bsym in ("BTC", "ETH"):
+        if bsym not in seen_syms and bsym in core_by_sym:
+            cleaned.insert(0, core_by_sym[bsym])
+            seen_syms.add(bsym)
+
+    if len(cleaned) >= 2:
+        UNIVERSE[:] = cleaned
+    return UNIVERSE
+
+
+reload_universe()
 
 
 def load_scanner_config() -> dict[str, Any]:
@@ -7351,11 +7407,11 @@ def needs_bootstrap_discovery(
         return True, "discovery_latest.json belum tersedia — membangun baseline kandidat Top-100"
 
     sched_day = int(config.get("run_monthly_discovery_on_day", 1))
-    if today.day == sched_day:
+    if today.day >= sched_day:
         existing_disc = load_json(d_path, {})
         gen_at = str(existing_disc.get("generated_at") or "")
-        if gen_at[:10] != today.isoformat():
-            return True, f"Jadwal screening bulanan rutin (tanggal {sched_day})"
+        if gen_at[:7] != today.strftime("%Y-%m"):
+            return True, f"Jadwal screening bulanan rutin ({today.strftime('%Y-%m')}, auto catch-up >= tgl {sched_day})"
 
     return False, ""
 
@@ -7412,8 +7468,10 @@ def maybe_run_bootstrap_discovery(
             "status": status_tag,
             "reason": reason,
             "evaluated_count": int(disc_data.get("evaluated_count") or 0),
+            "excluded_count": int(disc_data.get("excluded_count") or 0),
             "top_candidates": top_cands,
             "universe_drift": disc_data.get("universe_drift") or {},
+            "universe_update": disc_data.get("universe_update") or {},
             "error": err_snip if proc.returncode != 0 else "",
         }
     except Exception as exc:
@@ -9466,6 +9524,64 @@ def _send_telegram_photo(tg_token: str, tg_chat: str, png_bytes: bytes, caption:
         pass
 
 
+def format_monthly_discovery_telegram(
+    discovery_status: dict[str, Any],
+    version: str = SCANNER_VERSION,
+) -> str:
+    """Format rich Telegram HTML briefing summarizing Monthly Top-100 Discovery & Auto-Universe Rebalance."""
+    e = html.escape
+    upd = discovery_status.get("universe_update") or {}
+    added = upd.get("added") or []
+    pruned = upd.get("pruned") or []
+    protected = upd.get("kept_protected_open") or []
+    before_n = int(upd.get("universe_count_before") or len(UNIVERSE))
+    after_n = int(upd.get("universe_count_after") or len(UNIVERSE))
+    eval_n = int(discovery_status.get("evaluated_count") or 0)
+    excl_n = int(discovery_status.get("excluded_count") or 0)
+    reason = str(discovery_status.get("reason") or "Monthly Top-100 Discovery")
+
+    lines = [
+        f"🔄 <b>MONTHLY TOP-100 DISCOVERY &amp; AUTO-UNIVERSE — v{e(version)}</b>",
+        f"<i>{e(reason)}</i>",
+        "",
+        "<blockquote>",
+        f"📊 <b>Ringkasan Scan Top-100:</b> <code>{eval_n}</code> lolos evaluasi • <code>{excl_n}</code> tersaring (stablecoin/meme/ribawi/non-spot)",
+        f"🌐 <b>Total UNIVERSE:</b> <code>{before_n}</code> → <b>{after_n}</b> koin (<code>+{len(added)}</code> masuk / <code>-{len(pruned)}</code> keluar)",
+    ]
+    if added:
+        lines.append("")
+        lines.append(f"✅ <b>Koin Baru Masuk UNIVERSE ({len(added)}):</b>")
+        for a in added[:6]:
+            tko_s = "✅ TKO" if a.get("tokocrypto_supported") else "⚠️ Non-TKO"
+            ev_v = a.get("bt_expectancy_pct")
+            ev_s = f" · EV {float(ev_v):+.1f}%" if ev_v is not None else ""
+            lines.append(
+                f"   • <b>{e(str(a.get('symbol')))}</b> (#{a.get('rank')}) — Skor <code>{a.get('discovery_score')}/100</code>{e(ev_s)} · {tko_s}"
+            )
+    else:
+        lines.append("✅ <b>Koin Baru Masuk:</b> 0 (belum ada kandidat baru yang melampaui ambang kualitas bulan ini)")
+
+    if pruned:
+        lines.append("")
+        lines.append(f"🧹 <b>Koin Keluar / Pruned ({len(pruned)}):</b>")
+        for p in pruned[:6]:
+            lines.append(f"   • <b>{e(str(p.get('symbol')))}</b> — {e(str(p.get('reason') or 'Jatuh di luar Top-125'))}")
+
+    if protected:
+        lines.append(f"🛡️ <b>Dilindungi (Posisi Masih Terbuka):</b> <code>{e(', '.join(protected))}</code>")
+
+    top_cands = discovery_status.get("top_candidates") or []
+    added_syms = {str(a.get("symbol") or "").upper() for a in added}
+    runners_up = [c for c in top_cands if str(c.get("symbol") or "").upper() not in added_syms][:3]
+    if runners_up:
+        ru_str = " | ".join(f"{c.get('symbol')}(#{c.get('rank')}, {c.get('score')}/100)" for c in runners_up)
+        lines.append(f"👀 <b>Cadangan Teratas:</b> {e(ru_str)}")
+
+    lines.append("</blockquote>")
+    lines.append("<i>Detail lengkap tersimpan di reports/DISCOVERY_RADAR.md &amp; config/universe_registry.json.</i>")
+    return "\n".join(lines)
+
+
 def dispatch_notifications(
     config: dict[str, Any],
     now_str: str,
@@ -9659,6 +9775,8 @@ def run_scan(
         auto_discovery_override=auto_discovery_override,
         force=trigger_discovery,
     )
+    if discovery_status.get("triggered") and discovery_status.get("status") == "OK":
+        reload_universe()
 
     all_ids = [u["coingecko_id"] for u in UNIVERSE]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -9856,9 +9974,15 @@ def run_scan(
 
     if discovery_status.get("triggered"):
         top_disc_syms = ", ".join(str(x.get("symbol")) for x in (discovery_status.get("top_candidates") or [])[:5])
+        upd_d = discovery_status.get("universe_update") or {}
+        upd_tag = ""
+        if upd_d:
+            add_n = len(upd_d.get("added") or [])
+            prn_n = len(upd_d.get("pruned") or [])
+            upd_tag = f" | Auto-Universe: +{add_n} masuk / -{prn_n} keluar (Total {upd_d.get('universe_count_after', len(UNIVERSE))} koin)"
         radar_alerts.insert(
             0,
-            f"[BOOTSTRAP DISCOVERY TRIGGERED] {discovery_status.get('reason')} | Status: `{discovery_status.get('status')}` | Top Candidates: `{top_disc_syms or 'None'}` (Lihat reports/DISCOVERY_RADAR.md).",
+            f"[BOOTSTRAP DISCOVERY TRIGGERED] {discovery_status.get('reason')} | Status: `{discovery_status.get('status')}`{upd_tag} | Top Candidates: `{top_disc_syms or 'None'}` (Lihat reports/DISCOVERY_RADAR.md).",
         )
 
     tradable_univ_count = sum(1 for u in UNIVERSE if not u.get("benchmark"))
@@ -10249,6 +10373,17 @@ def run_scan(
             )
         except Exception as exc:
             warnings.append(f"[WEB DASHBOARD WARNING] {exc}")
+
+        if discovery_status.get("triggered") and discovery_status.get("status") == "OK":
+            try:
+                notif_d = config.get("notifications") or {}
+                tg_tok_d = os.environ.get("TELEGRAM_BOT_TOKEN") or notif_d.get("telegram_bot_token") or ""
+                tg_cid_d = os.environ.get("TELEGRAM_CHAT_ID") or notif_d.get("telegram_chat_id") or ""
+                if (notif_d.get("enabled") or (tg_tok_d and tg_cid_d)) and tg_tok_d and tg_cid_d:
+                    disc_tg_msg = format_monthly_discovery_telegram(discovery_status, version=SCANNER_VERSION)
+                    _send_telegram_message(str(tg_tok_d), str(tg_cid_d), disc_tg_msg)
+            except Exception as exc:
+                warnings.append(f"[MONTHLY DISCOVERY TELEGRAM WARNING] {exc}")
 
         if today.weekday() == int(config.get("weekly_report_weekday", DEFAULT_CONFIG["weekly_report_weekday"])):
             try:
