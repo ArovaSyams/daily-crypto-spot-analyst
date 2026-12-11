@@ -3522,7 +3522,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
 
         bt = ms.run_portfolio_walk_forward_backtest(
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0), "LINK": _mk(15.0, 2.5)},
-            config=legacy_cb_cfg,
+            config={**legacy_cb_cfg, "dip_sleeve_max_slots": 2},
         )
         self.assertIn("Rolling-90D DD CB -10.0%", bt["execution_model"])
         self.assertIsInstance(bt.get("entry_regime_breakdown"), dict)
@@ -3998,7 +3998,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Tri-Engine (6T+2M+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + SharpeMomRot + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
+        self.assertIn("Dual-Engine (6T+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
 
@@ -4112,10 +4112,17 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"symbol": "ICP", "benchmark": False, "price": 12.0, "ema50_1d": 10.0, "atr_14": 0.6, "ret_28d_pct": 18.0, "sharpe_mom_28d": 1.2},
             {"symbol": "LINK", "benchmark": False, "price": 14.0, "ema50_1d": 15.0, "atr_14": 0.7, "ret_28d_pct": 12.0, "sharpe_mom_28d": 0.9},
         ]
-        keep_bull, ranked_bull = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": True})
+        # v12.10.0 default: MOM_ROTATION is disabled (Pure Trend-Breakout 6T+0M)
+        self.assertFalse(ms.DEFAULT_CONFIG["mom_rotation_enabled"])
+        keep_def, ranked_def = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": True})
+        self.assertEqual((keep_def, ranked_def), (set(), []))
+
+        # When explicitly enabled, Momentum Rotation ranking stays gated on BTC > EMA50
+        mom_cfg = {**ms.DEFAULT_CONFIG, "mom_rotation_enabled": True}
+        keep_bull, ranked_bull = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": True}, config=mom_cfg)
         self.assertEqual([a["symbol"] for a in ranked_bull], ["SOL", "ICP"])
         self.assertIn("SOL", keep_bull)
-        keep_bear, ranked_bear = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": False})
+        keep_bear, ranked_bear = ms.evaluate_momentum_rotation_candidates(cands, {"btc_above_ema50": False}, config=mom_cfg)
         self.assertEqual(ranked_bear, [])
         self.assertEqual(keep_bear, set())
 

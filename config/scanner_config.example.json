@@ -1,5 +1,5 @@
 {
-  "version": "12.9.0",
+  "version": "12.10.0",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 2,
   "dca_freeze_on_macro_block": true,
@@ -12,7 +12,7 @@
   "winner_pyramiding_enabled": true,
   "pyramid_add_pct": 0.5,
   "pyramid_min_atr_gain": 1.5,
-  "mom_rotation_enabled": true,
+  "mom_rotation_enabled": false,
   "mom_rotation_max_slots": 2,
   "mom_rotation_alloc_pct": 14.0,
   "mom_rotation_rebalance_days": 7,

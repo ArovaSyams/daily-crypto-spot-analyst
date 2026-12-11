@@ -49,7 +49,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.9.0"
+SCANNER_VERSION = "12.10.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -68,7 +68,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "winner_pyramiding_enabled": True,
     "pyramid_add_pct": 0.50,
     "pyramid_min_atr_gain": 1.5,
-    "mom_rotation_enabled": True,
+    "mom_rotation_enabled": False,
     "mom_rotation_max_slots": 2,
     "mom_rotation_alloc_pct": 14.0,
     "mom_rotation_rebalance_days": 7,
@@ -4800,7 +4800,10 @@ def evaluate_momentum_rotation_candidates(
 ) -> tuple[set[str], list[dict[str, Any]]]:
     """Rank Sleeve 3 (Weekly Sharpe-Momentum 28D Rotation) leaders gated on BTC > EMA50 & non-crash macro."""
     cfg = config or DEFAULT_CONFIG
-    if not (bool(cfg.get("dual_engine_enabled", True)) and bool(cfg.get("mom_rotation_enabled", True))):
+    if not (
+        bool(cfg.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+        and bool(cfg.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"]))
+    ):
         return set(), []
     if (
         macro_status.get("macro_blackout")
