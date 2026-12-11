@@ -5185,6 +5185,105 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("Pengganti", txt)
             self.assertIn("Diganti", txt)
 
+    def test_v1210_universe_health_freeze_guard_and_live_edge_health_dashboard(self):
+        import html
+        import json
+        import ops_analytics
+        import web_dashboard
+        from datetime import date
+
+        # 1. Universe Health Guard flags FREEZE_ENTRY on delisted/BREAK status, <$1M volume, or rank >150,
+        #    WATCH on rank 101..150, and blocks new entries in both Trend & Dip eligibility gates.
+        sample_assets = [
+            {"symbol": "BTC", "benchmark": True, "price": 90000.0},
+            {"symbol": "SOL", "binance_symbol": "SOLUSDT", "benchmark": False, "price": 150.0, "volume_24h": 500_000_000.0, "market_cap_rank": 6, "donchian_breakout_bull": True, "kaufman_er_20": 0.45, "chandelier_stop_price": 135.0},
+            {"symbol": "BAD1", "binance_symbol": "BAD1USDT", "benchmark": False, "price": 1.0, "volume_24h": 5_000_000.0, "market_cap_rank": 90, "donchian_breakout_bull": True, "kaufman_er_20": 0.45, "chandelier_stop_price": 0.8},
+            {"symbol": "BAD2", "binance_symbol": "BAD2USDT", "benchmark": False, "price": 2.0, "volume_24h": 400_000.0, "market_cap_rank": 165},
+            {"symbol": "DRIFT", "binance_symbol": "DRIFTUSDT", "benchmark": False, "price": 3.0, "volume_24h": 20_000_000.0, "market_cap_rank": 120},
+        ]
+        spot_map = {
+            "SOLUSDT": "TRADING",
+            "BAD1USDT": "BREAK",
+            "BAD2USDT": "TRADING",
+            "DRIFTUSDT": "TRADING",
+            "ETHUSDT": "TRADING",
+            "XRPUSDT": "TRADING",
+        }
+        uh = ops_analytics.audit_universe_health(sample_assets, spot_statuses=spot_map, today=date(2026, 12, 11))
+        self.assertEqual(uh["total_audited"], 4)
+        self.assertEqual(uh["healthy_count"], 1)
+        self.assertEqual(uh["watch_count"], 1)
+        self.assertEqual(uh["freeze_count"], 2)
+        self.assertEqual(set(uh["frozen_symbols"]), {"BAD1", "BAD2"})
+        self.assertEqual(uh["watch_symbols"], ["DRIFT"])
+
+        # Trend eligibility blocks FREEZE_ENTRY even with valid Donchian breakout & ER20
+        tr_ok = ms.evaluate_trend_breakout_eligibility(sample_assets[1], {})
+        tr_blk = ms.evaluate_trend_breakout_eligibility(sample_assets[2], {})
+        self.assertTrue(tr_ok["trend_eligible"])
+        self.assertFalse(tr_blk["trend_eligible"])
+        self.assertTrue(any("FREEZE_ENTRY" in r for r in tr_blk["trend_reject_reasons"]))
+
+        # 2. Live Edge Health computes GREEN, AMBER, and RED cleanly across trade regimes
+        stress_ref = {"monte_carlo_1000x": {"max_dd_p5_worst_pct": -35.0, "prob_profit_pct": 100.0}}
+        pw_green = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [{"date": f"2026-11-{i+1:02d}", "equity_usd": 10000.0 + i * 120.0} for i in range(20)],
+            "trade_history": (
+                [{"action": "TRAIL_EXIT", "pnl_usd": 250.0, "slippage_bps": 8.0} for _ in range(10)]
+                + [{"action": "SL_CLOSE", "pnl_usd": -80.0, "slippage_bps": 9.0} for _ in range(10)]
+            ),
+        }
+        dr_green = ops_analytics.compute_live_vs_backtest_drift(
+            pw_green, {"win_rate_pct": 33.0, "max_drawdown_pct": -30.0}, config=ms.DEFAULT_CONFIG, stress_summary=stress_ref
+        )
+        self.assertEqual(dr_green["edge_health"]["status"], "GREEN")
+        self.assertGreater(dr_green["edge_health"]["recent_profit_factor"], 2.0)
+
+        pw_red = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [{"date": "2026-11-01", "equity_usd": 10000.0}, {"date": "2026-12-01", "equity_usd": 6200.0}],
+            "trade_history": (
+                [{"action": "TRAIL_EXIT", "pnl_usd": 60.0, "slippage_bps": 40.0} for _ in range(4)]
+                + [{"action": "SL_CLOSE", "pnl_usd": -220.0, "slippage_bps": 42.0} for _ in range(18)]
+            ),
+        }
+        dr_red = ops_analytics.compute_live_vs_backtest_drift(
+            pw_red, {"win_rate_pct": 33.0, "max_drawdown_pct": -30.0}, config=ms.DEFAULT_CONFIG, stress_summary=stress_ref
+        )
+        self.assertEqual(dr_red["edge_health"]["status"], "RED")
+
+        # 3. Dashboard renders full macro event text without [:34] truncation, Edge Health, and Universe Health card
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "config").mkdir(parents=True)
+            (td / "data").mkdir(parents=True)
+            long_event_name = "FOMC Interest Rate Decision & Extended Monetary Policy Press Conference"
+            (td / "config" / "macro_calendar.json").write_text(
+                json.dumps({
+                    "blackout_days_before": 2,
+                    "warning_days_before": 7,
+                    "events": [{"date": "2099-05-01", "name": long_event_name, "severity": "HIGH"}],
+                }),
+                encoding="utf-8",
+            )
+            (td / "data" / "universe_health_latest.json").write_text(json.dumps(uh), encoding="utf-8")
+            (td / "config" / "scanner_config.json").write_text(
+                json.dumps({"version": "12.10.0", "mom_rotation_enabled": False, "dip_sleeve_max_slots": 0}),
+                encoding="utf-8",
+            )
+            out_html = web_dashboard.generate_web_dashboard(
+                base_dir=td,
+                output_path=td / "dash.html",
+                drift_info=dr_green,
+            )
+            html_txt = out_html.read_text(encoding="utf-8")
+            self.assertIn(html.escape(long_event_name), html_txt)
+            self.assertIn("Pure Trend-Breakout (6T+0M+0D)", html_txt)
+            self.assertIn("GREEN", html_txt)
+            self.assertIn("Universe Health", html_txt)
+            self.assertIn("FREEZE_ENTRY", html_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

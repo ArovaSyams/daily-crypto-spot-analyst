@@ -51,6 +51,7 @@ def generate_web_dashboard(
     bt = _load_json_safe(root / "data" / "portfolio_backtest_latest.json", {})
     stress = _load_json_safe(root / "data" / "stress_test_latest.json", {})
     guard = _load_json_safe(root / "data" / "intraday_guard_latest.json", {})
+    uh_file = _load_json_safe(root / "data" / "universe_health_latest.json", {})
     real_wallet = _load_json_safe(root / "state" / "real_money_wallet.json", {})
     cfg = _load_json_safe(root / "config" / "scanner_config.json", {})
 
@@ -121,9 +122,17 @@ def generate_web_dashboard(
         try:
             import ops_analytics
 
-            drift = ops_analytics.compute_live_vs_backtest_drift(wallet, bt, config=cfg)
+            drift = ops_analytics.compute_live_vs_backtest_drift(wallet, bt, config=cfg, stress_summary=stress)
         except Exception:
             drift = latest_scan.get("live_vs_backtest_drift") or {}
+    universe_health = latest_scan.get("universe_health") or uh_file or {}
+    if not universe_health and (latest_scan.get("assets") or []):
+        try:
+            import ops_analytics
+
+            universe_health = ops_analytics.audit_universe_health(latest_scan.get("assets") or [], config=cfg)
+        except Exception:
+            universe_health = {}
     bkp = backup_info if backup_info is not None else (latest_scan.get("state_backup") or {})
 
     # Near-Breakout Radar & Macro Event Countdown (always read fresh calendar so corrected event dates update live)
@@ -354,7 +363,7 @@ def generate_web_dashboard(
     if macro_cd:
         m0 = macro_cd[0]
         next_macro_lbl = str(m0.get("countdown_label") or "—")
-        next_macro_sub = f"{str(m0.get('name') or '')[:34]} ({m0.get('date')})"
+        next_macro_sub = f"{str(m0.get('name') or '')} ({m0.get('date')})"
         mc_rows = []
         for ev in macro_cd:
             st_m = str(ev.get("status") or "UPCOMING")
@@ -395,11 +404,78 @@ def generate_web_dashboard(
           </tbody>
         </table>"""
 
+    # Universe Health & Delisting Guard HTML
+    uh_total = int(universe_health.get("total_audited") or 0)
+    uh_healthy = int(universe_health.get("healthy_count") or 0)
+    uh_watch = int(universe_health.get("watch_count") or 0)
+    uh_freeze = int(universe_health.get("freeze_count") or 0)
+    uh_frozen_list = universe_health.get("frozen_symbols") or []
+    if uh_freeze > 0:
+        uh_badge_cls = "chip-red"
+        uh_badge_txt = f"{uh_freeze} FREEZE_ENTRY"
+    elif uh_watch > 0:
+        uh_badge_cls = "chip-amber"
+        uh_badge_txt = f"{uh_healthy}/{uh_total} HEALTHY · {uh_watch} WATCH"
+    elif uh_total > 0:
+        uh_badge_cls = "chip-teal"
+        uh_badge_txt = f"{uh_healthy}/{uh_total} HEALTHY"
+    else:
+        uh_badge_cls = "chip-purple"
+        uh_badge_txt = "BELUM DIAUDIT"
+
+    uh_rows_html = []
+    for row in (universe_health.get("assets") or []):
+        st_u = str(row.get("status") or "HEALTHY")
+        u_cls = "chip-red" if st_u == "FREEZE_ENTRY" else ("chip-amber" if st_u == "WATCH" else "chip-teal")
+        rk_txt = f"#{row['market_cap_rank']}" if row.get("market_cap_rank") is not None else "—"
+        v_txt = f"${float(row['volume_24h_usd']) / 1e6:.1f}M" if row.get("volume_24h_usd") is not None else "—"
+        rs_txt = ", ".join(row.get("reasons") or []) or "Likuiditas, rank, dan status Binance Spot normal"
+        uh_rows_html.append(
+            f"<tr><td><b>{html.escape(str(row.get('symbol')))}</b></td>"
+            f"<td><span class=\"chip {u_cls}\">{html.escape(st_u)}</span></td>"
+            f"<td class=\"mono\">{html.escape(str(row.get('exchange_status') or 'UNKNOWN'))}</td>"
+            f"<td class=\"mono\">{rk_txt}</td>"
+            f"<td class=\"mono\">{v_txt}</td>"
+            f"<td class=\"card-sub\">{html.escape(rs_txt)}</td></tr>"
+        )
+    if uh_rows_html:
+        flagged_only = [r for r in (universe_health.get("assets") or []) if r.get("status") != "HEALTHY"]
+        uh_banner = (
+            f'<div class="verdict-banner">✅ <b>Semua {uh_total} koin UNIVERSE lolos Guard</b> — tidak ada indikasi delisting, volume kritis (&lt;$1M), atau keluar Top-150.</div>'
+            if not flagged_only
+            else f'<div class="alert-banner danger" style="margin-bottom:12px"><b>🛡️ {uh_freeze} FREEZE_ENTRY · {uh_watch} WATCH</b> — Entry baru dibekukan otomatis untuk koin bermasalah; posisi lama tetap dikawal SL/Chandelier.</div>'
+        )
+        universe_health_html = (
+            uh_banner
+            + "<table><thead><tr><th>Koin</th><th>Status Guard</th><th>Binance Spot</th><th>Rank CG</th><th>Vol 24H</th><th>Catatan Audit</th></tr></thead>"
+            + f"<tbody>{''.join(uh_rows_html)}</tbody></table>"
+        )
+    else:
+        universe_health_html = '<div class="empty-glass">Audit kesehatan UNIVERSE akan terisi otomatis pada scan harian berikutnya.</div>'
+
     # Header/meta values
-    ver_str = html.escape(str(cfg.get("version") or "12.9.0"))
+    ver_str = html.escape(str(cfg.get("version") or "12.10.0"))
     gen_ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     drift_status = html.escape(str(drift.get("status") or "EARLY_SAMPLE"))
     drift_notes = html.escape(" ".join(drift.get("notes") or ["Memantau keselarasan eksekusi live vs backtest."]))
+    eh = drift.get("edge_health") or {}
+    eh_status = str(eh.get("status") or drift.get("status") or "EARLY_SAMPLE")
+    eh_label = html.escape(str(eh.get("label") or eh_status))
+    eh_chip_cls = "chip-teal" if eh_status == "GREEN" else ("chip-red" if eh_status == "RED" else ("chip-amber" if eh_status == "AMBER" else "chip-purple"))
+    eh_win_trades = int(eh.get("recent_window_trades") or 0)
+    eh_pf_txt = f"{float(eh['recent_profit_factor']):.2f}" if eh.get("recent_profit_factor") is not None else "—"
+    eh_wr_txt = f"{float(eh['recent_win_rate_pct']):.1f}%" if eh.get("recent_win_rate_pct") is not None else "—"
+    eh_tail_txt = f"{float(eh['mc_p5_tail_dd_pct']):.2f}%" if eh.get("mc_p5_tail_dd_pct") is not None else "—"
+    eh_reasons = html.escape(" ".join(eh.get("reasons") or []))
+    mom_on_cfg = bool(cfg.get("mom_rotation_enabled", False))
+    dip_slots_cfg = int(cfg.get("dip_sleeve_max_slots", 0))
+    tr_slots_cfg = int(cfg.get("trend_sleeve_max_slots", 6))
+    mom_slots_cfg = int(cfg.get("mom_rotation_max_slots", 2)) if mom_on_cfg else 0
+    strat_mode_lbl = (
+        f"Pure Trend-Breakout ({tr_slots_cfg}T+0M+{dip_slots_cfg}D)"
+        if (mom_slots_cfg == 0 and dip_slots_cfg == 0)
+        else f"Multi-Sleeve ({tr_slots_cfg}T+{mom_slots_cfg}M+{dip_slots_cfg}D)"
+    )
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
     dyn_badge = "75% Bull" if eq_above_ema else "35% Defensive"
     dd_limit_pct = 35.0
@@ -903,12 +979,12 @@ def generate_web_dashboard(
             <span class="chip chip-teal mono">USDC {sc_txt}</span>
           </div>
 
-          <div class="mini-stat-box" style="cursor:pointer" onclick="switchView('radar')">
-            <div>
+          <div class="mini-stat-box" style="cursor:pointer;gap:10px" onclick="switchView('radar')">
+            <div style="min-width:0">
               <div style="font-size:0.78rem;font-weight:600">📅 Next Macro Event</div>
-              <div class="card-sub">{html.escape(next_macro_sub)}</div>
+              <div class="card-sub" style="line-height:1.35">{html.escape(next_macro_sub)}</div>
             </div>
-            <span class="chip {'chip-red' if 'H-0' in next_macro_lbl or 'H-1' in next_macro_lbl or 'H-2' in next_macro_lbl else 'chip-amber'}">{html.escape(next_macro_lbl)}</span>
+            <span class="chip {'chip-red' if 'H-0' in next_macro_lbl or 'H-1' in next_macro_lbl or 'H-2' in next_macro_lbl else 'chip-amber'}" style="white-space:nowrap;flex-shrink:0">{html.escape(next_macro_lbl)}</span>
           </div>
         </div>
       </div>
@@ -941,7 +1017,7 @@ def generate_web_dashboard(
       <div class="glass-card" style="padding:18px">
         <div class="card-head" style="margin-bottom:14px">
           <h2 class="card-title"><span class="icon-box">✨</span>System &amp; Strategy Overview</h2>
-          <span class="card-sub">Pure Trend-Momentum (6T+2M+0D) · BTC/ETH Trend · Breakeven 1.8×ATR</span>
+          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · Breakeven 1.8×ATR · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
         </div>
         <div class="goal-3">
           <div class="goal-card glow-teal">
@@ -966,12 +1042,12 @@ def generate_web_dashboard(
           </div>
           <div class="goal-card glow-amber" style="cursor:pointer" onclick="switchView('audit')">
             <div class="goal-top">
-              <div class="card-title" style="font-size:0.88rem"><span class="icon-box">🏆</span>8Y Institutional Resilience</div>
-              <span class="chip chip-teal">Passes</span>
+              <div class="card-title" style="font-size:0.88rem"><span class="icon-box">🏆</span>Live Edge &amp; 8Y Audit</div>
+              <span class="chip {eh_chip_cls}">{eh_label}</span>
             </div>
             <div class="goal-cols">
               <div><div class="goal-lbl">MC 1000× Profit</div><div class="goal-num mono pos">{mc_prob}%</div></div>
-              <div style="text-align:right"><div class="goal-lbl">Drift Status</div><div class="goal-num">{drift_status}</div></div>
+              <div style="text-align:right"><div class="goal-lbl">Rolling PF ({eh_win_trades}T)</div><div class="goal-num mono">{eh_pf_txt}</div></div>
             </div>
           </div>
         </div>
@@ -1022,17 +1098,18 @@ def generate_web_dashboard(
 
         <div class="glass-card">
           <div class="card-head">
-            <h2 class="card-title"><span class="icon-box">🔍</span>Live-vs-Backtest Drift Scorecard</h2>
-            <span class="chip chip-teal">{drift_status}</span>
+            <h2 class="card-title"><span class="icon-box">🔍</span>Live Edge Health &amp; Drift Scorecard</h2>
+            <span class="chip {eh_chip_cls}">{eh_label}</span>
           </div>
-          <p class="card-sub" style="margin:0 0 12px;line-height:1.5">{drift_notes}</p>
+          <p class="card-sub" style="margin:0 0 12px;line-height:1.5">{eh_reasons or drift_notes}</p>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th>Metrik</th><th>Virtual Live</th><th>Backtest 1500D</th></tr></thead>
+              <thead><tr><th>Metrik</th><th>Virtual Live</th><th>Benchmark / Batas 8Y</th></tr></thead>
               <tbody>
-                <tr><td>Win Rate</td><td class="mono">{drift.get('live_win_rate_pct', '—')}% ({drift.get('live_closed_trades', 0)} tr)</td><td class="mono">{drift.get('backtest_win_rate_pct', '—')}%</td></tr>
-                <tr><td>Avg Slippage</td><td class="mono">{drift.get('live_avg_slippage_bps', '—')} bps</td><td class="mono">{drift.get('backtest_entry_slippage_bps', 10.0)} bps</td></tr>
-                <tr><td>Max Drawdown</td><td class="mono">{drift.get('live_max_dd_pct', live_mdd):.2f}%</td><td class="mono">{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}%</td></tr>
+                <tr><td>Win Rate (All / {eh_win_trades}T)</td><td class="mono">{drift.get('live_win_rate_pct', '—')}% / {eh_wr_txt} ({drift.get('live_closed_trades', 0)} tr)</td><td class="mono">{drift.get('backtest_win_rate_pct', '—')}% (BT)</td></tr>
+                <tr><td>Rolling {eh_win_trades}T Profit Factor</td><td class="mono"><b>{eh_pf_txt}</b></td><td class="mono">&gt;= 1.20 sehat · &lt; 0.85 bahaya</td></tr>
+                <tr><td>Avg Slippage</td><td class="mono">{drift.get('live_avg_slippage_bps', '—')} bps</td><td class="mono">{drift.get('backtest_entry_slippage_bps', 10.0)} bps (BT)</td></tr>
+                <tr><td>Max Drawdown</td><td class="mono">{drift.get('live_max_dd_pct', live_mdd):.2f}%</td><td class="mono">{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}% (BT) · {eh_tail_txt} (MC P5)</td></tr>
               </tbody>
             </table>
           </div>
@@ -1135,6 +1212,15 @@ def generate_web_dashboard(
           <div class="card-sub" style="margin-bottom:12px">Sumber terverifikasi resmi BLS (`bls.gov`) &amp; The Fed (`federalreserve.gov`).</div>
           <div class="tbl-wrap">{macro_cd_html}</div>
         </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">🛡️</span>Universe Health &amp; Delisting Guard (Audit Mingguan Aset Aktif)</h2>
+          <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span>
+        </div>
+        <div class="card-sub" style="margin-bottom:12px">Memantau status Binance Spot, keutuhan data 1D, kolaps volume 24H (&lt;$1M), &amp; keluar Top-150 CoinGecko. Koin bermasalah otomatis ditandai <code>FREEZE_ENTRY</code> (posisi terbuka tetap dikawal SL/Chandelier).</div>
+        <div class="tbl-wrap">{universe_health_html}</div>
       </div>
     </section>
 

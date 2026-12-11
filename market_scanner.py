@@ -4748,6 +4748,8 @@ def evaluate_trade_eligibility(
         reasons.append(f"Abdi-Ranaldo 21D CHL Spread terlalu lebar ({ar_bps} bps >= {ar_cap} bps)")
     if asset.get("microstructure_gate_reject"):
         reasons.append(asset.get("microstructure_gate_reason") or "Gagal Microstructure Hard Gate")
+    if asset.get("universe_freeze_entry"):
+        reasons.append(f"Universe Health FREEZE_ENTRY: {asset.get('universe_freeze_reason') or 'aset dibekukan sementara'}")
 
     return {
         "trade_eligible": len(reasons) == 0,
@@ -4787,6 +4789,8 @@ def evaluate_trend_breakout_eligibility(
         reasons.append(f"Abdi-Ranaldo 21D CHL Spread terlalu lebar ({asset.get('ar_spread_21d_bps')} bps)")
     if asset.get("microstructure_gate_reject"):
         reasons.append(asset.get("microstructure_gate_reason") or "Gagal Microstructure Hard Gate")
+    if asset.get("universe_freeze_entry"):
+        reasons.append(f"Universe Health FREEZE_ENTRY: {asset.get('universe_freeze_reason') or 'aset dibekukan sementara'}")
     return {
         "trend_eligible": len(reasons) == 0,
         "trend_reject_reasons": reasons,
@@ -9266,6 +9270,7 @@ def _format_telegram_html(
         "[DCA FREEZE",
         "[WICK WARNING",
         "[MACRO RECOVERY SIGNAL",
+        "[UNIVERSE HEALTH FREEZE",
     )
     action_events = [a for a in (radar_alerts or []) if any(t in a for t in notable_tags)]
     if action_events:
@@ -9508,6 +9513,7 @@ def dispatch_notifications(
         or "[BOOTSTRAP DISCOVERY" in a
         or "[MACRO RECOVERY SIGNAL" in a
         or "[UNIVERSE DRIFT AUDIT" in a
+        or "[UNIVERSE HEALTH FREEZE" in a
     ]
     if notif.get("notify_on_state_transition_only") and not transitions:
         return
@@ -9752,6 +9758,23 @@ def run_scan(
     )
     macro_status["hmm_regime"] = hmm_info
     macro_status.update(calc_universe_market_breadth(assets))
+    universe_health: dict[str, Any] = {}
+    try:
+        import ops_analytics
+
+        spot_statuses = (
+            ops_analytics.fetch_binance_spot_status([u["binance_symbol"] for u in UNIVERSE if not u.get("benchmark")])
+            if not dry_run
+            else {}
+        )
+        universe_health = ops_analytics.audit_universe_health(
+            assets, spot_statuses=spot_statuses, config=config, today=today
+        )
+        if not dry_run:
+            save_json(DATA_DIR / "universe_health_latest.json", universe_health)
+    except Exception as exc:
+        warnings.append(f"[UNIVERSE HEALTH AUDIT WARNING] {exc}")
+
     for a in assets:
         a.update(evaluate_trade_eligibility(a, macro_status, config=config))
         a.update(evaluate_trend_breakout_eligibility(a, macro_status, config=config))
@@ -9797,6 +9820,14 @@ def run_scan(
         radar_alerts.insert(
             0,
             f"[UNIVERSE DRIFT AUDIT] {len(dropped_drift)} aset UNIVERSE keluar dari Top-100 CoinGecko: {dr_str} — tinjau reports/DISCOVERY_RADAR.md untuk rotasi pengganti.",
+        )
+
+    if universe_health.get("frozen_symbols"):
+        fr_rows = [r for r in (universe_health.get("assets") or []) if r.get("status") == "FREEZE_ENTRY"]
+        fr_desc = "; ".join(f"{r['symbol']} ({', '.join(r.get('reasons') or [])})" for r in fr_rows)
+        radar_alerts.insert(
+            0,
+            f"[UNIVERSE HEALTH FREEZE] {len(fr_rows)} koin dibekukan entry baru (posisi lama tetap dikawal): {fr_desc}",
         )
 
     if portfolio_heat.get("circuit_breaker_active"):
@@ -10127,7 +10158,10 @@ def run_scan(
                 BASE_DIR, today=today, keep_days=int(config.get("backup_retention_days", DEFAULT_CONFIG["backup_retention_days"]))
             )
             bt_ref = portfolio_bt_summary or load_json(PORTFOLIO_BACKTEST_JSON_PATH, {})
-            drift_scorecard = ops_analytics.compute_live_vs_backtest_drift(paper_wallet, bt_ref, config=config)
+            stress_ref = load_json(DATA_DIR / "stress_test_latest.json", {})
+            drift_scorecard = ops_analytics.compute_live_vs_backtest_drift(
+                paper_wallet, bt_ref, config=config, stress_summary=stress_ref
+            )
             cfg_rm_cap = float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"]))
             eff_rm_cap = (
                 float(rm_rec["real_equity_usd"])
@@ -10183,6 +10217,7 @@ def run_scan(
             "portfolio_backtest_summary": portfolio_bt_summary,
             "state_backup": state_backup_info,
             "live_vs_backtest_drift": drift_scorecard,
+            "universe_health": universe_health,
             "real_money_order_tickets": real_money_tickets,
             "tokocrypto_unsupported_symbols": sorted(tko_unsupp_syms) if tko_unsupp_syms is not None else ["ZEC"],
             "near_breakout_radar": near_breakout_radar,
@@ -10227,6 +10262,7 @@ def run_scan(
                     stress_summary=stress_ref,
                     active_count=len(audited_positions),
                     version=SCANNER_VERSION,
+                    universe_health=universe_health,
                 )
                 tg_cfg = (config.get("notifications") or {}).get("telegram") or {}
                 if tg_cfg.get("enabled") and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):

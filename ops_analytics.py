@@ -12,6 +12,8 @@ import html
 import json
 import shutil
 import statistics
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -69,10 +71,13 @@ def compute_live_vs_backtest_drift(
     paper_wallet: dict[str, Any],
     backtest_summary: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
+    stress_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare live paper-trading execution telemetry against 1500D backtest expectations."""
+    """Compare live paper trading execution against 1500D backtest + 8Y Monte Carlo Edge Health bands."""
     cfg = config or {}
     bt = backtest_summary or {}
+    stress = stress_summary or {}
+    mc_data = stress.get("monte_carlo_1000x") or {}
     init_bal = float(paper_wallet.get("initial_balance_usd", 10000.0))
     curve = paper_wallet.get("equity_curve") or []
     trades = paper_wallet.get("trade_history") or paper_wallet.get("trades") or []
@@ -97,7 +102,7 @@ def compute_live_vs_backtest_drift(
         if dd < live_mdd:
             live_mdd = dd
 
-    # Closed trades win rate & realized slippage
+    # Closed trades win rate, rolling 30-trade PF & realized slippage
     closed_pnls: list[float] = []
     for t in trades:
         act = str(t.get("action") or "").upper()
@@ -107,17 +112,32 @@ def compute_live_vs_backtest_drift(
     n_closed = len(closed_pnls)
     live_wr = round(sum(1 for x in closed_pnls if x > 0.0) / float(n_closed) * 100.0, 1) if n_closed > 0 else None
 
+    recent_pnls = closed_pnls[-30:]
+    n_recent = len(recent_pnls)
+    recent_wr = round(sum(1 for x in recent_pnls if x > 0.0) / float(n_recent) * 100.0, 1) if n_recent > 0 else None
+    recent_wins = sum(x for x in recent_pnls if x > 0.0)
+    recent_losses = abs(sum(x for x in recent_pnls if x < 0.0))
+    if n_recent == 0:
+        recent_pf = None
+    elif recent_losses > 0.0:
+        recent_pf = round(recent_wins / recent_losses, 2)
+    else:
+        recent_pf = 9.99 if recent_wins > 0.0 else 0.0
+    recent_net_pnl = round(sum(recent_pnls), 2)
+
     slip_vals = [float(t["slippage_bps"]) for t in trades if t.get("slippage_bps") is not None]
     live_avg_slip_bps = round(statistics.mean(slip_vals), 2) if slip_vals else None
     bt_wr = bt.get("win_rate_pct")
     bt_mdd = bt.get("max_drawdown_pct")
     bt_entry_slip = float(cfg.get("backtest_entry_slippage_bps", 10.0))
+    mc_p5_dd = mc_data.get("max_dd_p5_worst_pct")
+    tail_dd_limit = float(mc_p5_dd) if mc_p5_dd is not None else (round(float(bt_mdd) * 1.25, 2) if bt_mdd is not None else None)
 
     notes: list[str] = []
     alerts = 0
     if n_closed < 10:
         status = "EARLY_SAMPLE"
-        notes.append(f"Sampel live masih awal ({n_closed} trade selesai; butuh >=10 trade untuk uji drift statistik).")
+        notes.append(f"Sampel live masih awal ({n_closed}/10 trade selesai; butuh >=10 trade untuk uji drift statistik).")
     else:
         status = "ON_TRACK"
         if live_wr is not None and bt_wr is not None and (live_wr < float(bt_wr) - 12.0):
@@ -135,6 +155,52 @@ def compute_live_vs_backtest_drift(
     elif not notes:
         notes.append("Eksekusi live (win rate, slippage, drawdown) selaras dengan jalur ekspektasi backtest.")
 
+    # Live Edge Health (GREEN / AMBER / RED / EARLY_SAMPLE)
+    edge_reasons: list[str] = []
+    if n_closed < 10:
+        if (live_avg_slip_bps is not None and live_avg_slip_bps > bt_entry_slip * 3.0) or (
+            tail_dd_limit is not None and live_mdd <= tail_dd_limit
+        ):
+            edge_status = "AMBER"
+            edge_label = "🟡 EARLY WATCH"
+            edge_reasons.append("Slippage atau drawdown awal mendekati batas toleransi — pantau eksekusi.")
+        else:
+            edge_status = "EARLY_SAMPLE"
+            edge_label = f"🔵 EARLY SAMPLE ({n_closed}/10)"
+            edge_reasons.append(f"Mengumpulkan minimal 10 trade tertutup ({n_closed}/10) untuk kalibrasi statistik Live Edge.")
+    else:
+        red_conds: list[str] = []
+        amber_conds: list[str] = []
+        if n_recent >= 20 and recent_pf is not None and recent_pf < 0.85:
+            red_conds.append(f"Rolling {n_recent}T PF turun di bawah 0.85 ({recent_pf:.2f})")
+        elif recent_pf is not None and recent_pf < 1.20:
+            amber_conds.append(f"Rolling {n_recent}T PF melemah ({recent_pf:.2f} < 1.20)")
+        if live_avg_slip_bps is not None and live_avg_slip_bps > bt_entry_slip * 3.0:
+            red_conds.append(f"Slippage rata-rata tinggi ({live_avg_slip_bps:.1f} bps > 3x asumsi)")
+        elif live_avg_slip_bps is not None and live_avg_slip_bps > bt_entry_slip * 2.0:
+            amber_conds.append(f"Slippage mulai melebar ({live_avg_slip_bps:.1f} bps)")
+        if tail_dd_limit is not None and live_mdd <= tail_dd_limit:
+            red_conds.append(f"MaxDD ({live_mdd:.2f}%) tembus ekor P5 Monte Carlo ({tail_dd_limit:.2f}%)")
+        elif bt_mdd is not None and live_mdd <= float(bt_mdd):
+            amber_conds.append(f"MaxDD ({live_mdd:.2f}%) melewati MaxDD backtest ({float(bt_mdd):.2f}%)")
+        if alerts >= 2:
+            red_conds.append(f"{alerts} indikator drift terpicu sekaligus")
+        elif alerts == 1 or not eq_above_ema:
+            amber_conds.append("Ekuitas di bawah EMA30 (throttle 0.65x aktif)" if not eq_above_ema else "1 peringatan drift aktif")
+
+        if red_conds:
+            edge_status = "RED"
+            edge_label = "🔴 RED · ALPHA DECAY"
+            edge_reasons = red_conds + amber_conds
+        elif amber_conds:
+            edge_status = "AMBER"
+            edge_label = "🟡 AMBER · WATCH"
+            edge_reasons = amber_conds
+        else:
+            edge_status = "GREEN"
+            edge_label = "🟢 GREEN · HEALTHY EDGE"
+            edge_reasons = [f"Rolling {n_recent}T PF {recent_pf:.2f} & MaxDD {live_mdd:.2f}% berada di dalam pita sehat 8Y."]
+
     return {
         "status": status,
         "live_equity_usd": round(live_eq, 2),
@@ -149,6 +215,17 @@ def compute_live_vs_backtest_drift(
         "live_avg_slippage_bps": live_avg_slip_bps,
         "backtest_entry_slippage_bps": bt_entry_slip,
         "notes": notes,
+        "edge_health": {
+            "status": edge_status,
+            "label": edge_label,
+            "recent_window_trades": n_recent,
+            "recent_win_rate_pct": recent_wr,
+            "recent_profit_factor": recent_pf,
+            "recent_net_pnl_usd": recent_net_pnl,
+            "mc_p5_tail_dd_pct": tail_dd_limit,
+            "sample_progress_pct": min(100, int(round((n_closed / 10.0) * 100.0))),
+            "reasons": edge_reasons,
+        },
     }
 
 
@@ -408,14 +485,22 @@ def format_weekly_telegram_summary(
     backup_info: dict[str, Any],
     stress_summary: dict[str, Any] | None = None,
     active_count: int = 0,
-    version: str = "12.7.0",
+    version: str = "12.10.0",
+    universe_health: dict[str, Any] | None = None,
 ) -> str:
     """Format rich HTML weekly executive summary for Telegram."""
     eq_icon = "🟢" if drift.get("equity_above_ema") else "🟡"
     regime_txt = "HOT-HAND (100% / DynComp 75%)" if drift.get("equity_above_ema") else "DEFENSIVE (0.65× / DynComp 35%)"
-    drift_badge = {"ON_TRACK": "🟢 ON TRACK", "EARLY_SAMPLE": "🔵 EARLY SAMPLE", "DRIFT_ALERT": "🔴 DRIFT ALERT"}.get(
-        str(drift.get("status")), "⚪ UNKNOWN"
-    )
+    eh = drift.get("edge_health") or {}
+    eh_label = str(eh.get("label") or drift.get("status") or "UNKNOWN")
+    uh_line = ""
+    if universe_health and int(universe_health.get("total_audited") or 0) > 0:
+        fr_cnt = int(universe_health.get("freeze_count") or 0)
+        tot_u = int(universe_health.get("total_audited") or 0)
+        hl_cnt = int(universe_health.get("healthy_count") or 0)
+        fr_syms = ", ".join(universe_health.get("frozen_symbols") or [])
+        uh_tag = f"🔴 {fr_cnt} FREEZE_ENTRY ({html.escape(fr_syms)})" if fr_cnt > 0 else f"🟢 {hl_cnt}/{tot_u} HEALTHY"
+        uh_line = f"\n🛡️ <b>Universe Health:</b> {uh_tag}"
     stress_line = ""
     if stress_summary and stress_summary.get("survival_verdict"):
         mc = stress_summary.get("monte_carlo_1000x") or {}
@@ -425,7 +510,7 @@ def format_weekly_telegram_summary(
             f"   • LUNA/FTT Shock 8Y: <b>${float(col.get('final_equity_usd') or 0):,.0f}</b> (DD {col.get('max_drawdown_pct')}%)\n"
             f"   • MC 1000× Profit Prob: <b>{mc.get('prob_profit_pct')}%</b>"
         )
-    note_txt = html.escape("; ".join(drift.get("notes") or []))
+    note_txt = html.escape("; ".join(eh.get("reasons") or drift.get("notes") or []))
     return (
         f"📅 <b>WEEKLY EXECUTIVE REPORT — Quant Science v{html.escape(version)}</b>\n"
         f"<i>Periode s/d {today.isoformat()}</i>\n\n"
@@ -433,8 +518,9 @@ def format_weekly_telegram_summary(
         f"💰 <b>Ekuitas Live:</b> <b>${drift['live_equity_usd']:,.2f}</b> (<code>{drift['live_roi_pct']:+.2f}%</code>)\n"
         f"{eq_icon} <b>EqCurve EMA30:</b> <code>${drift['live_ema30_usd']:,.2f}</code> → <b>{regime_txt}</b>\n"
         f"📉 <b>MaxDD Live:</b> <code>{drift['live_max_dd_pct']:.2f}%</code> | Posisi Aktif: <b>{active_count}</b>\n"
-        f"📊 <b>Drift Status:</b> {drift_badge} ({drift['live_closed_trades']} trade selesai)\n"
+        f"📊 <b>Edge Health:</b> {html.escape(eh_label)} ({drift['live_closed_trades']} trade)\n"
         f"   <i>{note_txt}</i>"
+        f"{uh_line}"
         f"{stress_line}\n"
         f"💾 <b>Auto-Backup 30D:</b> <code>{backup_info.get('total_snapshots', 0)}</code> snapshot aman ({backup_info.get('backup_date')})"
         f"</blockquote>"
@@ -637,3 +723,139 @@ def format_emergency_guard_telegram(guard_result: dict[str, Any]) -> str:
     lines.append("</blockquote>")
     lines.append("🛡️ <i>Mode Alert-Only (teruji 8Y: 0 false wick). Periksa berita fundamental sebelum aksi manual.</i>")
     return "\n".join(lines)
+
+
+def fetch_binance_spot_status(
+    binance_symbols: list[str] | set[str],
+    timeout: int = 6,
+) -> dict[str, str]:
+    """Fetch official Binance Spot exchangeInfo trading status (TRADING vs BREAK/HALT) for UNIVERSE."""
+    pairs = sorted({str(s).upper().strip() for s in binance_symbols if str(s).strip()})
+    if not pairs:
+        return {}
+    try:
+        q_val = urllib.parse.quote(json.dumps(pairs, separators=(",", ":")))
+        url = f"https://api.binance.com/api/v3/exchangeInfo?symbols={q_val}"
+        req = urllib.request.Request(url, headers={"User-Agent": "DailyCryptoSpotAnalyst/12.10"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: dict[str, str] = {}
+        for item in payload.get("symbols") or []:
+            if not isinstance(item, dict):
+                continue
+            bs = str(item.get("symbol") or "").upper()
+            st = str(item.get("status") or "UNKNOWN").upper()
+            if bs:
+                out[bs] = st
+        return out
+    except Exception:
+        return {}
+
+
+def audit_universe_health(
+    assets: list[dict[str, Any]],
+    spot_statuses: dict[str, str] | None = None,
+    config: dict[str, Any] | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Audit existing UNIVERSE coins for delisting/halt, volume collapse, or Top-150 drift.
+
+    Coins failing critical checks are marked `FREEZE_ENTRY` (`universe_freeze_entry=True`) so new buys
+    are blocked automatically while any existing open position remains managed normally until SL/Chandelier exit.
+    """
+    cfg = config or {}
+    min_vol_freeze = float(cfg.get("universe_min_vol24h_freeze_usd", 1_000_000.0))
+    min_vol_watch = float(cfg.get("universe_min_vol24h_watch_usd", 3_000_000.0))
+    max_rank_watch = int(cfg.get("universe_max_rank_watch", 100))
+    max_rank_freeze = int(cfg.get("universe_max_rank_freeze", 150))
+    statuses = {str(k).upper(): str(v).upper() for k, v in (spot_statuses or {}).items()}
+    has_exchange_map = len(statuses) >= 5
+
+    audited_rows: list[dict[str, Any]] = []
+    frozen_syms: list[str] = []
+    watch_syms: list[str] = []
+    healthy_syms: list[str] = []
+
+    for a in assets or []:
+        if a.get("benchmark"):
+            continue
+        sym = str(a.get("symbol") or "").upper().strip()
+        bsym = str(a.get("binance_symbol") or f"{sym}USDT").upper().strip()
+        if not sym:
+            continue
+
+        freeze_reasons: list[str] = []
+        watch_reasons: list[str] = []
+
+        ex_status = statuses.get(bsym) if has_exchange_map else None
+        if has_exchange_map:
+            if ex_status is None:
+                freeze_reasons.append(f"Pair {bsym} tidak ditemukan / delisted dari Binance Spot")
+            elif ex_status != "TRADING":
+                freeze_reasons.append(f"Status Binance Spot = {ex_status} (bukan TRADING)")
+
+        if a.get("data_degraded"):
+            freeze_reasons.append("Data historis 1D terdegradasi (<200 candle)")
+        if a.get("data_stale"):
+            freeze_reasons.append("Data harga cache usang (>24 jam)")
+
+        vol24 = a.get("volume_24h")
+        if vol24 is not None:
+            v_f = float(vol24)
+            if v_f < min_vol_freeze:
+                freeze_reasons.append(f"Volume 24H kritis (${v_f / 1e6:.2f}M < ${min_vol_freeze / 1e6:.1f}M)")
+            elif v_f < min_vol_watch:
+                watch_reasons.append(f"Volume 24H menipis (${v_f / 1e6:.2f}M < ${min_vol_watch / 1e6:.1f}M)")
+
+        rank = a.get("market_cap_rank")
+        if rank is not None:
+            rk = int(rank)
+            if rk > max_rank_freeze:
+                freeze_reasons.append(f"Market-cap jatuh keluar Top-{max_rank_freeze} (#{rk})")
+            elif rk > max_rank_watch:
+                watch_reasons.append(f"Drift di luar Top-{max_rank_watch} (#{rk})")
+
+        if a.get("ar_spread_illiquid_alert"):
+            watch_reasons.append(f"Spread 21D CHL lebar ({a.get('ar_spread_21d_bps')} bps)")
+
+        if freeze_reasons:
+            uh_status = "FREEZE_ENTRY"
+            frozen_syms.append(sym)
+            a["universe_freeze_entry"] = True
+            a["universe_freeze_reason"] = "; ".join(freeze_reasons)
+        elif watch_reasons:
+            uh_status = "WATCH"
+            watch_syms.append(sym)
+            a["universe_freeze_entry"] = False
+            a["universe_freeze_reason"] = ""
+        else:
+            uh_status = "HEALTHY"
+            healthy_syms.append(sym)
+            a["universe_freeze_entry"] = False
+            a["universe_freeze_reason"] = ""
+
+        a["universe_health_status"] = uh_status
+        audited_rows.append(
+            {
+                "symbol": sym,
+                "binance_symbol": bsym,
+                "status": uh_status,
+                "exchange_status": ex_status or "UNKNOWN",
+                "market_cap_rank": rank,
+                "volume_24h_usd": round(float(vol24), 2) if vol24 is not None else None,
+                "reasons": freeze_reasons or watch_reasons,
+            }
+        )
+
+    audited_rows.sort(key=lambda r: ({"FREEZE_ENTRY": 0, "WATCH": 1, "HEALTHY": 2}.get(r["status"], 3), r["symbol"]))
+    return {
+        "checked_at": (today or date.today()).isoformat(),
+        "total_audited": len(audited_rows),
+        "healthy_count": len(healthy_syms),
+        "watch_count": len(watch_syms),
+        "freeze_count": len(frozen_syms),
+        "healthy_symbols": healthy_syms,
+        "watch_symbols": watch_syms,
+        "frozen_symbols": frozen_syms,
+        "assets": audited_rows,
+    }
