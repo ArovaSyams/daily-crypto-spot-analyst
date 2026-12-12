@@ -5458,6 +5458,20 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertNotIn("HighestHigh_22 - 3.0×ATR", src_ms)
         self.assertIn("if dip_slots_cfg > 0 and not macro_blocked and qualified_candidates:", src_ms)
 
+        # 4. Position monitor report includes clickable dashboard.html link at footer
+        rep_dash = ms._format_position_monitor_report(
+            "2026-12-12T09:15:00+03:00",
+            ms.summarize_paper_wallet(date(2026, 12, 12), ms.default_paper_wallet(), []),
+            {"current_heat_pct": 0.0, "max_heat_pct": 10.0, "remaining_heat_pct": 10.0, "sector_counts": {}, "max_per_sector": 2},
+            [],
+            [],
+            False,
+            [],
+            "SKIPPED",
+        )
+        self.assertIn("dashboard.html", rep_dash)
+        self.assertIn("file:///", rep_dash)
+
 
 if __name__ == "__main__":
     unittest.main()

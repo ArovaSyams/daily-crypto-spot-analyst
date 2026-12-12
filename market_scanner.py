@@ -8482,6 +8482,8 @@ def print_digest(
                 f"{idx}. **{c['symbol']}** [{t_tag}]{cd_mark}: Conv {c.get('conviction_index')} | Score {c['scores']['total']}/100 | "
                 f"PostWin {c.get('posterior_win_prob_pct')}% | p={c.get('bt_pvalue')} q={c.get('bt_fdr_pvalue')} | CVaR95 {c.get('mc_cvar_95_pct')}% | `{c['confidence_tier']}` | Gate:{eligible_note}"
             )
+    dash_html_uri = (REPORTS_DIR / "dashboard.html").resolve().as_uri()
+    print(f"\n## INTERACTIVE WEB DASHBOARD\n- **Dashboard HTML Terupdate:** [Buka Dashboard Interaktif (dashboard.html)]({dash_html_uri})")
 
 
 def parse_range(spec: str) -> list[float]:
@@ -12505,6 +12507,12 @@ def _format_position_monitor_report(
         for tag, sym_tag, msg in alert_rows:
             clean_msg = msg.replace("|", "/")
             lines.append(f"| `{tag}` | `{sym_tag}` | {clean_msg} |")
+
+    dash_html_uri = (REPORTS_DIR / "dashboard.html").resolve().as_uri()
+    lines.extend([
+        "",
+        f"🔗 **Dashboard HTML Terupdate:** [Buka Web Dashboard Interaktif (dashboard.html)]({dash_html_uri})",
+    ])
 
     return "\n".join(lines)
 
