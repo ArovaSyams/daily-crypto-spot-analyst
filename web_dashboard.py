@@ -1529,11 +1529,11 @@ def generate_web_dashboard(
             </select>
           </label>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto">
-            <button type="button" class="tf-btn" onclick="setDcaPreset(500000)">500rb</button>
-            <button type="button" class="tf-btn active" onclick="setDcaPreset(1000000)">1jt</button>
-            <button type="button" class="tf-btn" onclick="setDcaPreset(2000000)">2jt</button>
-            <button type="button" class="tf-btn" onclick="setDcaPreset(5000000)">5jt</button>
-            <button type="button" class="tf-btn" onclick="setDcaPreset(10000000)">10jt</button>
+            <button type="button" class="tf-btn dca-preset-btn" data-val="500000" onclick="setDcaPreset(500000, this)">500rb</button>
+            <button type="button" class="tf-btn dca-preset-btn active" data-val="1000000" onclick="setDcaPreset(1000000, this)">1jt</button>
+            <button type="button" class="tf-btn dca-preset-btn" data-val="2000000" onclick="setDcaPreset(2000000, this)">2jt</button>
+            <button type="button" class="tf-btn dca-preset-btn" data-val="5000000" onclick="setDcaPreset(5000000, this)">5jt</button>
+            <button type="button" class="tf-btn dca-preset-btn" data-val="10000000" onclick="setDcaPreset(10000000, this)">10jt</button>
           </div>
         </div>
 
@@ -1806,9 +1806,10 @@ function fmtIdrShort(val) {{
   return sgn + 'Rp ' + Math.round(absV).toLocaleString('id-ID');
 }}
 
-function setDcaPreset(idr) {{
+function setDcaPreset(idr, btn) {{
   const el = document.getElementById('dcaMonthlyIdr');
   if (el) el.value = idr;
+  document.querySelectorAll('.dca-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
   runDcaSimulation();
 }}
 
@@ -2126,7 +2127,13 @@ document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
 ['dcaMonthlyIdr', 'dcaInitIdr', 'dcaCompMode'].forEach(id => {{
   const el = document.getElementById(id);
-  if (el) el.addEventListener(id === 'dcaCompMode' ? 'change' : 'input', runDcaSimulation);
+  if (el) el.addEventListener(id === 'dcaCompMode' ? 'change' : 'input', () => {{
+    if (id === 'dcaMonthlyIdr') {{
+      const v = parseFloat(el.value) || 0;
+      document.querySelectorAll('.dca-preset-btn').forEach(b => b.classList.toggle('active', parseFloat(b.dataset.val) === v));
+    }}
+    runDcaSimulation();
+  }});
 }});
 if (document.getElementById('autoAdaptCap')) {{
   try {{
