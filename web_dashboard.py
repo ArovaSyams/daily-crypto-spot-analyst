@@ -204,8 +204,24 @@ def generate_web_dashboard(
     rm_tax_u = float(rm_rec.get("total_pph22_tax_usd") or 0.0)
     rm_mode_lbl = str(rm_rec.get("mode") or "MANUAL_ONLY")
     rm_sync_ts = str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " ")
-    rm_ticket_cap = rm_eq_u if (rm_configured and rm_eq_u > 0.0) else rm_cap
     rm_adaptive_def = bool((cfg.get("real_money_sync") or {}).get("adaptive_small_cap", True))
+    if rm_configured and rm_eq_u > 0.0:
+        try:
+            import market_scanner as _ms
+
+            _btc_above_50 = (latest_scan.get("macro_status") or {}).get("btc_above_ema50")
+            rm_ticket_cap = _ms.calc_real_money_compounding_base(
+                rm_contrib_u,
+                rm_eq_u,
+                config=cfg,
+                eq_above_ema=eq_above_ema,
+                btc_above_ema50=_btc_above_50,
+                adaptive_small_cap=rm_adaptive_def,
+            )
+        except Exception:
+            rm_ticket_cap = rm_eq_u
+    else:
+        rm_ticket_cap = rm_cap
     rm_cashflows = real_wallet.get("cashflows") if real_wallet.get("cashflows") is not None else (rm_rec.get("cashflows") or [])
     rm_curve = real_wallet.get("equity_curve") or []
     rm_dates = [str(pt.get("date") or "")[:10] for pt in rm_curve] if rm_curve else [dates[-1]]

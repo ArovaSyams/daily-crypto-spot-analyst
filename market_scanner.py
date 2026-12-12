@@ -1666,6 +1666,35 @@ def calc_compounding_capital_base(
     return round(max(init_c * floor_ratio, eq), 2)
 
 
+def calc_real_money_compounding_base(
+    net_contributed_usd: float,
+    real_equity_usd: float,
+    config: dict[str, Any] | None = None,
+    eq_above_ema: bool | None = None,
+    btc_above_ema50: bool | None = None,
+    adaptive_small_cap: bool = True,
+) -> float:
+    """Compute deposit-aware Dynamic Compounding capital base for Real Money (Tokocrypto).
+
+    - Stage 1/2 (adaptive_small_cap and equity <= $500): returns 100% of real_equity_usd
+      so small monthly top-ups (e.g., Rp 500rb) remain fully deployable.
+    - Stage 3 (equity > $500): preserves 100% of net_contributed_usd as principal and
+      applies Dynamic Compounding (75% Bull / 50% Neutral / 35% Bear) only to profit.
+    """
+    eq = max(0.0, float(real_equity_usd))
+    if eq <= 0.0:
+        return 0.0
+    if adaptive_small_cap and eq <= 500.0:
+        return round(eq, 2)
+    principal = max(1.0, float(net_contributed_usd) if float(net_contributed_usd) > 0.0 else eq)
+    eff_frac = resolve_dynamic_compounding_fraction(
+        config, eq_above_ema=eq_above_ema, btc_above_ema50=btc_above_ema50
+    )
+    return calc_compounding_capital_base(
+        principal, eq, config={**(config or DEFAULT_CONFIG), "compounding_profit_fraction": eff_frac}
+    )
+
+
 def _estimate_live_paper_equity(
     paper_wallet: dict[str, Any],
     open_positions: list[dict[str, Any]],
@@ -10331,13 +10360,21 @@ def run_scan(
                 paper_wallet, bt_ref, config=config, stress_summary=stress_ref
             )
             cfg_rm_cap = float(config.get("real_money_capital_usd", DEFAULT_CONFIG["real_money_capital_usd"]))
-            eff_rm_cap = (
-                float(rm_rec["real_equity_usd"])
-                if (rm_rec.get("configured") and float(rm_rec.get("real_equity_usd") or 0.0) > 0.0)
-                else cfg_rm_cap
-            )
-            eff_fx_idr = float(rm_rec.get("usd_to_idr") or config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"]))
             adaptive_sc = bool((config.get("real_money_sync") or {}).get("adaptive_small_cap", True))
+            if rm_rec.get("configured") and float(rm_rec.get("real_equity_usd") or 0.0) > 0.0:
+                rm_eq_live = float(rm_rec["real_equity_usd"])
+                rm_contrib_live = float(rm_rec.get("net_contributed_usd") if rm_rec.get("net_contributed_usd") is not None else rm_eq_live)
+                eff_rm_cap = calc_real_money_compounding_base(
+                    rm_contrib_live,
+                    rm_eq_live,
+                    config=config,
+                    eq_above_ema=drift_scorecard.get("equity_above_ema"),
+                    btc_above_ema50=macro_status.get("btc_above_ema50"),
+                    adaptive_small_cap=adaptive_sc,
+                )
+            else:
+                eff_rm_cap = cfg_rm_cap
+            eff_fx_idr = float(rm_rec.get("usd_to_idr") or config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"]))
             real_money_tickets = ops_analytics.build_real_money_order_tickets(
                 trend_candidates=trend_top3,
                 mom_candidates=mom_top2,

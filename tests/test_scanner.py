@@ -5625,6 +5625,61 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertEqual(cnt, 1)
             self.assertAlmostEqual(wl["positions"][0]["cut_loss"], 80.0, places=2)
 
+    def test_v1210_real_money_deposit_aware_dynamic_compounding(self):
+        import json
+        import web_dashboard
+
+        cfg = dict(ms.DEFAULT_CONFIG)
+        # 1. Stage 1/2 (<= $500, e.g., Rp 500rb deposit ~$30): keeps 100% equity deployable
+        self.assertAlmostEqual(ms.calc_real_money_compounding_base(30.0, 30.0, config=cfg, adaptive_small_cap=True), 30.0, places=2)
+
+        # 2. Stage 3 (> $500): $700 deposited + $200 profit = $900 equity
+        #    100% of $700 deposits preserved as principal; only 75% / 50% / 35% of $200 profit compounded
+        self.assertAlmostEqual(
+            ms.calc_real_money_compounding_base(700.0, 900.0, config=cfg, eq_above_ema=True, btc_above_ema50=True),
+            850.0,
+            places=2,
+        )
+        self.assertAlmostEqual(
+            ms.calc_real_money_compounding_base(700.0, 900.0, config=cfg, eq_above_ema=True, btc_above_ema50=False),
+            800.0,
+            places=2,
+        )
+        self.assertAlmostEqual(
+            ms.calc_real_money_compounding_base(700.0, 900.0, config=cfg, eq_above_ema=False, btc_above_ema50=False),
+            770.0,
+            places=2,
+        )
+
+        # 3. Web dashboard passes deposit-aware compounded base into default_capital_usd when equity > $500
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "state").mkdir(parents=True, exist_ok=True)
+            (td / "data").mkdir(parents=True, exist_ok=True)
+            (td / "config").mkdir(parents=True, exist_ok=True)
+            pw = ms.default_paper_wallet()
+            pw["equity_curve"] = [{"date": "2026-12-12", "equity_usd": 10500.0, "roi_pct": 5.0}]
+            (td / "state" / "paper_wallet.json").write_text(json.dumps(pw), encoding="utf-8")
+            (td / "data" / "latest_scan.json").write_text(
+                json.dumps({"macro_status": {"btc_above_ema50": True}}),
+                encoding="utf-8",
+            )
+            (td / "state" / "real_money_wallet.json").write_text(
+                json.dumps({
+                    "mode": "TOKOCRYPTO_READ_ONLY",
+                    "last_synced_at": "2026-12-12T10:00:00Z",
+                    "usd_to_idr": 16000.0,
+                    "usdt_free": 900.0,
+                    "holdings": [],
+                    "net_contributed_usd": 700.0,
+                    "net_contributed_idr": 11200000,
+                }),
+                encoding="utf-8",
+            )
+            out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "reports" / "dashboard.html")
+            txt = out_html.read_text(encoding="utf-8")
+            self.assertIn('"default_capital_usd": 850.0', txt)
+
 
 if __name__ == "__main__":
     unittest.main()
