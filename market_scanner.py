@@ -11753,17 +11753,48 @@ def run_portfolio_walk_forward_backtest(
         "ew_altcoins_bh": _summarize_bench(ew_b_rets, ew_eqs),
     }
 
-    # Yearly breakdown (only when ISO date timeline is present)
+    # Yearly & Monthly breakdown (only when ISO date timeline is present)
     yearly_roi: dict[str, float] = {}
-    if daily_dates and len(daily_dates[0]) >= 4 and daily_dates[0][:4].isdigit():
+    monthly_returns: list[dict[str, Any]] = []
+    if daily_dates and len(daily_dates[0]) >= 7 and daily_dates[0][:4].isdigit():
         by_yr: dict[str, list[float]] = {}
-        for d_iso, eq_v in zip(daily_dates, daily_eqs):
+        by_mo: dict[str, list[tuple[float, float | None, bool]]] = {}
+        btc_arr = aligned.get("BTC") or [None] * n_bars
+        for idx_day, (d_iso, eq_v) in enumerate(zip(daily_dates, daily_eqs)):
             by_yr.setdefault(d_iso[:4], []).append(eq_v)
+            bar_idx = start_bar + idx_day
+            b_bar = btc_arr[bar_idx] if bar_idx < len(btc_arr) else None
+            b_px = float(b_bar["close"]) if (b_bar and b_bar.get("close")) else None
+            b_above = bool(b_px > float(b_bar["ema50"])) if (b_px and b_bar and b_bar.get("ema50")) else True
+            by_mo.setdefault(d_iso[:7], []).append((eq_v, b_px, b_above))
         prev_yr_end = float(initial_capital)
         for yr in sorted(by_yr):
             end_v = by_yr[yr][-1]
             yearly_roi[yr] = round(((end_v / prev_yr_end) - 1.0) * 100.0, 2) if prev_yr_end > 0.0 else 0.0
             prev_yr_end = end_v
+        prev_mo_eq = float(initial_capital)
+        prev_mo_btc: float | None = None
+        for ym in sorted(by_mo):
+            pts = by_mo[ym]
+            end_eq = pts[-1][0]
+            s_ret = ((end_eq / prev_mo_eq) - 1.0) if prev_mo_eq > 0.0 else 0.0
+            prev_mo_eq = end_eq
+            b_vals = [p[1] for p in pts if p[1] is not None and p[1] > 0.0]
+            if b_vals:
+                b_end = b_vals[-1]
+                b_ref = prev_mo_btc if (prev_mo_btc and prev_mo_btc > 0.0) else b_vals[0]
+                b_ret = ((b_end / b_ref) - 1.0) if b_ref > 0.0 else 0.0
+                prev_mo_btc = b_end
+            else:
+                b_ret = 0.0
+            bull_ratio = sum(1 for p in pts if p[2]) / float(max(1, len(pts)))
+            reg_lbl = "BULL" if bull_ratio >= 0.60 else ("BEAR" if bull_ratio <= 0.40 else "NEUTRAL")
+            monthly_returns.append({
+                "ym": ym,
+                "sys_ret": round(s_ret, 5),
+                "btc_ret": round(b_ret, 5),
+                "regime": reg_lbl,
+            })
 
     def _reg_stats(r_list: list[float]) -> tuple[float, float | None]:
         if not r_list:
@@ -11883,6 +11914,7 @@ def run_portfolio_walk_forward_backtest(
         "bootstrap_95ci": boot_ci,
         "benchmarks": bench_summary,
         "yearly_roi_pct": yearly_roi,
+        "monthly_returns": monthly_returns,
         "regime_breakdown": {
             "bull_days": len(bull_rets),
             "bull_cum_ret_pct": bull_cum,

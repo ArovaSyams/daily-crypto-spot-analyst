@@ -712,6 +712,11 @@ def generate_web_dashboard(
         "usd_to_idr": round(fx_idr, 2),
         "fx_source": fx_source,
         "max_slots": max_slots_cfg,
+        "dca_monthly_8y": stress.get("monthly_returns_8y") or bt.get("monthly_returns") or [],
+        "comp_bull": float(cfg.get("compounding_bull_fraction", 0.75)),
+        "comp_neu": float(cfg.get("compounding_profit_fraction", 0.50)),
+        "comp_bear": float(cfg.get("compounding_bear_fraction", 0.35)),
+        "default_init_idr": int(rm_eq_i if (rm_configured and rm_eq_i > 0) else 0),
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
@@ -1077,6 +1082,10 @@ def generate_web_dashboard(
       <button class="nav-btn" data-view="real" onclick="switchView('real')">
         <span class="nav-left"><span>💳</span><span>Real Money</span></span>
         <span class="nav-pill">{'TKO' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'Manual'}</span>
+      </button>
+      <button class="nav-btn" data-view="dca" onclick="switchView('dca')">
+        <span class="nav-left"><span>🧮</span><span>Simulasi DCA</span></span>
+        <span class="nav-pill">1–8Y</span>
       </button>
 
       <div class="nav-group-lbl">Signals &amp; Macro</div>
@@ -1497,6 +1506,87 @@ def generate_web_dashboard(
         <div class="tbl-wrap">{bt_audit_html}</div>
       </div>
     </section>
+
+    <!-- ==================== VIEW 7: SIMULASI DCA & DYNAMIC COMPOUNDING (1-8 TAHUN) ==================== -->
+    <section id="view-dca" class="view">
+      <div class="glass-card" style="margin-bottom:16px">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🧮</span>Simulator DCA &amp; Dynamic Compounding (Backtest 1–8 Tahun)</h2>
+            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (`CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR`) + pembanding <b>DCA BTC</b> &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
+          </div>
+          <span class="chip chip-teal mono" id="dcaPeriodBadge">8 Tahun</span>
+        </div>
+
+        <div class="calc-bar" style="padding:12px 14px;border-radius:14px;background:rgba(255,255,255,0.03);border:1px solid var(--border);margin-bottom:12px">
+          <label>DCA Bulanan (Rp): <input id="dcaMonthlyIdr" type="number" value="1000000" min="100000" step="100000" style="width:140px" /></label>
+          <label>Modal Awal (Rp): <input id="dcaInitIdr" type="number" value="0" min="0" step="100000" style="width:130px" /></label>
+          <label>Compounding:
+            <select id="dcaCompMode" style="background:rgba(15,26,28,0.9);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-family:inherit;font-size:0.82rem">
+              <option value="dynamic" selected>Dynamic (75% Bull / 50% / 35% Bear)</option>
+              <option value="full">Full Compound (100% Profit)</option>
+              <option value="none">Tanpa Compound (0% Profit)</option>
+            </select>
+          </label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto">
+            <button type="button" class="tf-btn" onclick="setDcaPreset(500000)">500rb</button>
+            <button type="button" class="tf-btn active" onclick="setDcaPreset(1000000)">1jt</button>
+            <button type="button" class="tf-btn" onclick="setDcaPreset(2000000)">2jt</button>
+            <button type="button" class="tf-btn" onclick="setDcaPreset(5000000)">5jt</button>
+            <button type="button" class="tf-btn" onclick="setDcaPreset(10000000)">10jt</button>
+          </div>
+        </div>
+
+        <div class="tf-group" style="margin-bottom:14px;align-items:center">
+          <span class="card-sub" style="margin-right:6px">Durasi Simulasi:</span>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="1" onclick="setDcaYears(1, this)">1 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="2" onclick="setDcaYears(2, this)">2 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="3" onclick="setDcaYears(3, this)">3 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="4" onclick="setDcaYears(4, this)">4 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="5" onclick="setDcaYears(5, this)">5 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="6" onclick="setDcaYears(6, this)">6 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn" data-yr="7" onclick="setDcaYears(7, this)">7 Thn</button>
+          <button type="button" class="tf-btn dca-yr-btn active" data-yr="8" onclick="setDcaYears(8, this)">8 Thn</button>
+          <span class="card-sub" style="margin-left:auto" id="dcaLegendTxt">Teal = Backtest · Amber = Realistis OOS (-37%) · Ungu = DCA BTC</span>
+        </div>
+
+        <div class="kpi-4" style="margin-bottom:16px">
+          <div class="kpi-card">
+            <div class="kpi-head"><span class="icon-box">💵</span><span>Total Uang Disetor</span></div>
+            <div class="kpi-val mono" id="dcaKpiContrib">—</div>
+            <div class="kpi-sub" id="dcaKpiContribSub">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span class="icon-box">🚀</span><span>Backtest Sistem (Historis)</span></div>
+            <div class="kpi-val mono pos" id="dcaKpiSysEq">—</div>
+            <div class="kpi-sub" id="dcaKpiSysSub">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span class="icon-box">🛡️</span><span>Estimasi Realistis (OOS -37%)</span></div>
+            <div class="kpi-val mono" style="color:#fbbf24" id="dcaKpiOosEq">—</div>
+            <div class="kpi-sub" id="dcaKpiOosSub">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span class="icon-box">₿</span><span>Pembanding: DCA BTC Saja</span></div>
+            <div class="kpi-val mono" style="color:#a78bfa" id="dcaKpiBtcEq">—</div>
+            <div class="kpi-sub" id="dcaKpiBtcSub">—</div>
+          </div>
+        </div>
+
+        <div class="chart-wrap" style="height:260px">
+          <canvas id="dcaSimCanvas"></canvas>
+          <div id="dcaSimTooltip" class="chart-tip"></div>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">📅</span>Proyeksi Pertumbuhan DCA Tahun per Tahun</h2>
+          <span class="card-sub">100% setoran dihitung modal pokok · Dynamic Compounding hanya atas profit</span>
+        </div>
+        <div class="tbl-wrap" id="dcaYearlyTable"></div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -1607,7 +1697,7 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
     const y = pad.t + (k / 4) * (h - pad.t - pad.b);
     ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
     const lv = mx - (k / 4) * (mx - mn);
-    const lbl = ySuffix === '$' ? '$' + lv.toLocaleString('en-US', {{maximumFractionDigits: 0}}) : lv.toFixed(1) + '%';
+    const lbl = ySuffix === '$' ? '$' + lv.toLocaleString('en-US', {{maximumFractionDigits: 0}}) : (ySuffix === 'jt' ? lv.toFixed(lv >= 100 ? 0 : 1) + 'jt' : lv.toFixed(1) + '%');
     ctx.fillText(lbl, 4, y + 4);
   }}
   // X date labels
@@ -1615,7 +1705,8 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
   for (let k = 0; k < xTicks; k++) {{
     const idx = xTicks === 1 ? 0 : Math.round((k / (xTicks - 1)) * (n - 1));
     const x = xPos(idx);
-    ctx.fillText((datesArr[idx] || '').slice(5), Math.max(pad.l, Math.min(w - 50, x - 18)), h - 6);
+    const xLbl = ySuffix === 'jt' ? (datesArr[idx] || '') : (datesArr[idx] || '').slice(5);
+    ctx.fillText(xLbl, Math.max(pad.l, Math.min(w - 50, x - 18)), h - 6);
   }}
 
   seriesList.forEach(s => {{
@@ -1671,7 +1762,7 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
       const dt = datesArr[idx] || '';
       if (tip && v0 !== undefined) {{
         tip.style.display = 'block';
-        tip.innerHTML = `<div class="mono" style="font-weight:700;color:#5eead4">${{ySuffix === '$' ? formatUsd(v0) : v0.toFixed(2) + '%'}}</div><div style="color:#849ca0;font-size:0.72rem">${{dt}}</div>`;
+        tip.innerHTML = `<div class="mono" style="font-weight:700;color:#5eead4">${{ySuffix === '$' ? formatUsd(v0) : (ySuffix === 'jt' ? 'Rp ' + Math.round(v0 * 1e6).toLocaleString('id-ID') : v0.toFixed(2) + '%')}}</div><div style="color:#849ca0;font-size:0.72rem">${{dt}}</div>`;
         const left = Math.min(w - 135, Math.max(pad.l, xPos(idx) + 12));
         const top = Math.max(8, yPos(v0) - 44);
         tip.style.left = left + 'px';
@@ -1703,6 +1794,142 @@ function drawAllCharts() {{
   drawGlowChart('ddCanvas', DATA.dates, [
     {{data: DATA.drawdown, color: '#fb7185', fill: true, fillTop: 'rgba(251,113,133,0.26)', glow: true, width: 2.2}}
   ], '%', null);
+  runDcaSimulation();
+}}
+
+let dcaYears = 8;
+function fmtIdrShort(val) {{
+  const absV = Math.abs(val);
+  const sgn = val < 0 ? '-' : '';
+  if (absV >= 1e9) return sgn + 'Rp ' + (absV / 1e9).toFixed(2) + ' M';
+  if (absV >= 1e6) return sgn + 'Rp ' + (absV / 1e6).toFixed(2) + ' jt';
+  return sgn + 'Rp ' + Math.round(absV).toLocaleString('id-ID');
+}}
+
+function setDcaPreset(idr) {{
+  const el = document.getElementById('dcaMonthlyIdr');
+  if (el) el.value = idr;
+  runDcaSimulation();
+}}
+
+function setDcaYears(yr, btn) {{
+  dcaYears = Math.max(1, Math.min(8, yr));
+  document.querySelectorAll('.dca-yr-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  runDcaSimulation();
+}}
+
+function runDcaSimulation() {{
+  const rawSeries = Array.isArray(DATA.dca_monthly_8y) ? DATA.dca_monthly_8y : [];
+  const tblEl = document.getElementById('dcaYearlyTable');
+  if (!tblEl) return;
+  if (!rawSeries.length) {{
+    tblEl.innerHTML = '<div class="empty-glass">Jalankan <code>python stress_test_suite.py</code> untuk mengisi data bulanan 8 tahun.</div>';
+    return;
+  }}
+  const depIdr = Math.max(0, parseFloat((document.getElementById('dcaMonthlyIdr') || {{}}).value) || 0);
+  const initIdr = Math.max(0, parseFloat((document.getElementById('dcaInitIdr') || {{}}).value) || 0);
+  const mode = (document.getElementById('dcaCompMode') || {{}}).value || 'dynamic';
+  const fx = Math.max(1, Number(DATA.usd_to_idr) || 18000);
+  const stage3ThreshIdr = 500.0 * fx;
+  const nMonths = Math.min(rawSeries.length, dcaYears * 12);
+  const slice = rawSeries.slice(-nMonths);
+  const badge = document.getElementById('dcaPeriodBadge');
+  if (badge) badge.textContent = `${{dcaYears}} Tahun (${{slice[0].ym}} → ${{slice[slice.length - 1].ym}})`;
+
+  let contrib = initIdr;
+  let sysEq = initIdr;
+  let oosEq = initIdr;
+  let btcEq = initIdr;
+  let navUnits = initIdr > 0 ? initIdr / 100.0 : 0.0;
+  let navIdx = 100.0, navPk = 100.0, sysMdd = 0.0;
+
+  const cDates = [], cSys = [], cOos = [], cBtc = [], cContrib = [];
+  const yrRows = [];
+
+  for (let i = 0; i < slice.length; i++) {{
+    const m = slice[i];
+    if (depIdr > 0) {{
+      contrib += depIdr;
+      sysEq += depIdr;
+      oosEq += depIdr;
+      btcEq += depIdr;
+      navUnits += depIdr / Math.max(1e-6, navIdx);
+    }}
+    const sRet = Number(m.sys_ret) || 0.0;
+    const bRet = Number(m.btc_ret) || 0.0;
+    const reg = String(m.regime || 'NEUTRAL').toUpperCase();
+    const cFrac = mode === 'full' ? 1.0 : (mode === 'none' ? 0.0 : (reg === 'BULL' ? (DATA.comp_bull || 0.75) : (reg === 'BEAR' ? (DATA.comp_bear || 0.35) : (DATA.comp_neu || 0.50))));
+
+    // Deposit-Aware Dynamic Compounding: 100% principal + cFrac * profit above Stage 3 ($500)
+    const calcEffRet = (eqNow, rawR) => {{
+      if (eqNow <= 0) return 0;
+      if (eqNow <= stage3ThreshIdr) return rawR;
+      const effBase = eqNow >= contrib ? (contrib + cFrac * (eqNow - contrib)) : Math.max(contrib * 0.25, eqNow);
+      return (effBase / eqNow) * rawR;
+    }};
+    const effSysR = calcEffRet(sysEq, sRet);
+    // Realistic OOS haircut (-37% on positive monthly edge, full drawdown on negative months)
+    const rawOosR = sRet > 0 ? sRet * 0.63 : sRet;
+    const effOosR = calcEffRet(oosEq, rawOosR);
+
+    sysEq = Math.max(0, sysEq * (1.0 + effSysR));
+    oosEq = Math.max(0, oosEq * (1.0 + effOosR));
+    btcEq = Math.max(0, btcEq * (1.0 + bRet));
+
+    if (navUnits > 0) {{
+      navIdx = sysEq / navUnits;
+      if (navIdx > navPk) navPk = navIdx;
+      const dNow = ((navIdx - navPk) / navPk) * 100.0;
+      if (dNow < sysMdd) sysMdd = dNow;
+    }}
+
+    cDates.push(m.ym);
+    cSys.push(+(sysEq / 1e6).toFixed(2));
+    cOos.push(+(oosEq / 1e6).toFixed(2));
+    cBtc.push(+(btcEq / 1e6).toFixed(2));
+    cContrib.push(+(contrib / 1e6).toFixed(2));
+
+    if ((i + 1) % 12 === 0 || i === slice.length - 1) {{
+      const yrNum = Math.ceil((i + 1) / 12);
+      const sysProf = sysEq - contrib;
+      const sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
+      const oosProf = oosEq - contrib;
+      const oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
+      const btcRoi = contrib > 0 ? ((btcEq - contrib) / contrib) * 100.0 : 0.0;
+      yrRows.push(`<tr>
+        <td class="mono"><b>Tahun ${{yrNum}}</b></td>
+        <td class="mono">${{m.ym}}</td>
+        <td class="mono">${{fmtIdrShort(contrib)}}</td>
+        <td class="mono pos"><b>${{fmtIdrShort(sysEq)}}</b></td>
+        <td class="mono ${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}} (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%)</td>
+        <td class="mono" style="color:#fbbf24"><b>${{fmtIdrShort(oosEq)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)</td>
+        <td class="mono" style="color:#a78bfa">${{fmtIdrShort(btcEq)}} (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)</td>
+      </tr>`);
+    }}
+  }}
+
+  const sysProf = sysEq - contrib, sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
+  const oosProf = oosEq - contrib, oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
+  const btcProf = btcEq - contrib, btcRoi = contrib > 0 ? (btcProf / contrib) * 100.0 : 0.0;
+
+  document.getElementById('dcaKpiContrib').textContent = fmtIdrShort(contrib);
+  document.getElementById('dcaKpiContribSub').textContent = `${{slice.length}} bulan × ${{fmtIdrShort(depIdr)}}` + (initIdr > 0 ? ` + Awal ${{fmtIdrShort(initIdr)}}` : '');
+  document.getElementById('dcaKpiSysEq').textContent = fmtIdrShort(sysEq);
+  document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · MaxDD ${{sysMdd.toFixed(1)}}%`;
+  document.getElementById('dcaKpiOosEq').textContent = fmtIdrShort(oosEq);
+  document.getElementById('dcaKpiOosSub').innerHTML = `Profit <b>${{oosProf >= 0 ? '+' : ''}}${{fmtIdrShort(oosProf)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)`;
+  document.getElementById('dcaKpiBtcEq').textContent = fmtIdrShort(btcEq);
+  document.getElementById('dcaKpiBtcSub').innerHTML = `Profit <b class="${{btcProf >= 0 ? 'pos' : 'neg'}}">${{btcProf >= 0 ? '+' : ''}}${{fmtIdrShort(btcProf)}}</b> (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)`;
+
+  tblEl.innerHTML = `<table><thead><tr><th>Horizon</th><th>Akhir Periode</th><th>Total Setoran</th><th>Ekuitas Backtest</th><th>Profit Backtest (ROI)</th><th>Realistis OOS (-37%)</th><th>DCA BTC Saja</th></tr></thead><tbody>${{yrRows.join('')}}</tbody></table>`;
+
+  drawGlowChart('dcaSimCanvas', cDates, [
+    {{data: cSys, color: '#2dd4bf', fill: true, fillTop: 'rgba(45,212,191,0.24)', glow: true, width: 2.4}},
+    {{data: cOos, color: '#fbbf24', dash: [6, 4], width: 1.9}},
+    {{data: cBtc, color: '#a78bfa', dash: [4, 4], width: 1.7}},
+    {{data: cContrib, color: 'rgba(148,163,184,0.65)', dash: [2, 3], width: 1.3}}
+  ], 'jt', 'dcaSimTooltip');
 }}
 
 function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMeta) {{
@@ -1890,6 +2117,10 @@ function toggleMaskSaldo() {{
 
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
+['dcaMonthlyIdr', 'dcaInitIdr', 'dcaCompMode'].forEach(id => {{
+  const el = document.getElementById(id);
+  if (el) el.addEventListener(id === 'dcaCompMode' ? 'change' : 'input', runDcaSimulation);
+}});
 if (document.getElementById('autoAdaptCap')) {{
   try {{
     const sAdapt = localStorage.getItem('qs_auto_adapt');

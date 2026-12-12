@@ -328,6 +328,7 @@ def run_full_stress_suite(
         "leave_zec_out_8y": _slim(no_zec_8y),
         "luna_ftt_collapse_8y": _slim(collapse_8y),
         "friction_2x_shock_8y": _slim(fric_2x_8y),
+        "monthly_returns_8y": base_8y.get("monthly_returns") or [],
         "monte_carlo_1000x": mc_1000,
         "survival_verdict": (
             "PASS_INSTITUTIONAL_RESILIENCE"

@@ -5680,6 +5680,47 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             txt = out_html.read_text(encoding="utf-8")
             self.assertIn('"default_capital_usd": 850.0', txt)
 
+    def test_v1210_monthly_returns_and_dca_simulator_widget(self):
+        import json
+        import web_dashboard
+
+        # 1. Backtest emits monthly_returns with ym, sys_ret, btc_ret, regime
+        base_ms = 1704067200000  # 2024-01-01 UTC
+        kl = {
+            "BTC": [
+                {"open_time": base_ms + i * 86400000, "open": 40000 + i * 100, "high": 40500 + i * 100, "low": 39800 + i * 100, "close": 40200 + i * 100, "quote_volume": 1e8}
+                for i in range(110)
+            ],
+            "SOL": [
+                {"open_time": base_ms + i * 86400000, "open": 100 + i * 0.6, "high": 102 + i * 0.6, "low": 99 + i * 0.6, "close": 101 + i * 0.6, "quote_volume": 5e7}
+                for i in range(110)
+            ],
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        m_rets = bt.get("monthly_returns") or []
+        self.assertGreaterEqual(len(m_rets), 2)
+        self.assertIn("ym", m_rets[0])
+        self.assertIn("sys_ret", m_rets[0])
+        self.assertIn("btc_ret", m_rets[0])
+        self.assertIn(m_rets[0]["regime"], {"BULL", "NEUTRAL", "BEAR"})
+
+        # 2. Dashboard embeds interactive 1-8Y DCA & Dynamic Compounding Simulator widget
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "data").mkdir(parents=True, exist_ok=True)
+            (td / "data" / "stress_test_latest.json").write_text(
+                json.dumps({"monthly_returns_8y": m_rets}),
+                encoding="utf-8",
+            )
+            out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "reports" / "dashboard.html")
+            txt = out_html.read_text(encoding="utf-8")
+            self.assertIn('id="view-dca"', txt)
+            self.assertIn('id="dcaMonthlyIdr"', txt)
+            self.assertIn('id="dcaCompMode"', txt)
+            self.assertIn('id="dcaSimCanvas"', txt)
+            self.assertIn("runDcaSimulation", txt)
+            self.assertIn('"dca_monthly_8y"', txt)
+
 
 if __name__ == "__main__":
     unittest.main()
