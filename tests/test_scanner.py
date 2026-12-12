@@ -5472,6 +5472,65 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("dashboard.html", rep_dash)
         self.assertIn("file:///", rep_dash)
 
+    def test_v1210_web_dashboard_daily_pnl_virtual_and_deposit_immune_real(self):
+        import json
+        import web_dashboard
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "state").mkdir(parents=True, exist_ok=True)
+            (td / "config").mkdir(parents=True, exist_ok=True)
+            (td / "reports").mkdir(parents=True, exist_ok=True)
+            (td / "config" / "scanner_config.json").write_text(
+                json.dumps({"real_money_sync": {"usd_to_idr": 16000.0}}),
+                encoding="utf-8",
+            )
+            pw = ms.default_paper_wallet()
+            pw["cash_balance_usd"] = 10350.0
+            pw["equity_curve"] = [
+                {"date": "2026-12-10", "equity_usd": 10000.0, "roi_pct": 0.0},
+                {"date": "2026-12-11", "equity_usd": 10350.0, "roi_pct": 3.5},
+            ]
+            (td / "state" / "paper_wallet.json").write_text(json.dumps(pw), encoding="utf-8")
+
+            rw = {
+                "mode": "TOKOCRYPTO_READ_ONLY",
+                "last_synced_at": "2026-12-11T08:00:00Z",
+                "usd_to_idr": 16000.0,
+                "usdt_free": 155.0,
+                "usdt_locked": 0.0,
+                "idr_free": 0.0,
+                "idr_locked": 0.0,
+                "holdings": [],
+                "net_contributed_usd": 150.0,
+                "net_contributed_idr": 2400000,
+                "nav_units": 155.0 / 105.0,
+                "nav_index": 105.0,
+                "cashflows": [
+                    {"date": "2026-12-10", "type": "AUTO_DEPOSIT", "amount_usd": 100.0, "amount_idr": 1600000},
+                    {"date": "2026-12-11", "type": "AUTO_DEPOSIT", "amount_usd": 50.0, "amount_idr": 800000},
+                ],
+                "equity_curve": [
+                    {"date": "2026-12-10", "equity_usd": 100.0, "equity_idr": 1600000, "roi_pct": 0.0},
+                    {"date": "2026-12-11", "equity_usd": 155.0, "equity_idr": 2480000, "roi_pct": 5.0},
+                ],
+            }
+            (td / "state" / "real_money_wallet.json").write_text(json.dumps(rw), encoding="utf-8")
+
+            out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "reports" / "dashboard.html")
+            txt = out_html.read_text(encoding="utf-8")
+            # Hero pill & Virtual Daily PnL (+350.00 / +3.50%)
+            self.assertIn('id="heroDailyPnl"', txt)
+            self.assertIn("+350.00$", txt)
+            self.assertIn("+3.50%", txt)
+            # Riwayat PNL Harian table & Real-Money cashflow-adjusted Daily PnL (+$5 / +Rp 80,000, NOT +$55)
+            self.assertIn("Riwayat PNL Harian", txt)
+            self.assertIn("+5.00$", txt)
+            self.assertIn("Rp +80,000", txt)
+            self.assertIn("+5.00% TWR", txt)
+            self.assertNotIn("+55.00$", txt)
+            self.assertIn("rm-secret", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

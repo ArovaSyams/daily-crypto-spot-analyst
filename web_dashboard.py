@@ -86,6 +86,28 @@ def generate_web_dashboard(
     eq_above_ema = live_eq >= ema_series[-1]
     live_mdd = min(dd_series) if dd_series else 0.0
 
+    # Virtual Daily PnL (deduplicate by date so intraday refreshes compare vs previous day's close)
+    v_by_date: dict[str, float] = {}
+    for pt in curve:
+        d_key = str(pt.get("date") or "")[:10]
+        if d_key:
+            v_by_date[d_key] = float(pt.get("equity_usd", init_bal))
+    v_dates_ordered = sorted(v_by_date.keys())
+    if v_dates_ordered:
+        v_by_date[v_dates_ordered[-1]] = live_eq
+    v_daily_map: dict[str, tuple[float, float, float, float]] = {}
+    for idx_d, d_key in enumerate(v_dates_ordered):
+        cur_v = v_by_date[d_key]
+        prev_v = v_by_date[v_dates_ordered[idx_d - 1]] if idx_d > 0 else init_bal
+        d_usd = round(cur_v - prev_v, 2)
+        d_pct = ((cur_v / prev_v) - 1.0) * 100.0 if prev_v > 0 else 0.0
+        tot_roi = ((cur_v / init_bal) - 1.0) * 100.0 if init_bal > 0 else 0.0
+        v_daily_map[d_key] = (cur_v, d_usd, d_pct, tot_roi)
+    if v_dates_ordered:
+        _, v_daily_pnl_usd, v_daily_pnl_pct, _ = v_daily_map[v_dates_ordered[-1]]
+    else:
+        v_daily_pnl_usd, v_daily_pnl_pct = round(live_eq - init_bal, 2), live_roi
+
     # Active virtual positions + live prices
     open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
     live_prices = {
@@ -184,10 +206,93 @@ def generate_web_dashboard(
     rm_sync_ts = str(rm_rec.get("last_synced_at") or "—")[:19].replace("T", " ")
     rm_ticket_cap = rm_eq_u if (rm_configured and rm_eq_u > 0.0) else rm_cap
     rm_adaptive_def = bool((cfg.get("real_money_sync") or {}).get("adaptive_small_cap", True))
-    rm_cashflows = rm_rec.get("cashflows") or []
+    rm_cashflows = real_wallet.get("cashflows") if real_wallet.get("cashflows") is not None else (rm_rec.get("cashflows") or [])
     rm_curve = real_wallet.get("equity_curve") or []
     rm_dates = [str(pt.get("date") or "")[:10] for pt in rm_curve] if rm_curve else [dates[-1]]
     rm_eq_series = [round(float(pt.get("equity_usd") or rm_eq_u), 2) for pt in rm_curve] if rm_curve else [round(rm_eq_u, 2)]
+
+    # Real-Money Cashflow-Adjusted Daily PnL & Daily TWR% (immune to monthly deposits/withdrawals)
+    cf_u_by_date: dict[str, float] = {}
+    cf_i_by_date: dict[str, int] = {}
+    for cf in rm_cashflows:
+        c_date = str(cf.get("date") or "")[:10]
+        if not c_date:
+            continue
+        c_type = str(cf.get("type") or "").upper()
+        c_usd = float(cf.get("amount_usd") or 0.0)
+        c_idr = int(cf.get("amount_idr") if cf.get("amount_idr") is not None else round(c_usd * fx_idr))
+        if "WITHDRAW" in c_type and c_usd > 0:
+            c_usd = -abs(c_usd)
+            c_idr = -abs(c_idr)
+        cf_u_by_date[c_date] = cf_u_by_date.get(c_date, 0.0) + c_usd
+        cf_i_by_date[c_date] = cf_i_by_date.get(c_date, 0) + c_idr
+
+    rm_by_date: dict[str, tuple[float, int, float]] = {}
+    for pt in rm_curve:
+        d_key = str(pt.get("date") or "")[:10]
+        if not d_key:
+            continue
+        pt_u = float(pt.get("equity_usd") or 0.0)
+        pt_i = int(pt.get("equity_idr") if pt.get("equity_idr") is not None else round(pt_u * fx_idr))
+        pt_nav = 100.0 + float(pt.get("roi_pct") or 0.0)
+        rm_by_date[d_key] = (pt_u, pt_i, pt_nav)
+    rm_dates_ordered = sorted(rm_by_date.keys())
+    if rm_dates_ordered and rm_eq_u > 0.0:
+        rm_by_date[rm_dates_ordered[-1]] = (rm_eq_u, rm_eq_i, rm_nav)
+    rm_daily_map: dict[str, tuple[float, float, int, float]] = {}
+    for idx_r, d_key in enumerate(rm_dates_ordered):
+        cur_u, cur_i, cur_nav = rm_by_date[d_key]
+        if idx_r == 0:
+            if len(rm_dates_ordered) == 1:
+                d_u, d_i, d_twr = round(rm_net_prof_u, 2), int(rm_net_prof_i), rm_roi
+            else:
+                init_cf_u = cf_u_by_date.get(d_key, 0.0)
+                init_cf_i = cf_i_by_date.get(d_key, 0)
+                d_u = round(cur_u - init_cf_u, 2) if init_cf_u else 0.0
+                d_i = int(round(cur_i - init_cf_i)) if init_cf_i else 0
+                d_twr = cur_nav - 100.0
+        else:
+            prev_u, prev_i, prev_nav = rm_by_date[rm_dates_ordered[idx_r - 1]]
+            day_cf_u = cf_u_by_date.get(d_key, 0.0)
+            day_cf_i = cf_i_by_date.get(d_key, 0)
+            d_u = round(cur_u - prev_u - day_cf_u, 2)
+            d_i = int(round(cur_i - prev_i - day_cf_i))
+            d_twr = ((cur_nav / prev_nav) - 1.0) * 100.0 if prev_nav > 0 else 0.0
+        rm_daily_map[d_key] = (cur_u, d_u, d_i, d_twr)
+    if rm_dates_ordered:
+        _, rm_daily_pnl_usd, rm_daily_pnl_idr, rm_daily_twr_pct = rm_daily_map[rm_dates_ordered[-1]]
+    else:
+        rm_daily_pnl_usd, rm_daily_pnl_idr, rm_daily_twr_pct = round(rm_net_prof_u, 2), int(rm_net_prof_i), rm_roi
+
+    all_daily_dates = sorted(set(v_dates_ordered) | set(rm_dates_ordered), reverse=True)[:15]
+    daily_pnl_rows_html = ""
+    for d_key in all_daily_dates:
+        v_entry = v_daily_map.get(d_key)
+        if v_entry is not None:
+            cur_v, d_v_usd, d_v_pct, tot_v_roi = v_entry
+            v_cls = "pos" if d_v_usd >= 0 else "neg"
+            v_eq_td = f'<td class="mono">${cur_v:,.2f}</td>'
+            v_pnl_td = f'<td class="mono {v_cls}"><b>{d_v_usd:+,.2f}$</b> ({d_v_pct:+.2f}%)</td>'
+            v_roi_td = f'<td class="mono {("pos" if tot_v_roi >= 0 else "neg")}">{tot_v_roi:+.2f}%</td>'
+        else:
+            v_eq_td = '<td class="mono muted">—</td>'
+            v_pnl_td = '<td class="mono muted">—</td>'
+            v_roi_td = '<td class="mono muted">—</td>'
+
+        r_entry = rm_daily_map.get(d_key)
+        if r_entry is not None and rm_configured:
+            _, d_r_u, d_r_i, d_r_twr = r_entry
+            r_cls = "pos" if d_r_u >= 0 else "neg"
+            r_pnl_td = (
+                f'<td class="mono {r_cls}"><span class="rm-secret">{d_r_u:+,.2f}$ / Rp {d_r_i:+,}</span> '
+                f'<span style="color:var(--muted)">({d_r_twr:+.2f}% TWR)</span></td>'
+            )
+        else:
+            r_pnl_td = '<td class="mono muted">—</td>'
+
+        daily_pnl_rows_html += f'<tr><td class="mono">{html.escape(d_key)}</td>{v_eq_td}{v_pnl_td}{v_roi_td}{r_pnl_td}</tr>'
+    if not daily_pnl_rows_html:
+        daily_pnl_rows_html = '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">Belum ada riwayat harian.</td></tr>'
 
     # Guard status
     guard_alerts = guard.get("alerts") or []
@@ -952,6 +1057,7 @@ def generate_web_dashboard(
               <div class="hero-val-row">
                 <div class="hero-bal mono" id="heroVal">${live_eq:,.2f} <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span></div>
                 <span class="chip {'chip-teal' if live_roi >= 0 else 'chip-red'}" id="heroRoi">{live_roi:+.2f}% ROI</span>
+                <span class="chip {'chip-teal' if v_daily_pnl_usd >= 0 else 'chip-red'} mono" id="heroDailyPnl">Hari Ini {v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span>
               </div>
             </div>
             <div class="seg-tabs">
@@ -1020,12 +1126,12 @@ def generate_web_dashboard(
         <div class="kpi-card">
           <div class="kpi-head"><span class="icon-box">🧪</span><span>Virtual Net Equity</span></div>
           <div class="kpi-val mono">${net_eq:,.2f}</div>
-          <div class="kpi-sub {'pos' if net_roi >= 0 else 'neg'}">{net_roi:+.2f}% Net · Kas ${cash_bal:,.2f}</div>
+          <div class="kpi-sub {'pos' if net_roi >= 0 else 'neg'}">{net_roi:+.2f}% Net · Hari Ini <span class="{'pos' if v_daily_pnl_usd >= 0 else 'neg'}">{v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-head"><span class="icon-box">💳</span><span>Real Money (Tokocrypto)</span></div>
           <div class="kpi-val mono"><span class="rm-secret">${rm_eq_u:,.2f}</span></div>
-          <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · {html.escape(rm_mode_lbl)}</div>
+          <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Hari Ini <span class="rm-secret {'pos' if rm_daily_pnl_usd >= 0 else 'neg'}">{rm_daily_pnl_usd:+,.2f}$</span> ({rm_daily_twr_pct:+.2f}%)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-head"><span class="icon-box">📈</span><span>EqCurve EMA 30</span></div>
@@ -1078,6 +1184,20 @@ def generate_web_dashboard(
           </div>
         </div>
       </div>
+
+      <div class="glass-card" style="margin-top:16px">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">📅</span>Riwayat PNL Harian (15 Hari Terakhir)</h2>
+          <span class="chip {'chip-teal' if v_daily_pnl_usd >= 0 else 'chip-red'} mono">Virtual Hari Ini: {v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span>
+        </div>
+        <p class="card-sub" style="margin:0 0 12px">Selisih ekuitas harian otomatis mengecualikan deposit/penarikan eksternal pada Real Money (NAV TWR).</p>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Tanggal</th><th>Ekuitas Virtual</th><th>PNL Harian Virtual</th><th>Total ROI</th><th>PNL Harian Real (Cashflow-Adjusted)</th></tr></thead>
+            <tbody>{daily_pnl_rows_html}</tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ==================== VIEW 2: VIRTUAL PORTFOLIO ($10K) ==================== -->
@@ -1086,7 +1206,7 @@ def generate_web_dashboard(
         <div class="kpi-card">
           <div class="kpi-head"><span class="icon-box">💰</span><span>Gross Equity</span></div>
           <div class="kpi-val mono">${live_eq:,.2f}</div>
-          <div class="kpi-sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% Gross ROI</div>
+          <div class="kpi-sub {'pos' if live_roi >= 0 else 'neg'}">{live_roi:+.2f}% ROI · Hari Ini <span class="{'pos' if v_daily_pnl_usd >= 0 else 'neg'}">{v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-head"><span class="icon-box">🧾</span><span>Net After-Fee</span></div>
@@ -1141,6 +1261,20 @@ def generate_web_dashboard(
           </div>
         </div>
       </div>
+
+      <div class="glass-card" style="margin-top:16px">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">📅</span>Riwayat PNL Harian (15 Hari Terakhir)</h2>
+          <span class="chip {'chip-teal' if v_daily_pnl_usd >= 0 else 'chip-red'} mono">Virtual Hari Ini: {v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span>
+        </div>
+        <p class="card-sub" style="margin:0 0 12px">Selisih ekuitas harian otomatis mengecualikan deposit/penarikan eksternal pada Real Money (NAV TWR).</p>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Tanggal</th><th>Ekuitas Virtual</th><th>PNL Harian Virtual</th><th>Total ROI</th><th>PNL Harian Real (Cashflow-Adjusted)</th></tr></thead>
+            <tbody>{daily_pnl_rows_html}</tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ==================== VIEW 3: REAL MONEY (TOKOCRYPTO) ==================== -->
@@ -1167,7 +1301,7 @@ def generate_web_dashboard(
           <div class="kpi-card">
             <div class="kpi-head"><span>Real TWR (NAV) vs Paper</span></div>
             <div class="kpi-val mono {'pos' if rm_roi >= 0 else 'neg'}">{rm_roi:+.2f}%</div>
-            <div class="kpi-sub">NAV <code>{rm_nav:.2f}</code> · Paper {rm_paper_roi:+.2f}% (Gap {rm_gap:+.2f}%)</div>
+            <div class="kpi-sub">Hari Ini <span class="rm-secret {'pos' if rm_daily_pnl_usd >= 0 else 'neg'}">{rm_daily_pnl_usd:+,.2f}$ / Rp {rm_daily_pnl_idr:+,}</span> ({rm_daily_twr_pct:+.2f}% TWR) · NAV <code>{rm_nav:.2f}</code></div>
           </div>
           <div class="kpi-card">
             <div class="kpi-head"><span>Slippage &amp; Pajak PMK 50/2025</span></div>
@@ -1329,17 +1463,26 @@ function setHeroSource(src) {{
   const lbl = document.getElementById('heroLabel');
   const val = document.getElementById('heroVal');
   const roi = document.getElementById('heroRoi');
+  const dpnl = document.getElementById('heroDailyPnl');
   if (src === 'real') {{
     lbl.textContent = 'Real-Money Balance (Tokocrypto Read-Only)';
     val.innerHTML = `<span class="rm-secret">${{formatUsd({rm_eq_u:.2f})}}</span> <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD · <span class="rm-secret">Rp {rm_eq_i:,}</span></span>`;
     roi.textContent = '{rm_roi:+.2f}% TWR';
     roi.className = 'chip ' + ({'true' if rm_roi >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+    if (dpnl) {{
+      dpnl.innerHTML = `Hari Ini <span class="rm-secret">{rm_daily_pnl_usd:+,.2f}$ / Rp {rm_daily_pnl_idr:+,}</span> ({rm_daily_twr_pct:+.2f}%)`;
+      dpnl.className = 'chip mono ' + ({'true' if rm_daily_pnl_usd >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+    }}
     applyMaskState();
   }} else {{
     lbl.textContent = 'Virtual Portfolio Balance ($10K Paper)';
     val.innerHTML = `${{formatUsd({live_eq:.2f})}} <span style="font-size:0.85rem;color:var(--muted);font-weight:500">USD</span>`;
     roi.textContent = '{live_roi:+.2f}% ROI';
     roi.className = 'chip ' + ({'true' if live_roi >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+    if (dpnl) {{
+      dpnl.textContent = 'Hari Ini {v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)';
+      dpnl.className = 'chip mono ' + ({'true' if v_daily_pnl_usd >= 0 else 'false'} ? 'chip-teal' : 'chip-red');
+    }}
   }}
   drawHeroChart();
 }}
