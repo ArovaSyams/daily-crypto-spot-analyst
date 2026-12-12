@@ -1859,14 +1859,20 @@ function runDcaSimulation() {{
     const sRet = Number(m.sys_ret) || 0.0;
     const bRet = Number(m.btc_ret) || 0.0;
     const reg = String(m.regime || 'NEUTRAL').toUpperCase();
-    const cFrac = mode === 'full' ? 1.0 : (mode === 'none' ? 0.0 : (reg === 'BULL' ? (DATA.comp_bull || 0.75) : (reg === 'BEAR' ? (DATA.comp_bear || 0.35) : (DATA.comp_neu || 0.50))));
+    const regFrac = reg === 'BULL' ? (DATA.comp_bull || 0.75) : (reg === 'BEAR' ? (DATA.comp_bear || 0.35) : (DATA.comp_neu || 0.50));
 
-    // Deposit-Aware Dynamic Compounding: 100% principal + cFrac * profit above Stage 3 ($500)
+    // Note: sRet already reflects Dynamic Compounding (75/50/35%); avoid double-haircut in 'dynamic' mode.
     const calcEffRet = (eqNow, rawR) => {{
       if (eqNow <= 0) return 0;
-      if (eqNow <= stage3ThreshIdr) return rawR;
-      const effBase = eqNow >= contrib ? (contrib + cFrac * (eqNow - contrib)) : Math.max(contrib * 0.25, eqNow);
-      return (effBase / eqNow) * rawR;
+      if (mode === 'dynamic') return rawR;
+      if (mode === 'none') {{
+        return eqNow > contrib ? (contrib / eqNow) * rawR : rawR;
+      }}
+      // mode === 'full': scale back up from regime-throttled compounding toward 100% profit compounding
+      if (eqNow <= stage3ThreshIdr || eqNow <= contrib) return rawR;
+      const dynBase = contrib + regFrac * (eqNow - contrib);
+      const lift = Math.min(1.65, eqNow / Math.max(1, dynBase));
+      return rawR * lift;
     }};
     const effSysR = calcEffRet(sysEq, sRet);
     // Realistic OOS haircut (-37% on positive monthly edge, full drawdown on negative months)
@@ -1913,10 +1919,11 @@ function runDcaSimulation() {{
   const oosProf = oosEq - contrib, oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
   const btcProf = btcEq - contrib, btcRoi = contrib > 0 ? (btcProf / contrib) * 100.0 : 0.0;
 
+  const sysTwr = navIdx - 100.0;
   document.getElementById('dcaKpiContrib').textContent = fmtIdrShort(contrib);
   document.getElementById('dcaKpiContribSub').textContent = `${{slice.length}} bulan × ${{fmtIdrShort(depIdr)}}` + (initIdr > 0 ? ` + Awal ${{fmtIdrShort(initIdr)}}` : '');
   document.getElementById('dcaKpiSysEq').textContent = fmtIdrShort(sysEq);
-  document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · MaxDD ${{sysMdd.toFixed(1)}}%`;
+  document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · TWR ${{sysTwr >= 0 ? '+' : ''}}${{Math.round(sysTwr)}}% · MaxDD ${{sysMdd.toFixed(1)}}%`;
   document.getElementById('dcaKpiOosEq').textContent = fmtIdrShort(oosEq);
   document.getElementById('dcaKpiOosSub').innerHTML = `Profit <b>${{oosProf >= 0 ? '+' : ''}}${{fmtIdrShort(oosProf)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)`;
   document.getElementById('dcaKpiBtcEq').textContent = fmtIdrShort(btcEq);
