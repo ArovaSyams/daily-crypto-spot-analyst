@@ -5702,14 +5702,23 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn("ym", m_rets[0])
         self.assertIn("sys_ret", m_rets[0])
         self.assertIn("btc_ret", m_rets[0])
+        self.assertIn("partial", m_rets[0])
         self.assertIn(m_rets[0]["regime"], {"BULL", "NEUTRAL", "BEAR"})
 
-        # 2. Dashboard embeds interactive 1-8Y DCA & Dynamic Compounding Simulator widget
+        # 2. Dashboard embeds interactive 1-8Y DCA & Dynamic Compounding Simulator widget + honest Point-A labels
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             (td / "data").mkdir(parents=True, exist_ok=True)
             (td / "data" / "stress_test_latest.json").write_text(
-                json.dumps({"monthly_returns_8y": m_rets}),
+                json.dumps({"monthly_returns_8y": m_rets, "baseline_8y": {"max_drawdown_pct": -30.68}}),
+                encoding="utf-8",
+            )
+            (td / "data" / "portfolio_backtest_latest.json").write_text(
+                json.dumps({"net_roi_pct": 513.71, "cpcv_pbo_audit": {"pbo_pct": 73.3, "overfit_verdict": "ROBUST_PLATEAU"}}),
+                encoding="utf-8",
+            )
+            (td / "data" / "latest_scan.json").write_text(
+                json.dumps({"macro_status": {"btc_above_ema50": False}}),
                 encoding="utf-8",
             )
             out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "reports" / "dashboard.html")
@@ -5720,6 +5729,11 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn('id="dcaSimCanvas"', txt)
             self.assertIn("runDcaSimulation", txt)
             self.assertIn('"dca_monthly_8y"', txt)
+            self.assertNotIn("Zero-Overfit Verified", txt)
+            self.assertNotIn("Lift 5.2", txt)
+            self.assertIn("ROBUST_PLATEAU · PBO 73.3%", txt)
+            self.assertIn("8Y Baseline MaxDD: -30.7%", txt)
+            self.assertIn("50% Neutral", txt)
 
 
 if __name__ == "__main__":

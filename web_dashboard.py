@@ -693,10 +693,34 @@ def generate_web_dashboard(
     be_atr_lbl = float(cfg.get("trend_breakeven_shield_atr", 1.7))
     max_sl_lbl = float(cfg.get("trend_max_initial_sl_pct", 20.0))
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
-    dyn_badge = "75% Bull" if eq_above_ema else "35% Defensive"
-    dd_limit_pct = 35.0
-    dd_bar_w = min(100.0, max(3.0, (abs(live_mdd) / dd_limit_pct) * 100.0))
+    btc_above_50_live = (latest_scan.get("macro_status") or {}).get("btc_above_ema50")
+    try:
+        import market_scanner as _ms_dyn
+
+        eff_comp_f = _ms_dyn.resolve_dynamic_compounding_fraction(
+            cfg, eq_above_ema=eq_above_ema, btc_above_ema50=btc_above_50_live
+        )
+    except Exception:
+        eff_comp_f = float(cfg.get("compounding_bear_fraction", 0.35)) if not eq_above_ema else (
+            float(cfg.get("compounding_bull_fraction", 0.75)) if btc_above_50_live else float(cfg.get("compounding_profit_fraction", 0.50))
+        )
+    dyn_mode_word = "Defensive" if not eq_above_ema else ("Bull" if btc_above_50_live else "Neutral")
+    dyn_badge = f"{int(round(eff_comp_f * 100))}% {dyn_mode_word}"
+    dd_ref_raw = (stress.get("baseline_8y") or {}).get("max_drawdown_pct")
+    if dd_ref_raw is None:
+        dd_ref_raw = bt.get("max_drawdown_pct")
+    dd_limit_pct = abs(float(dd_ref_raw)) if dd_ref_raw is not None else 30.68
+    dd_bar_w = min(100.0, max(3.0, (abs(live_mdd) / max(1.0, dd_limit_pct)) * 100.0))
     heat_bar_w = min(100.0, max(3.0, (cur_heat_pct / max(1.0, max_heat_pct)) * 100.0))
+    audit_cpcv = bt.get("cpcv_pbo_audit") or {}
+    audit_pbo_v = audit_cpcv.get("pbo_pct")
+    audit_verdict_lbl = str(audit_cpcv.get("overfit_verdict") or stress_verdict or "AUDIT")
+    audit_chip_cls = "chip-amber" if (audit_pbo_v is not None and float(audit_pbo_v) >= 50.0) else "chip-teal"
+    audit_chip_txt = (
+        f"{html.escape(audit_verdict_lbl)} · PBO {float(audit_pbo_v):.1f}% · v{stress_ver}"
+        if audit_pbo_v is not None
+        else f"{html.escape(audit_verdict_lbl)} · v{stress_ver}"
+    )
 
     payload = {
         "dates": dates[-120:],
@@ -1186,7 +1210,7 @@ def generate_web_dashboard(
               <span class="mono {'neg' if live_mdd < -5 else 'pos'}"><b>{live_mdd:.2f}%</b></span>
             </div>
             <div class="bar-track"><div class="bar-fill danger" style="width:{dd_bar_w:.1f}%"></div></div>
-            <div class="risk-foot"><span>Current DD: {live_mdd:.2f}%</span><span>8Y Limit: -{dd_limit_pct:.0f}%</span></div>
+            <div class="risk-foot"><span>Current DD: {live_mdd:.2f}%</span><span>8Y Baseline MaxDD: -{dd_limit_pct:.1f}%</span></div>
           </div>
 
           <div class="risk-metric">
@@ -1439,9 +1463,9 @@ def generate_web_dashboard(
         <div class="glass-card">
           <div class="card-head">
             <h2 class="card-title"><span class="icon-box">🔭</span>Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
-            <span class="chip chip-teal">Lift 5.2×–7.3×</span>
+            <span class="chip chip-teal">Watchlist Breakout</span>
           </div>
-          <div class="card-sub" style="margin-bottom:12px">Uji 8Y: 45%–53% koin di radar ini benar-benar breakout dalam 5 hari ke depan.</div>
+          <div class="card-sub" style="margin-bottom:12px">Kandidat dengan jarak ≤ 5% ke Donchian 20D High &amp; Kaufman ER ≥ 0.25 (belum konfirmasi BUY).</div>
           <div class="tbl-wrap">{near_bo_html}</div>
         </div>
 
@@ -1493,7 +1517,7 @@ def generate_web_dashboard(
       <div class="glass-card" style="margin-bottom:16px">
         <div class="card-head">
           <h2 class="card-title"><span class="icon-box">🛡️</span>Extreme Stress-Test Audit (8 Tahun · 2018–2026)</h2>
-          <span class="chip chip-teal">Zero-Overfit Verified · v{stress_ver}</span>
+          <span class="chip {audit_chip_cls}">{audit_chip_txt}</span>
         </div>
         <div class="tbl-wrap">{stress_html}</div>
       </div>
@@ -1834,9 +1858,11 @@ function runDcaSimulation() {{
   const fx = Math.max(1, Number(DATA.usd_to_idr) || 18000);
   const stage3ThreshIdr = 500.0 * fx;
   const nMonths = Math.min(rawSeries.length, dcaYears * 12);
-  const slice = rawSeries.slice(-nMonths);
+  const fullSeries = rawSeries.filter(m => !m.partial);
+  const usePool = fullSeries.length >= 12 ? fullSeries : rawSeries;
+  const slice = usePool.slice(-Math.min(usePool.length, dcaYears * 12));
   const badge = document.getElementById('dcaPeriodBadge');
-  if (badge) badge.textContent = `${{dcaYears}} Tahun (${{slice[0].ym}} → ${{slice[slice.length - 1].ym}})`;
+  if (badge) badge.textContent = `${{dcaYears}} Tahun · ${{slice.length}} bln utuh (${{slice[0].ym}} → ${{slice[slice.length - 1].ym}})`;
 
   let contrib = initIdr;
   let sysEq = initIdr;

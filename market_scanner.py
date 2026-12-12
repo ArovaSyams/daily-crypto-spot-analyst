@@ -11794,6 +11794,8 @@ def run_portfolio_walk_forward_backtest(
                 "sys_ret": round(s_ret, 5),
                 "btc_ret": round(b_ret, 5),
                 "regime": reg_lbl,
+                "days": len(pts),
+                "partial": len(pts) < 20,
             })
 
     def _reg_stats(r_list: list[float]) -> tuple[float, float | None]:
