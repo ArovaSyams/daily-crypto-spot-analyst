@@ -8807,12 +8807,13 @@ def auto_register_daily_paper_picks(
             "thesis_summary": thesis,
             "report_path": rel_report,
         }
+        ch_mult_lbl = float(config.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
         report_md = "\n".join([
             f"# Auto-Paper Trend-Breakout Note — {cand.get('name', sym)} ({sym})",
             "",
             f"- **Tanggal:** `{today_str}` | **Sleeve:** `TREND_BREAKOUT` (Quant Science v{SCANNER_VERSION})",
             f"- **Breakout Signal:** Close `{fmt_price(price)}` > Donchian 20D High `{fmt_price(cand.get('donchian_high_20d'))}` (`+{cand.get('donchian_breakout_pct')}%`) | CMF20 `{cand.get('cmf_20d')}` | AR-CHL `{cand.get('ar_spread_21d_bps')} bps`",
-            f"- **Exit Engine:** Chuck LeBeau Chandelier Trailing Stop (`HighestHigh_22 - 3.0×ATR`) awal di `{fmt_price(ch_sl)}` (No Fixed TP — biarkan pemenang berlari; keluar hanya saat 1D Close < Chandelier Stop).",
+            f"- **Exit Engine:** Chuck LeBeau Chandelier Trailing Stop (`HighestHigh_22 - {ch_mult_lbl:.1f}×ATR`) awal di `{fmt_price(ch_sl)}` (No Fixed TP — biarkan pemenang berlari; keluar hanya saat 1D Close < Chandelier Stop).",
             f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
         ]) + "\n"
         atomic_write_text(BASE_DIR / rel_report, report_md)
@@ -9992,18 +9993,35 @@ def run_scan(
             "[UNIVERSE KOSONG] Tidak ada aset non-benchmark di UNIVERSE — lakukan verifikasi Syariah Stage-2 dari reports/DISCOVERY_RADAR.md untuk mengisi UNIVERSE.",
         )
 
+    dual_on = bool(config.get("dual_engine_enabled", DEFAULT_CONFIG["dual_engine_enabled"]))
+    dip_slots_cfg = (
+        int(config.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"]))
+        if dual_on
+        else int(config.get("max_active_paper_positions", DEFAULT_CONFIG["max_active_paper_positions"]))
+    )
+
     if portfolio_heat.get("turbulence_shock"):
         turb_cut_pct = (1.0 - float(config.get("turbulence_alloc_multiplier", 0.70))) * 100.0
+        turb_note = (
+            f"Alokasi Dip dipangkas {turb_cut_pct:.0f}% otomatis!"
+            if dip_slots_cfg > 0
+            else "Monitoring stres sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+        )
         radar_alerts.insert(
             0,
-            f"[TURBULENCE SHOCK ALERT] Mahalanobis Turbulence Index = {portfolio_heat.get('turbulence_index')} ({portfolio_heat.get('turbulence_percentile')}th pct) — Alokasi posisi baru dipangkas {turb_cut_pct:.0f}% otomatis!",
+            f"[TURBULENCE SHOCK ALERT] Mahalanobis Turbulence Index = {portfolio_heat.get('turbulence_index')} ({portfolio_heat.get('turbulence_percentile')}th pct) — {turb_note}",
         )
 
     if portfolio_heat.get("absorption_fragility_alert"):
         ar_cut_pct = (1.0 - float(config.get("absorption_ratio_alloc_multiplier", 0.65))) * 100.0
+        ar_note = (
+            f"Kerapuhan korelasi sistemik tinggi, alokasi Dip dipangkas {ar_cut_pct:.0f}% otomatis!"
+            if dip_slots_cfg > 0
+            else "Monitoring kerapuhan korelasi sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+        )
         radar_alerts.insert(
             0,
-            f"[SPECTRAL ABSORPTION ALERT] Ledoit-Wolf PCA Absorption Ratio = {portfolio_heat.get('absorption_ratio')} (z={portfolio_heat.get('absorption_ratio_zscore')}) — Kerapuhan korelasi sistemik tinggi, alokasi posisi baru dipangkas {ar_cut_pct:.0f}% otomatis!",
+            f"[SPECTRAL ABSORPTION ALERT] Ledoit-Wolf PCA Absorption Ratio = {portfolio_heat.get('absorption_ratio')} (z={portfolio_heat.get('absorption_ratio_zscore')}) — {ar_note}",
         )
 
     hmm_thresh = float(config.get("hmm_stress_haircut_threshold_pct", 55.0))
@@ -10011,9 +10029,14 @@ def run_scan(
     if hmm_p is not None and float(hmm_p) >= hmm_thresh:
         hmm_mult = float(hmm_info.get("hmm_alloc_multiplier") or 1.0)
         hmm_cut = (1.0 - hmm_mult) * 100.0
+        hmm_note = (
+            f"Alokasi Dip dipangkas {hmm_cut:.0f}% otomatis!"
+            if dip_slots_cfg > 0
+            else "Monitoring rezim stres BTC (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+        )
         radar_alerts.insert(
             0,
-            f"[HMM STRESS REGIME] BTC Hidden Markov P(Stress) = {hmm_p}% (>= {hmm_thresh:.0f}%, state `{hmm_info.get('hmm_regime_label')}`) — Alokasi posisi baru dipangkas {hmm_cut:.0f}% otomatis!",
+            f"[HMM STRESS REGIME] BTC Hidden Markov P(Stress) = {hmm_p}% (>= {hmm_thresh:.0f}%, state `{hmm_info.get('hmm_regime_label')}`) — {hmm_note}",
         )
 
     existing_div_syms = {
@@ -10062,7 +10085,7 @@ def run_scan(
         or macro_status.get("btc_risk_off")
     )
     top3: list[dict[str, Any]] = []
-    if not macro_blocked and qualified_candidates:
+    if dip_slots_cfg > 0 and not macro_blocked and qualified_candidates:
         shortlist = qualified_candidates[:5]
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(shortlist)) as pool:
             enriched_shortlist = list(pool.map(lambda item: enrich_top_finalist(item, config), shortlist))
@@ -10079,7 +10102,6 @@ def run_scan(
         top3 = enriched_eligible[:3]
         qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
 
-    dual_on = bool(config.get("dual_engine_enabled", True))
     trend_blocked = bool(macro_status.get("macro_blackout") or macro_status.get("btc_risk_off"))
     trend_qualified = [a for a in non_cooldown if a.get("trend_eligible")]
     trend_qualified.sort(key=lambda a: float(a.get("trend_breakout_score") or -99.0), reverse=True)
@@ -10123,10 +10145,17 @@ def run_scan(
         stand_reason = "Macro Event Blackout aktif (FOMC/CPI H-2) — defensif, tidak ada entry baru."
     elif macro_status.get("btc_risk_off"):
         stand_reason = f"Extreme Risk-Off BTC ({'; '.join(macro_status.get('btc_notes', []))}) — tunggu konfirmasi."
-    elif len(top3) == 0:
-        stand_reason = f"0 dari {len(non_cooldown)} kandidat siap-beli (non-cooldown & belum open) lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
+    elif len(trend_top3) == 0 and len(top3) == 0 and len(mom_top2) == 0:
+        if dual_on and dip_slots_cfg == 0:
+            stand_reason = (
+                f"0 dari {len(non_cooldown)} kandidat siap-beli lolos gerbang TREND_BREAKOUT "
+                f"(Donchian 20D + ER20 >= {float(config.get('trend_min_kaufman_er20', DEFAULT_CONFIG['trend_min_kaufman_er20'])):.2f} + Microstructure Hard Gate) — tahan 100% kas."
+            )
+        else:
+            stand_reason = f"0 dari {len(non_cooldown)} kandidat siap-beli (non-cooldown & belum open) lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
     else:
-        stand_reason = f"{len(qualified_candidates)} kandidat lolos Trade Eligibility & Microstructure Gate."
+        total_pass = len(trend_top3) + len(top3) + len(mom_top2)
+        stand_reason = f"{total_pass} kandidat lolos Trade Eligibility & Microstructure Gate."
 
     rejected_preview = [
         {

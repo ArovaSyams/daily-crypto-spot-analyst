@@ -12,7 +12,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import math
 import re
+import statistics
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -170,12 +172,162 @@ def fetch_binance_spot_symbols() -> set[str]:
     return set()
 
 
+def run_trend_breakout_asset_backtest(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    *,
+    opens: list[float] | None = None,
+    entry_slip_bps: float = 10.0,
+    sl_slip_bps: float = 25.0,
+    fee_bps: float = 12.5,
+    donchian_days: int = 20,
+    chandelier_days: int = 22,
+    chandelier_atr_mult: float = 3.5,
+    min_er20: float = 0.25,
+    be_shield_atr: float = 1.8,
+) -> dict[str, Any]:
+    """Run causal single-asset TREND_BREAKOUT (Donchian 20D + Chandelier 3.5xATR + ER20 + BE1.8x) walk-forward backtest."""
+    n = len(closes)
+    if n < 60 or len(highs) != n or len(lows) != n:
+        return {
+            "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+            "bt_signals": 0,
+            "bt_win_rate_pct": None,
+            "bt_expectancy_pct": None,
+            "bt_profit_factor": None,
+            "bt_pvalue": None,
+            "bt_regime_stable": False,
+        }
+    op_arr = opens if (opens is not None and len(opens) == n) else closes
+    fee_side = max(0.0, float(fee_bps)) / 10000.0
+    e_slip = max(0.0, float(entry_slip_bps)) / 10000.0
+    s_slip = max(0.0, float(sl_slip_bps)) / 10000.0
+
+    # Precompute ATR-14 (Wilder-like SMA/EMA causal) and Kaufman ER_20
+    tr_list: list[float] = [highs[0] - lows[0]]
+    for i in range(1, n):
+        tr_list.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+    atr_arr: list[float | None] = [None] * n
+    if n >= 15:
+        cur_atr = sum(tr_list[1:15]) / 14.0
+        atr_arr[14] = cur_atr
+        for i in range(15, n):
+            cur_atr = (cur_atr * 13.0 + tr_list[i]) / 14.0
+            atr_arr[i] = cur_atr
+
+    rets: list[float] = []
+    half_idx = n // 2
+    first_half_rets: list[float] = []
+    second_half_rets: list[float] = []
+
+    in_pos = False
+    entry_px = 0.0
+    active_sl = 0.0
+    atr_entry = 0.0
+    high_since = 0.0
+    entry_bar = 0
+    cooldown_until = 0
+    pending_entry = False
+
+    start_i = max(donchian_days + 2, chandelier_days + 2, 25)
+    for t in range(start_i, n):
+        if pending_entry and not in_pos:
+            raw_o = float(op_arr[t] or closes[t])
+            atr_prev = atr_arr[t - 1]
+            if raw_o > 0.0 and atr_prev and atr_prev > 0.0:
+                entry_px = raw_o * (1.0 + e_slip)
+                atr_entry = float(atr_prev)
+                active_sl = max(0.0001, entry_px - chandelier_atr_mult * atr_entry)
+                high_since = entry_px
+                entry_bar = t
+                in_pos = True
+            pending_entry = False
+
+        if in_pos:
+            atr_v = float(atr_arr[t] or atr_entry)
+            high_since = max(high_since, highs[t])
+            hi_22 = max(highs[max(0, t - chandelier_days + 1) : t + 1])
+            ref_hi = max(high_since, hi_22)
+            ch_sl = ref_hi - chandelier_atr_mult * atr_v
+            if ch_sl > active_sl:
+                active_sl = ch_sl
+            if be_shield_atr > 0.0 and high_since >= entry_px + be_shield_atr * atr_entry:
+                active_sl = max(active_sl, entry_px * 1.002)
+            if closes[t] <= active_sl:
+                ex_px = closes[t] * (1.0 - s_slip)
+                gross_r = (ex_px / entry_px) - 1.0
+                net_r = ((1.0 + gross_r) * (1.0 - fee_side) / (1.0 + fee_side)) - 1.0
+                ret_pct = net_r * 100.0
+                rets.append(ret_pct)
+                if entry_bar < half_idx:
+                    first_half_rets.append(ret_pct)
+                else:
+                    second_half_rets.append(ret_pct)
+                in_pos = False
+                cooldown_until = t + 3
+            continue
+
+        if t >= n - 1 or t < cooldown_until:
+            continue
+        atr_t = atr_arr[t]
+        if not atr_t or atr_t <= 0.0:
+            continue
+        h20_prev = max(highs[t - donchian_days : t])
+        if closes[t] <= h20_prev:
+            continue
+        if min_er20 > 0.0:
+            net20 = abs(closes[t] - closes[t - 20])
+            path20 = sum(abs(closes[k] - closes[k - 1]) for k in range(t - 19, t + 1))
+            er20 = (net20 / path20) if path20 > 1e-12 else 0.0
+            if er20 < min_er20:
+                continue
+        pending_entry = True
+
+    sigs = len(rets)
+    if sigs == 0:
+        return {
+            "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+            "bt_signals": 0,
+            "bt_win_rate_pct": None,
+            "bt_expectancy_pct": None,
+            "bt_profit_factor": None,
+            "bt_pvalue": None,
+            "bt_regime_stable": False,
+        }
+    wr = round(sum(1 for r in rets if r > 0.0) / float(sigs) * 100.0, 1)
+    ev = round(statistics.mean(rets), 2)
+    wins_s = sum(r for r in rets if r > 0.0)
+    loss_s = abs(sum(r for r in rets if r < 0.0))
+    pf = round(wins_s / loss_s, 2) if loss_s > 0.0 else (9.99 if wins_s > 0.0 else 0.0)
+    pval = None
+    if sigs >= 4:
+        sd = statistics.stdev(rets)
+        if sd > 1e-9:
+            t_stat = (statistics.mean(rets) / (sd / math.sqrt(sigs)))
+            pval = round(0.5 * math.erfc(t_stat / math.sqrt(2.0)), 4)
+    stable = bool(
+        first_half_rets and second_half_rets
+        and statistics.mean(first_half_rets) > 0.0
+        and statistics.mean(second_half_rets) > 0.0
+    )
+    return {
+        "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+        "bt_signals": sigs,
+        "bt_win_rate_pct": wr,
+        "bt_expectancy_pct": ev,
+        "bt_profit_factor": pf,
+        "bt_pvalue": pval,
+        "bt_regime_stable": stable,
+    }
+
+
 def evaluate_external_candidate(
     coin: dict[str, Any],
     binance_symbols: set[str],
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Fetch >=365D history on Binance Spot and compute 1500D backtest + discovery score."""
+    """Fetch >=365D history on Binance Spot and compute 1500D backtest + discovery score aligned to active engine."""
     sym = (coin.get("symbol") or "").upper()
     bsym = f"{sym}USDT"
     if binance_symbols and bsym not in binance_symbols:
@@ -209,35 +361,69 @@ def evaluate_external_candidate(
     rsi_1d = rsi_series[-1] if rsi_series else None
     zh = ms.calc_zscore_and_hurst(closes)
     adx_bbw = ms.calc_adx_and_bbw(highs, lows, closes)
+    ttm_er = ms.calc_ttm_squeeze_and_kaufman_er(highs, lows, closes)
     cfg = config if config is not None else ms.DEFAULT_CONFIG
-    bt = ms.run_walk_forward_backtest(
-        highs,
-        lows,
-        closes,
-        opens=opens,
-        entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
-        sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
-        fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
-    )
+    use_trend_bt = bool(cfg.get("dual_engine_enabled", True)) and int(cfg.get("dip_sleeve_max_slots", 0)) == 0
 
-    # Compute Discovery Fitness Score (0..100)
+    if use_trend_bt:
+        bt = run_trend_breakout_asset_backtest(
+            highs,
+            lows,
+            closes,
+            opens=opens,
+            entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
+            sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
+            fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
+            donchian_days=int(cfg.get("trend_donchian_days", 20)),
+            chandelier_days=int(cfg.get("trend_chandelier_days", 22)),
+            chandelier_atr_mult=float(cfg.get("trend_chandelier_atr_mult", 3.5)),
+            min_er20=float(cfg.get("trend_min_kaufman_er20", 0.25)),
+            be_shield_atr=float(cfg.get("trend_breakeven_shield_atr", 1.8)),
+        )
+    else:
+        bt = ms.run_walk_forward_backtest(
+            highs,
+            lows,
+            closes,
+            opens=opens,
+            entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
+            sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
+            fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
+        )
+
+    # Compute Discovery Fitness Score (0..100) aligned to active engine (Trend-Breakout vs legacy Dip)
     emp_pts = 0.0
     ev = bt.get("bt_expectancy_pct")
     wr = bt.get("bt_win_rate_pct")
+    pf = bt.get("bt_profit_factor")
     sigs = bt.get("bt_signals") or 0
     pv = bt.get("bt_pvalue")
-    if sigs >= 12:
-        emp_pts += 8.0
-    elif sigs >= 6:
-        emp_pts += 4.0
-    if ev is not None:
-        emp_pts += 12.0 if ev >= 3.0 else (7.0 if ev > 0.0 else 0.0)
-    if wr is not None:
-        emp_pts += 7.0 if wr >= 55.0 else (4.0 if wr >= 50.0 else 0.0)
-    if bt.get("bt_regime_stable"):
-        emp_pts += 4.0
-    if pv is not None and pv <= 0.25:
-        emp_pts += 4.0
+    if use_trend_bt:
+        if sigs >= 8:
+            emp_pts += 8.0
+        elif sigs >= 4:
+            emp_pts += 4.0
+        if ev is not None:
+            emp_pts += 12.0 if ev >= 6.0 else (8.0 if ev >= 2.0 else (4.0 if ev > 0.0 else 0.0))
+        if pf is not None:
+            emp_pts += 7.0 if pf >= 2.0 else (4.0 if pf >= 1.35 else 0.0)
+        if bt.get("bt_regime_stable"):
+            emp_pts += 4.0
+        if pv is not None and pv <= 0.25:
+            emp_pts += 4.0
+    else:
+        if sigs >= 12:
+            emp_pts += 8.0
+        elif sigs >= 6:
+            emp_pts += 4.0
+        if ev is not None:
+            emp_pts += 12.0 if ev >= 3.0 else (7.0 if ev > 0.0 else 0.0)
+        if wr is not None:
+            emp_pts += 7.0 if wr >= 55.0 else (4.0 if wr >= 50.0 else 0.0)
+        if bt.get("bt_regime_stable"):
+            emp_pts += 4.0
+        if pv is not None and pv <= 0.25:
+            emp_pts += 4.0
 
     tok_pts = 0.0
     if circ_ratio is not None:
@@ -255,12 +441,21 @@ def evaluate_external_candidate(
     tech_pts = 10.0
     if adx_bbw.get("falling_knife_risk"):
         tech_pts -= 5.0
-    if rsi_1d is not None and 28.0 <= rsi_1d <= 48.0:
-        tech_pts += 6.0
-    elif rsi_1d is not None and rsi_1d >= 65.0:
-        tech_pts -= 4.0
-    if zh.get("hurst_100d") is not None and zh["hurst_100d"] < 0.48:
-        tech_pts += 4.0
+    if use_trend_bt:
+        er20_val = ttm_er.get("kaufman_er_20")
+        if er20_val is not None and float(er20_val) >= 0.25:
+            tech_pts += 5.0
+        if zh.get("hurst_100d") is not None and zh["hurst_100d"] >= 0.50:
+            tech_pts += 5.0
+        elif zh.get("hurst_100d") is not None and zh["hurst_100d"] < 0.42:
+            tech_pts -= 2.0
+    else:
+        if rsi_1d is not None and 28.0 <= rsi_1d <= 48.0:
+            tech_pts += 6.0
+        elif rsi_1d is not None and rsi_1d >= 65.0:
+            tech_pts -= 4.0
+        if zh.get("hurst_100d") is not None and zh["hurst_100d"] < 0.48:
+            tech_pts += 4.0
 
     total_score = round(min(100.0, max(0.0, emp_pts + tok_pts + liq_pts + tech_pts)), 1)
 
@@ -281,11 +476,14 @@ def evaluate_external_candidate(
         "rsi_1d_closed": round(rsi_1d, 2) if rsi_1d is not None else None,
         "zscore_50d": zh.get("zscore_50d"),
         "hurst_100d": zh.get("hurst_100d"),
+        "kaufman_er_20": ttm_er.get("kaufman_er_20"),
         "adx_14": adx_bbw.get("adx_14"),
         "falling_knife_risk": adx_bbw.get("falling_knife_risk"),
+        "bt_engine": bt.get("bt_engine", "DIP_REVERSION_3TRANCHE"),
         "bt_signals": sigs,
         "bt_win_rate_pct": wr,
         "bt_expectancy_pct": ev,
+        "bt_profit_factor": pf,
         "bt_pvalue": pv,
         "bt_regime_stable": bt.get("bt_regime_stable"),
         "discovery_score": total_score,

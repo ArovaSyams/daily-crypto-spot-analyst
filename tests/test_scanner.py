@@ -3698,7 +3698,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 return {"bt_signals": 12, "bt_win_rate_pct": 60.0, "bt_expectancy_pct": 5.0, "bt_pvalue": 0.1, "bt_regime_stable": True}
 
             ms.run_walk_forward_backtest = _fake_bt
-            custom_cfg = {**ms.DEFAULT_CONFIG, "backtest_entry_slippage_bps": 15.0, "backtest_sl_slippage_bps": 30.0, "paper_fee_bps": 20.0}
+            custom_cfg = {**ms.DEFAULT_CONFIG, "dip_sleeve_max_slots": 2, "backtest_entry_slippage_bps": 15.0, "backtest_sl_slippage_bps": 30.0, "paper_fee_bps": 20.0}
             res_cand = dc.evaluate_external_candidate(
                 {"symbol": "TEST", "id": "test-coin", "name": "Test", "market_cap": 500_000_000, "total_volume": 30_000_000, "current_price": 10.0},
                 {"TESTUSDT"},
@@ -5400,6 +5400,63 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("OLD2", tg_msg)
             self.assertIn("+1", tg_msg)
             self.assertIn("-1", tg_msg)
+
+    def test_v1210_sync_fixes_no_dip_leak_trend_discovery_and_honest_alerts(self):
+        import discover_candidates as dc
+
+        # 1. Trend-Breakout single-asset backtest in discover_candidates produces positive edge on trending series
+        n = 420
+        opens = []
+        highs = []
+        lows = []
+        closes = []
+        px = 10.0
+        for i in range(n):
+            # Clean multi-wave uptrend with real pullbacks so Donchian 20D breakouts fire & Chandelier exits complete
+            phase = i % 70
+            step = 1.018 if phase < 42 else 0.980
+            op = px
+            cl = px * step
+            hi = max(op, cl) * 1.006
+            lo = min(op, cl) * 0.994
+            opens.append(round(op, 4))
+            highs.append(round(hi, 4))
+            lows.append(round(lo, 4))
+            closes.append(round(cl, 4))
+            px = cl
+
+        bt_tr = dc.run_trend_breakout_asset_backtest(
+            highs, lows, closes, opens=opens, entry_slip_bps=10.0, sl_slip_bps=25.0, fee_bps=12.5
+        )
+        self.assertEqual(bt_tr["bt_engine"], "TREND_BREAKOUT_DONCHIAN20_CH3.5")
+        self.assertGreaterEqual(bt_tr["bt_signals"], 2)
+        self.assertIsNotNone(bt_tr["bt_profit_factor"])
+        self.assertGreater(bt_tr["bt_profit_factor"], 1.0)
+
+        # 2. evaluate_external_candidate uses TREND_BREAKOUT_DONCHIAN20_CH3.5 by default in v12.10.0
+        orig_fetch = ms.fetch_binance_klines
+        try:
+            bars = [
+                {"open": opens[i], "high": highs[i], "low": lows[i], "close": closes[i], "quote_volume": 20_000_000.0}
+                for i in range(n)
+            ]
+            ms.fetch_binance_klines = lambda *a, **kw: (bars, "mock")
+            res = dc.evaluate_external_candidate(
+                {"symbol": "TRND", "id": "trend-coin", "name": "TrendCoin", "market_cap": 600_000_000, "total_volume": 35_000_000, "current_price": closes[-1], "market_cap_rank": 40},
+                {"TRNDUSDT"},
+                config=ms.DEFAULT_CONFIG,
+            )
+            self.assertIsNotNone(res)
+            self.assertEqual(res["bt_engine"], "TREND_BREAKOUT_DONCHIAN20_CH3.5")
+            self.assertIn("bt_profit_factor", res)
+            self.assertIn("kaufman_er_20", res)
+        finally:
+            ms.fetch_binance_klines = orig_fetch
+
+        # 3. Auto-Paper Trend report note reflects configured 3.5xATR (no hardcoded 3.0xATR)
+        src_ms = Path(ms.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("HighestHigh_22 - 3.0×ATR", src_ms)
+        self.assertIn("if dip_slots_cfg > 0 and not macro_blocked and qualified_candidates:", src_ms)
 
 
 if __name__ == "__main__":
