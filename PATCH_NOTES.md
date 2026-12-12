@@ -1,6 +1,22 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v11.4.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.10.0`).
+
+---
+
+## `v12.10.0` (Major — `2026-12-12`)
+*Fokus: Pure Trend-Breakout `6T+0M+0D`, Optimasi Payoff (`Cap Initial SL <= 20%` + `Breakeven 1.7x ATR`), Tokocrypto Real-Money Sync & Deposit-Aware Dynamic Compounding, serta Dashboard Glassmorphic 6 View.*
+- **Pure Trend-Breakout (`6T+0M+0D`) & Optimasi Payoff (`cap_initial_stop_price()`, `trend_max_initial_sl_pct = 20.0`, `trend_breakeven_shield_atr = 1.7`):** Menonaktifkan sleeve `MOM_ROTATION` yang ber-EV negatif, membatasi jarak Cut-Loss awal maksimal `-20%` di mesin live, backtest, dan order ticket Tokocrypto, serta mempercepat *Breakeven Shield* ke `+1.7× ATR`. Hasil audit terbaru (`PASS_INSTITUTIONAL_RESILIENCE`): **8Y (`2018–2026`) `\$719,597.10`** (`MaxDD -30.68%`, `Calmar 2.25`), **Leave-ZEC-Out `\$644,022.29`**, **LUNA/FTT Collapse `\$705,952.61`**, **2× Friction `\$508,793.71`**, **Monte Carlo 1.000× `100.0%` profit** (`P5 \$109,841` / `Median \$522,103`), dan **1500D Walk-Forward `\$61,370.58`** (`+513.71%`, `Calmar 1.76`, `MaxDD -32.86%`).
+- **Tokocrypto Read-Only Sync, TWR & Deposit-Aware Dynamic Compounding (`tokocrypto_sync.py`, `calc_real_money_compounding_base()`):** Integrasi saldo spot/fiat IDR & order Tokocrypto (*read-only* HMAC-SHA256 + audit `canWithdraw`), pajak **PMK 50/2025 (PPh 22 `0.21%`)**, deteksi otomatis top-up/withdraw + **NAV Time-Weighted Return (TWR)**, Mode Auto-Adaptif Modal Kecil (`Stage 1/2/3`, min `\$5`), substitusi otomatis koin non-listing `_USDT` (mis. `ZEC`), serta *Dynamic Compounding* (`75% Bull / 50% Neutral / 35% Bear`) yang menjaga `100%` akumulasi setoran sebagai modal pokok di Stage 3 (`>\$500`).
+- **Dashboard Web Interaktif Glassmorphic (`web_dashboard.py` → `reports/dashboard.html`):** UI Obsidian-Teal 6 tab (`Overview`, `Virtual $10K`, `Real Money`, `Breakout Radar`, `Riwayat Eksekusi`, `Stress Audit 8Y`), tombol `Mask Saldo`, **PNL Harian** (Virtual & Cashflow-Adjusted Real Money + Riwayat 15 Hari), distribusi Monte Carlo & 1500D CPCV audit, auto-refresh setiap scan harian & monitor 3 jam-an beserta link klik langsung di laporan.
+- **Guard Operasional & Otomasi Universe:** Menambahkan **Universe Health & Delisting Guard** (`FREEZE_ENTRY`), **Live Edge Health** (`GREEN/AMBER/RED/EARLY_SAMPLE`), **Near-Breakout Radar** (`<=5% DC20`), **Macro Event Countdown** (FOMC & US CPI resmi BLS/The Fed), **Catastrophic Intraday/Depeg Guard**, serta **Automated Monthly Top-100 Discovery & Auto-Universe Rebalance** (`discover_candidates.py`).
+
+---
+
+## `v12.8.0 – v12.9.0` (Minor — `2026-12-08` s/d `2026-12-10`)
+*Fokus: Anti-Noise Gate, Live-Parity Backtest & Hardening Operasional.*
+- **Kaufman `ER_20 >= 0.25` & `Breakeven Shield`:** Memblokir breakout chop dengan efisiensi tren rendah dan mengunci stop ke impas (`+0.2%`) saat profit mencapai ambang ATR.
+- **100% Live-Parity Entry Cap & Hardening:** Menyamakan batas `auto_paper_top_n = 2` di backtest, menambahkan *Outlier Price Sanity Guard* (`>35%`), *Data Uncertainty Haircut* (`0.75×`), serta *Pre-Macro H-0 Profit Shield* (`1.0× ATR`).
 
 ---
 
