@@ -94,8 +94,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_donchian_days": 20,
     "trend_chandelier_days": 22,
     "trend_chandelier_atr_mult": 3.5,
+    "trend_max_initial_sl_pct": 20.0,
     "trend_min_kaufman_er20": 0.25,
-    "trend_breakeven_shield_atr": 1.8,
+    "trend_breakeven_shield_atr": 1.7,
     "outlier_price_max_jump_pct": 35.0,
     "data_uncertainty_haircut_mult": 0.75,
     "pre_macro_h0_shield_atr": 1.0,
@@ -1689,6 +1690,14 @@ def _estimate_live_paper_equity(
         else:
             mtm += float(p.get("cost_basis_remaining_usd") or 0.0)
     return round(max(0.0, cash + mtm), 2)
+
+
+def cap_initial_stop_price(entry_price: float, stop_price: float, max_sl_pct: float = 20.0) -> float:
+    """Enforce a maximum initial cut-loss distance (%) below entry without mutating trailing highs."""
+    if entry_price <= 0.0 or stop_price <= 0.0 or max_sl_pct <= 0.0:
+        return round(max(0.0001, stop_price), 6)
+    floor_px = entry_price * (1.0 - (max_sl_pct / 100.0))
+    return round(max(0.0001, max(float(stop_price), floor_px)), 6)
 
 
 def calc_vol_target_alloc_pct(
@@ -8748,6 +8757,8 @@ def auto_register_daily_paper_picks(
         ch_sl = cand.get("chandelier_stop_price")
         if not price or float(price) <= 0.0 or not ch_sl or float(ch_sl) >= float(price):
             continue
+        trend_max_sl_pct = float(config.get("trend_max_initial_sl_pct", DEFAULT_CONFIG["trend_max_initial_sl_pct"]))
+        ch_sl = cap_initial_stop_price(float(price), float(ch_sl), trend_max_sl_pct)
 
         alloc_pct = calc_vol_target_alloc_pct(float(price), float(ch_sl), config=config, fallback_alloc_pct=trend_alloc_base)
         if cand.get("gk_stress_haircut_applied"):
@@ -10989,6 +11000,7 @@ def run_portfolio_walk_forward_backtest(
     trend_include_btc_eth = bool(cfg.get("trend_include_btc_eth", DEFAULT_CONFIG["trend_include_btc_eth"]))
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
+    trend_max_init_sl_pct = float(cfg.get("trend_max_initial_sl_pct", DEFAULT_CONFIG["trend_max_initial_sl_pct"]))
     trend_min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     trend_be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
     daily_top_n = max(1, int(cfg.get("auto_paper_top_n", DEFAULT_CONFIG["auto_paper_top_n"])))
@@ -11184,6 +11196,8 @@ def run_portfolio_walk_forward_backtest(
                     sl_mult_use = mom_ch_mult if is_mom else ch_atr_mult
                     base_alloc_use = mom_rot_alloc if is_mom else trend_alloc_pct
                     sl_px = max(0.0001, exec_px - sl_mult_use * atr_t)
+                    if not is_mom:
+                        sl_px = cap_initial_stop_price(exec_px, sl_px, trend_max_init_sl_pct)
                     stop_dist_pct = max(3.0, (exec_px - sl_px) / exec_px * 100.0)
                     if vol_target_on:
                         base_alloc_use = calc_vol_target_alloc_pct(exec_px, sl_px, config=cfg, fallback_alloc_pct=base_alloc_use)
@@ -11788,6 +11802,8 @@ def run_portfolio_walk_forward_backtest(
     rob_tags: list[str] = []
     if trend_min_er20 > 0.0:
         rob_tags.append(f"ER20>={trend_min_er20:.2f}")
+    if trend_max_init_sl_pct > 0.0:
+        rob_tags.append(f"MaxSL<={trend_max_init_sl_pct:.0f}%")
     if trend_be_shield_atr > 0.0:
         rob_tags.append(f"BE{trend_be_shield_atr:.1f}x")
     rob_lbl = f" | {' + '.join(rob_tags)}" if rob_tags else ""

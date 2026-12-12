@@ -674,6 +674,8 @@ def generate_web_dashboard(
     bt_mdd_v = drift.get("backtest_max_dd_pct") if drift.get("backtest_max_dd_pct") is not None else bt.get("max_drawdown_pct")
     bt_mdd_txt = f"{float(bt_mdd_v):.2f}%" if bt_mdd_v is not None else "—"
     live_mdd_drift = float(drift.get("live_max_dd_pct") if drift.get("live_max_dd_pct") is not None else live_mdd)
+    be_atr_lbl = float(cfg.get("trend_breakeven_shield_atr", 1.7))
+    max_sl_lbl = float(cfg.get("trend_max_initial_sl_pct", 20.0))
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
     dyn_badge = "75% Bull" if eq_above_ema else "35% Defensive"
     dd_limit_pct = 35.0
@@ -1217,7 +1219,7 @@ def generate_web_dashboard(
       <div class="glass-card" style="padding:18px">
         <div class="card-head" style="margin-bottom:14px">
           <h2 class="card-title"><span class="icon-box">✨</span>System &amp; Strategy Overview</h2>
-          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · Breakeven 1.8×ATR · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
+          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · CapSL ≤{max_sl_lbl:.0f}% · Breakeven {be_atr_lbl:.1f}×ATR · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
         </div>
         <div class="goal-3">
           <div class="goal-card glow-teal">

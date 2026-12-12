@@ -378,6 +378,11 @@ def build_real_money_order_tickets(
 
     def _extract_trend(c: dict[str, Any], px: float) -> tuple[float, float | None, float | None, float | None, float]:
         sl = c.get("chandelier_stop_price")
+        max_sl_pct = float(cfg.get("trend_max_initial_sl_pct", 20.0))
+        if px > 0.0 and sl and max_sl_pct > 0.0:
+            sl_cap = round(px * (1.0 - max_sl_pct / 100.0), 6)
+            if float(sl) < sl_cap:
+                sl = sl_cap
         alloc = float(c.get("vol_target_alloc_pct") or cfg.get("trend_sleeve_alloc_pct", 12.0))
         if px > 0 and sl and float(sl) < px:
             dist = max(3.0, ((px - float(sl)) / px) * 100.0)

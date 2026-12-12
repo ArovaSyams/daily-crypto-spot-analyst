@@ -4494,7 +4494,8 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
 
     def test_v1280_kaufman_er20_and_breakeven_shield_live_and_backtest(self):
         self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_min_kaufman_er20"], 0.25, places=2)
-        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_breakeven_shield_atr"], 1.8, places=2)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_max_initial_sl_pct"], 20.0, places=2)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_breakeven_shield_atr"], 1.7, places=2)
 
         # 1. Kaufman ER_20 separates clean trends (>0.25) from noisy chop (<0.25)
         clean_c = [100.0 + i * 1.5 for i in range(30)]
@@ -4530,7 +4531,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             "status": "PAPER_TRACKED",
             "reference_spot_price": 100.0,
             "avg_entry_price": 100.0,
-            "high_since_entry": 109.5,  # >= 100 + 1.8 * 5.0 = 109.0
+            "high_since_entry": 109.0,  # >= 100 + 1.7 * 5.0 = 108.5
             "cut_loss": 92.0,
             "atr_entry": 5.0,
             "sim_initialized": True,
@@ -4544,13 +4545,13 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertAlmostEqual(pos_be["cut_loss"], 100.2, places=2)
         self.assertTrue(any("BREAKEVEN SHIELD" in a for a in alerts))
 
-        # 4. Backtest exposes ER20>=0.25 + BE1.8x in execution_model
+        # 4. Backtest exposes ER20>=0.25 + MaxSL<=20% + BE1.7x in execution_model
         kl = {
             "BTC": [{"open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "quote_volume": 1e8, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
             "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
         }
         bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
-        self.assertIn("ER20>=0.25 + BE1.8x", bt["execution_model"])
+        self.assertIn("ER20>=0.25 + MaxSL<=20% + BE1.7x", bt["execution_model"])
 
     def test_v1290_hardening_sanity_uncertainty_premacro_and_pure_trend_mom(self):
         # 1. Pure Trend+Momentum default (dip_sleeve_max_slots = 0)
@@ -5571,6 +5572,58 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("28.3% (BT)", txt)
             self.assertIn("1500D Walk-Forward Backtest", txt)
             self.assertIn("ROBUST_PLATEAU", txt)
+
+    def test_v1210_initial_sl_cap_20pct_live_ticket_and_backtest(self):
+        import ops_analytics
+
+        # 1. cap_initial_stop_price clamps wide SL (-30%) up to -20% floor, preserves tight SL (-10%)
+        self.assertAlmostEqual(ms.cap_initial_stop_price(100.0, 70.0, 20.0), 80.0, places=4)
+        self.assertAlmostEqual(ms.cap_initial_stop_price(100.0, 90.0, 20.0), 90.0, places=4)
+
+        # 2. Live Order Ticket clamps TREND_BREAKOUT initial SL to >= 80.0 (-20%) and computes vol-target alloc using 20% dist (2.5/20 = 12.5%)
+        tks = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "SOL", "price": 100.0, "chandelier_stop_price": 68.0}],
+            capital_usd=1000.0,
+            config=dict(ms.DEFAULT_CONFIG),
+        )
+        self.assertEqual(len(tks), 1)
+        self.assertAlmostEqual(tks[0]["stop_loss_1d_close"], 80.0, places=2)
+        self.assertAlmostEqual(tks[0]["base_alloc_pct"], 12.5, places=1)
+
+        # 3. Live auto_register_daily_paper_picks applies 20% initial SL cap on opened TREND_BREAKOUT position
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "reports").mkdir(parents=True, exist_ok=True)
+            orig_base = ms.BASE_DIR
+            try:
+                ms.BASE_DIR = td
+                wl = {"positions": [], "cooldown_days": 5}
+                pw = ms.default_paper_wallet()
+                cand_sol = {
+                    "symbol": "SOL",
+                    "price": 100.0,
+                    "chandelier_stop_price": 65.0,
+                    "atr_14": 10.0,
+                    "donchian_breakout_pct": 2.0,
+                    "cmf_20d": 0.1,
+                    "ar_spread_21d_bps": 40.0,
+                    "shariah_tier": "TIER_1_PURE_HALAL_UTILITY",
+                }
+                cnt = ms.auto_register_daily_paper_picks(
+                    date(2026, 12, 12),
+                    [],
+                    wl,
+                    pw,
+                    {"SOL": cand_sol},
+                    {**ms.DEFAULT_CONFIG, "auto_paper_enabled": True},
+                    [],
+                    trend_candidates=[cand_sol],
+                    mom_candidates=[],
+                )
+            finally:
+                ms.BASE_DIR = orig_base
+            self.assertEqual(cnt, 1)
+            self.assertAlmostEqual(wl["positions"][0]["cut_loss"], 80.0, places=2)
 
 
 if __name__ == "__main__":
