@@ -10252,6 +10252,8 @@ def run_scan(
                     "sortino_ratio": bt_port.get("sortino_ratio"),
                     "probabilistic_sharpe_pct": bt_port.get("probabilistic_sharpe_pct"),
                     "profit_factor": bt_port.get("profit_factor"),
+                    "win_rate_pct": bt_port.get("win_rate_pct"),
+                    "total_trades": bt_port.get("total_trades"),
                     "pbo_pct": cpcv_p.get("pbo_pct"),
                     "overfit_verdict": cpcv_p.get("overfit_verdict"),
                 }

@@ -487,28 +487,85 @@ def generate_web_dashboard(
     else:
         macro_cd_html = '<div class="empty-glass">Tidak ada jadwal FOMC/CPI mendatang di <code>config/macro_calendar.json</code>.</div>'
 
-    # Stress Test HTML
+    # Stress Test & 1500D Backtest Audit HTML (View 6)
+    def _num_or_dash(val: Any, suffix: str = "", fmt: str = "") -> str:
+        if val is None or val == "":
+            return "—"
+        if fmt:
+            try:
+                return f"{float(val):{fmt}}{suffix}"
+            except (TypeError, ValueError):
+                pass
+        return f"{html.escape(str(val))}{suffix}"
+
+    stress_ver = html.escape(str(stress.get("scanner_version") or cfg.get("version") or "12.10.0"))
+    stress_gen = html.escape(str(stress.get("generated_at") or "—")[:19].replace("T", " "))
     stress_verdict = str(stress.get("survival_verdict") or "N/A")
     mc_data = stress.get("monte_carlo_1000x") or {}
-    mc_prob = mc_data.get("prob_profit_pct", "—")
+    mc_prob = _num_or_dash(mc_data.get("prob_profit_pct"), "%")
     mc_p5 = float(mc_data.get("final_equity_p5_usd") or 0.0)
-    stress_html = '<div class="empty-glass">Jalankan <code>python stress_test_suite.py</code> untuk mengisi audit stress test 8 tahun.</div>'
+    stress_html = '<div class="empty-glass">Jalankan <code>python stress_test_suite.py --refresh</code> untuk mengisi audit stress test 8 tahun.</div>'
     if stress and stress.get("baseline_8y"):
         b8 = stress["baseline_8y"]
         nz = stress.get("leave_zec_out_8y") or {}
         cl = stress.get("luna_ftt_collapse_8y") or {}
         fr = stress.get("friction_2x_shock_8y") or {}
+        b8_start = html.escape(str(b8.get("period_start") or "—"))
+        b8_end = html.escape(str(b8.get("period_end") or "—"))
+        b8_bars = int(b8.get("bars_simulated") or 0)
+        mc_p25 = float(mc_data.get("final_equity_p25_usd") or 0.0)
+        mc_p50 = float(mc_data.get("final_equity_median_usd") or 0.0)
+        mc_p75 = float(mc_data.get("final_equity_p75_usd") or 0.0)
+        mc_p95 = float(mc_data.get("final_equity_p95_usd") or 0.0)
         stress_html = f"""
-        <div class="verdict-banner">✅ <b>{html.escape(stress_verdict)}</b> · Monte Carlo 1,000× Profit Prob: <b>{mc_prob}%</b> · P5 Worst Equity: <b>${mc_p5:,.0f}</b></div>
+        <div class="verdict-banner" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span>✅ <b>{html.escape(stress_verdict)}</b> · Monte Carlo 1,000× Profit Prob: <b>{mc_prob}</b> · P5 Worst: <b>${mc_p5:,.0f}</b> · Median: <b>${mc_p50:,.0f}</b></span>
+          <span class="mono" style="color:var(--muted)">v{stress_ver} · {b8_start} → {b8_end} ({b8_bars}h) · Audit: {stress_gen} UTC</span>
+        </div>
         <table>
-          <thead><tr><th>Skenario 8 Tahun</th><th>Ekuitas Akhir</th><th>ROI</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th></tr></thead>
+          <thead><tr><th>Skenario 8 Tahun</th><th>Ekuitas Akhir</th><th>ROI</th><th>CAGR</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th><th>Bear 2022</th></tr></thead>
           <tbody>
-            <tr><td><b>Baseline 8Y</b></td><td class="mono pos"><b>${float(b8.get('final_equity_usd') or 0):,.0f}</b></td><td class="mono">{float(b8.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{b8.get('max_drawdown_pct')}%</td><td class="mono">{b8.get('calmar_ratio')}</td><td class="mono">{b8.get('sharpe_ratio')}</td></tr>
-            <tr><td>Leave-ZEC-Out</td><td class="mono">${float(nz.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(nz.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{nz.get('max_drawdown_pct')}%</td><td class="mono">{nz.get('calmar_ratio')}</td><td class="mono">{nz.get('sharpe_ratio')}</td></tr>
-            <tr><td>LUNA/FTT Collapse (-95%)</td><td class="mono">${float(cl.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(cl.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{cl.get('max_drawdown_pct')}%</td><td class="mono">{cl.get('calmar_ratio')}</td><td class="mono">{cl.get('sharpe_ratio')}</td></tr>
-            <tr><td>2× Friction Shock</td><td class="mono">${float(fr.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(fr.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{fr.get('max_drawdown_pct')}%</td><td class="mono">{fr.get('calmar_ratio')}</td><td class="mono">{fr.get('sharpe_ratio')}</td></tr>
+            <tr><td><b>Baseline 8Y</b></td><td class="mono pos"><b>${float(b8.get('final_equity_usd') or 0):,.0f}</b></td><td class="mono">{float(b8.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{float(b8.get('cagr_pct') or 0):+.1f}%</td><td class="mono">{_num_or_dash(b8.get('max_drawdown_pct'), '%')}</td><td class="mono">{_num_or_dash(b8.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(b8.get('sharpe_ratio'))}</td><td class="mono">{float((b8.get('yearly_roi_pct') or {}).get('2022', 0)):+.1f}%</td></tr>
+            <tr><td>Leave-ZEC-Out</td><td class="mono">${float(nz.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(nz.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{float(nz.get('cagr_pct') or 0):+.1f}%</td><td class="mono">{_num_or_dash(nz.get('max_drawdown_pct'), '%')}</td><td class="mono">{_num_or_dash(nz.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(nz.get('sharpe_ratio'))}</td><td class="mono">{float((nz.get('yearly_roi_pct') or {}).get('2022', 0)):+.1f}%</td></tr>
+            <tr><td>LUNA/FTT Collapse (-95%)</td><td class="mono">${float(cl.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(cl.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{float(cl.get('cagr_pct') or 0):+.1f}%</td><td class="mono">{_num_or_dash(cl.get('max_drawdown_pct'), '%')}</td><td class="mono">{_num_or_dash(cl.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(cl.get('sharpe_ratio'))}</td><td class="mono">{float((cl.get('yearly_roi_pct') or {}).get('2022', 0)):+.1f}%</td></tr>
+            <tr><td>2× Friction Shock</td><td class="mono">${float(fr.get('final_equity_usd') or 0):,.0f}</td><td class="mono">{float(fr.get('net_roi_pct') or 0):+.1f}%</td><td class="mono">{float(fr.get('cagr_pct') or 0):+.1f}%</td><td class="mono">{_num_or_dash(fr.get('max_drawdown_pct'), '%')}</td><td class="mono">{_num_or_dash(fr.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(fr.get('sharpe_ratio'))}</td><td class="mono">{float((fr.get('yearly_roi_pct') or {}).get('2022', 0)):+.1f}%</td></tr>
+          </tbody>
+        </table>
+        <div class="card-sub" style="margin:14px 0 8px;font-weight:600;color:var(--text)">🎲 Distribusi 1,000× Monte Carlo Block Bootstrap (Block = {int(mc_data.get('block_len_days') or 15)} Hari)</div>
+        <table>
+          <thead><tr><th>Persentil</th><th>Ekuitas Akhir ($10K Awal)</th><th>Max Drawdown</th><th>Sharpe</th></tr></thead>
+          <tbody>
+            <tr><td><b>P5 (5% Terburuk)</b></td><td class="mono">${mc_p5:,.2f}</td><td class="mono">{_num_or_dash(mc_data.get('max_dd_p5_worst_pct'), '%')}</td><td class="mono">{_num_or_dash(mc_data.get('sharpe_p5'))}</td></tr>
+            <tr><td>P25 (Konservatif)</td><td class="mono">${mc_p25:,.2f}</td><td class="mono">—</td><td class="mono">—</td></tr>
+            <tr><td><b>P50 (Median)</b></td><td class="mono pos"><b>${mc_p50:,.2f}</b></td><td class="mono">{_num_or_dash(mc_data.get('max_dd_median_pct'), '%')}</td><td class="mono">{_num_or_dash(mc_data.get('sharpe_median'))}</td></tr>
+            <tr><td>P75 (Optimis)</td><td class="mono">${mc_p75:,.2f}</td><td class="mono">—</td><td class="mono">—</td></tr>
+            <tr><td>P95 (5% Terbaik)</td><td class="mono">${mc_p95:,.2f}</td><td class="mono">{_num_or_dash(mc_data.get('max_dd_p95_best_pct'), '%')}</td><td class="mono">{_num_or_dash(mc_data.get('sharpe_p95'))}</td></tr>
           </tbody>
         </table>"""
+
+    bt_audit_html = '<div class="empty-glass">Data backtest 1500D belum tersedia (akan terisi pada scan harian).</div>'
+    if bt and bt.get("net_roi_pct") is not None:
+        bt_bms = bt.get("benchmarks") or {}
+        btc_bh = bt_bms.get("btc_bh") or {}
+        ew_bh = bt_bms.get("ew_altcoins_bh") or {}
+        bt_cpcv = bt.get("cpcv_pbo_audit") or {}
+        bt_yrs = bt.get("yearly_roi_pct") or {}
+        yr_strip = " · ".join(f"<code>{html.escape(str(y))}: {float(v):+.1f}%</code>" for y, v in sorted(bt_yrs.items())) or "—"
+        bt_audit_html = f"""
+        <div class="card-sub" style="margin-bottom:10px">
+          Periode: <code>{html.escape(str(bt.get('period_start') or '—'))}</code> → <code>{html.escape(str(bt.get('period_end') or '—'))}</code> ({int(bt.get('bars_simulated') or 0)} hari · {int(bt.get('assets_tested') or 0)} altcoin) ·
+          {int(bt.get('total_trades') or 0)} trade (WR {float(bt.get('win_rate_pct') or 0):.1f}% · PF {_num_or_dash(bt.get('profit_factor'))}) ·
+          CPCV Verdict: <b>{html.escape(str(bt_cpcv.get('overfit_verdict') or '—'))}</b> (OOS Positif {_num_or_dash(bt_cpcv.get('oos_positive_pct'), '%')})
+        </div>
+        <table>
+          <thead><tr><th>Strategi / Benchmark (Periode Identik)</th><th>Ekuitas Akhir</th><th>Net ROI</th><th>CAGR</th><th>MaxDD</th><th>Calmar</th><th>Sharpe</th></tr></thead>
+          <tbody>
+            <tr><td><b>Quant Science Active Engine</b></td><td class="mono pos"><b>${float(bt.get('final_equity_usd') or 0):,.2f}</b></td><td class="mono pos"><b>{float(bt.get('net_roi_pct') or 0):+.2f}%</b></td><td class="mono">{float(bt.get('cagr_pct') or 0):+.2f}%</td><td class="mono">{_num_or_dash(bt.get('max_drawdown_pct'), '%')}</td><td class="mono">{_num_or_dash(bt.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(bt.get('sharpe_ratio'))}</td></tr>
+            <tr><td>Bitcoin (BTC Buy &amp; Hold)</td><td class="mono">—</td><td class="mono">{_num_or_dash(btc_bh.get('roi_pct'), '%', '+.2f')}</td><td class="mono">{_num_or_dash(btc_bh.get('cagr_pct'), '%', '+.2f')}</td><td class="mono">{_num_or_dash(btc_bh.get('max_dd_pct'), '%')}</td><td class="mono">{_num_or_dash(btc_bh.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(btc_bh.get('sharpe_ratio'))}</td></tr>
+            <tr><td>Equal-Weight Altcoins (Buy &amp; Hold)</td><td class="mono">—</td><td class="mono">{_num_or_dash(ew_bh.get('roi_pct'), '%', '+.2f')}</td><td class="mono">{_num_or_dash(ew_bh.get('cagr_pct'), '%', '+.2f')}</td><td class="mono">{_num_or_dash(ew_bh.get('max_dd_pct'), '%')}</td><td class="mono">{_num_or_dash(ew_bh.get('calmar_ratio'))}</td><td class="mono">{_num_or_dash(ew_bh.get('sharpe_ratio'))}</td></tr>
+          </tbody>
+        </table>
+        <div class="card-sub" style="margin-top:10px">Yearly Net ROI: {yr_strip}</div>"""
 
     # Universe Health & Delisting Guard HTML
     uh_total = int(universe_health.get("total_audited") or 0)
@@ -602,11 +659,21 @@ def generate_web_dashboard(
     dip_slots_cfg = int(cfg.get("dip_sleeve_max_slots", 0))
     tr_slots_cfg = int(cfg.get("trend_sleeve_max_slots", 6))
     mom_slots_cfg = int(cfg.get("mom_rotation_max_slots", 2)) if mom_on_cfg else 0
+    max_slots_cfg = max(1, tr_slots_cfg + mom_slots_cfg + dip_slots_cfg)
     strat_mode_lbl = (
         f"Pure Trend-Breakout ({tr_slots_cfg}T+0M+{dip_slots_cfg}D)"
         if (mom_slots_cfg == 0 and dip_slots_cfg == 0)
         else f"Multi-Sleeve ({tr_slots_cfg}T+{mom_slots_cfg}M+{dip_slots_cfg}D)"
     )
+    bt_wr_v = drift.get("backtest_win_rate_pct") if drift.get("backtest_win_rate_pct") is not None else bt.get("win_rate_pct")
+    bt_wr_txt = f"{float(bt_wr_v):.1f}%" if bt_wr_v is not None else "—"
+    live_wr_v = drift.get("live_win_rate_pct")
+    live_wr_all_txt = f"{float(live_wr_v):.1f}%" if live_wr_v is not None else "—"
+    live_slip_v = drift.get("live_avg_slippage_bps")
+    live_slip_txt = f"{float(live_slip_v):.2f} bps" if live_slip_v is not None else "—"
+    bt_mdd_v = drift.get("backtest_max_dd_pct") if drift.get("backtest_max_dd_pct") is not None else bt.get("max_drawdown_pct")
+    bt_mdd_txt = f"{float(bt_mdd_v):.2f}%" if bt_mdd_v is not None else "—"
+    live_mdd_drift = float(drift.get("live_max_dd_pct") if drift.get("live_max_dd_pct") is not None else live_mdd)
     bkp_cnt = int(bkp.get("total_snapshots") or 0)
     dyn_badge = "75% Bull" if eq_above_ema else "35% Defensive"
     dd_limit_pct = 35.0
@@ -626,6 +693,7 @@ def generate_web_dashboard(
         "default_capital_usd": round(rm_ticket_cap, 2),
         "usd_to_idr": round(fx_idr, 2),
         "fx_source": fx_source,
+        "max_slots": max_slots_cfg,
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
@@ -1100,7 +1168,7 @@ def generate_web_dashboard(
               <span class="mono"><b>{cur_heat_pct:.2f}% / {max_heat_pct:.0f}%</b></span>
             </div>
             <div class="bar-track"><div class="bar-fill amber" style="width:{heat_bar_w:.1f}%"></div></div>
-            <div class="risk-foot"><span>Posisi Aktif: {len(open_positions)} / 8</span><span>Sisa Heat: {max(0.0, max_heat_pct - cur_heat_pct):.2f}%</span></div>
+            <div class="risk-foot"><span>Posisi Aktif: {len(open_positions)} / {max_slots_cfg}</span><span>Sisa Heat: {max(0.0, max_heat_pct - cur_heat_pct):.2f}%</span></div>
           </div>
 
           <div class="mini-stat-box">
@@ -1159,7 +1227,7 @@ def generate_web_dashboard(
             </div>
             <div class="goal-cols">
               <div><div class="goal-lbl">Mode Sizing</div><div class="goal-num">{dyn_badge}</div></div>
-              <div style="text-align:right"><div class="goal-lbl">Open Slots</div><div class="goal-num mono">{len(open_positions)} / 8</div></div>
+              <div style="text-align:right"><div class="goal-lbl">Open Slots</div><div class="goal-num mono">{len(open_positions)} / {max_slots_cfg}</div></div>
             </div>
           </div>
           <div class="goal-card glow-purple" style="cursor:pointer" onclick="switchView('real')">
@@ -1182,20 +1250,6 @@ def generate_web_dashboard(
               <div style="text-align:right"><div class="goal-lbl">Rolling PF ({eh_win_trades}T)</div><div class="goal-num mono">{eh_pf_txt}</div></div>
             </div>
           </div>
-        </div>
-      </div>
-
-      <div class="glass-card" style="margin-top:16px">
-        <div class="card-head">
-          <h2 class="card-title"><span class="icon-box">📅</span>Riwayat PNL Harian (15 Hari Terakhir)</h2>
-          <span class="chip {'chip-teal' if v_daily_pnl_usd >= 0 else 'chip-red'} mono">Virtual Hari Ini: {v_daily_pnl_usd:+,.2f}$ ({v_daily_pnl_pct:+.2f}%)</span>
-        </div>
-        <p class="card-sub" style="margin:0 0 12px">Selisih ekuitas harian otomatis mengecualikan deposit/penarikan eksternal pada Real Money (NAV TWR).</p>
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>Tanggal</th><th>Ekuitas Virtual</th><th>PNL Harian Virtual</th><th>Total ROI</th><th>PNL Harian Real (Cashflow-Adjusted)</th></tr></thead>
-            <tbody>{daily_pnl_rows_html}</tbody>
-          </table>
         </div>
       </div>
     </section>
@@ -1252,10 +1306,10 @@ def generate_web_dashboard(
             <table>
               <thead><tr><th>Metrik</th><th>Virtual Live</th><th>Benchmark / Batas 8Y</th></tr></thead>
               <tbody>
-                <tr><td>Win Rate (All / {eh_win_trades}T)</td><td class="mono">{drift.get('live_win_rate_pct', '—')}% / {eh_wr_txt} ({drift.get('live_closed_trades', 0)} tr)</td><td class="mono">{drift.get('backtest_win_rate_pct', '—')}% (BT)</td></tr>
+                <tr><td>Win Rate (All / {eh_win_trades}T)</td><td class="mono">{live_wr_all_txt} / {eh_wr_txt} ({drift.get('live_closed_trades', 0)} tr)</td><td class="mono">{bt_wr_txt} (BT)</td></tr>
                 <tr><td>Rolling {eh_win_trades}T Profit Factor</td><td class="mono"><b>{eh_pf_txt}</b></td><td class="mono">&gt;= 1.20 sehat · &lt; 0.85 bahaya</td></tr>
-                <tr><td>Avg Slippage</td><td class="mono">{drift.get('live_avg_slippage_bps', '—')} bps</td><td class="mono">{drift.get('backtest_entry_slippage_bps', 10.0)} bps (BT)</td></tr>
-                <tr><td>Max Drawdown</td><td class="mono">{drift.get('live_max_dd_pct', live_mdd):.2f}%</td><td class="mono">{drift.get('backtest_max_dd_pct', bt.get('max_drawdown_pct', '—'))}% (BT) · {eh_tail_txt} (MC P5)</td></tr>
+                <tr><td>Avg Slippage</td><td class="mono">{live_slip_txt}</td><td class="mono">{drift.get('backtest_entry_slippage_bps', 10.0)} bps (BT)</td></tr>
+                <tr><td>Max Drawdown</td><td class="mono">{live_mdd_drift:.2f}%</td><td class="mono">{bt_mdd_txt} (BT) · {eh_tail_txt} (MC P5)</td></tr>
               </tbody>
             </table>
           </div>
@@ -1409,12 +1463,20 @@ def generate_web_dashboard(
 
     <!-- ==================== VIEW 6: AUDIT & STRESS 8Y ==================== -->
     <section id="view-audit" class="view">
-      <div class="glass-card">
+      <div class="glass-card" style="margin-bottom:16px">
         <div class="card-head">
           <h2 class="card-title"><span class="icon-box">🛡️</span>Extreme Stress-Test Audit (8 Tahun · 2018–2026)</h2>
-          <span class="chip chip-teal">Zero-Overfit Verified</span>
+          <span class="chip chip-teal">Zero-Overfit Verified · v{stress_ver}</span>
         </div>
         <div class="tbl-wrap">{stress_html}</div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2 class="card-title"><span class="icon-box">📈</span>1500D Walk-Forward Backtest &amp; CPCV Audit ({html.escape(strat_mode_lbl)})</h2>
+          <span class="chip chip-teal">Live Daily Sync</span>
+        </div>
+        <div class="tbl-wrap">{bt_audit_html}</div>
       </div>
     </section>
   </main>
@@ -1631,7 +1693,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
   const unsupported = unsuppList.includes((sym || '').toUpperCase());
   const meta = extraMeta || {{}};
   let stage = 3;
-  let stageLabel = 'Tahap 3 (> $500 · Full System v{ver_str}: 12%–14% · Maks 8 slot)';
+  let stageLabel = `Tahap 3 (> $500 · Full System v{ver_str}: 12%–14% · Maks ${{DATA.max_slots || 6}} slot)`;
   let effPct = basePct;
   let skipRank = false;
   let buyUsd = cap * (effPct / 100.0) * t1Frac;

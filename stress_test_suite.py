@@ -1,4 +1,4 @@
-"""Quant Science v12.7.0 — Institutional Extreme Stress-Test Suite.
+"""Quant Science v12.10 — Institutional Extreme Stress-Test Suite.
 
 Runs 3 zero-overfit survival stress tests on the exact production `market_scanner.py` engine:
   1. 1,000x Monte Carlo Daily-Return Block Bootstrap (block=15d) -> P5/P25/Median/P75/P95 Final Equity & MaxDD
@@ -95,9 +95,9 @@ def _align_klines_max(klines_by_symbol: dict[str, list[dict[str, Any]]], max_bar
     return timeline, aligned, precomp
 
 
-def load_8y_klines(max_age_days: int = 7) -> dict[str, list[dict[str, Any]]]:
-    """Load or fetch 3050D Binance Spot klines across UNIVERSE with 7-day local cache."""
-    if KLINES_CACHE_8Y.exists():
+def load_8y_klines(max_age_days: int = 1, force_refresh: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """Load or fetch 3050D Binance Spot klines across UNIVERSE with configurable cache."""
+    if not force_refresh and max_age_days > 0 and KLINES_CACHE_8Y.exists():
         age_s = datetime.now().timestamp() - KLINES_CACHE_8Y.stat().st_mtime
         if age_s < max_age_days * 86400:
             cached = json.loads(KLINES_CACHE_8Y.read_text(encoding="utf-8"))
@@ -256,15 +256,19 @@ def _extract_daily_rets_from_backtest(klines: dict[str, list[dict[str, Any]]], c
     return res, list(res.get("_daily_rets") or [])
 
 
-def run_full_stress_suite(klines: dict[str, list[dict[str, Any]]] | None = None, config: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_full_stress_suite(
+    klines: dict[str, list[dict[str, Any]]] | None = None,
+    config: dict[str, Any] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Execute complete 8-year extreme stress test suite and persist Markdown + JSON reports."""
     cfg = dict(config or ms.load_scanner_config())
-    kl = klines if klines is not None else load_8y_klines()
+    kl = klines if klines is not None else load_8y_klines(force_refresh=force_refresh)
     orig_align = ms._align_klines_chronologically
     try:
         ms._align_klines_chronologically = lambda k: _align_klines_max(k, 3020)
 
-        # 1. Baseline 8Y v12.6.0
+        # 1. Baseline 8Y (active config)
         base_8y = ms.run_portfolio_walk_forward_backtest(kl, config=cfg, initial_capital=10000.0)
 
         # 2. Leave-ZEC-Out 8Y
@@ -372,7 +376,8 @@ def run_full_stress_suite(klines: dict[str, list[dict[str, Any]]] | None = None,
 
 
 if __name__ == "__main__":
-    res = run_full_stress_suite()
+    refresh_flag = "--refresh" in sys.argv[1:]
+    res = run_full_stress_suite(force_refresh=refresh_flag)
     print(f"STRESS TEST COMPLETE: {res['survival_verdict']}")
     print(f"  Baseline 8Y   : ${res['baseline_8y']['final_equity_usd']:,.2f} | DD {res['baseline_8y']['max_drawdown_pct']}% | Calmar {res['baseline_8y']['calmar_ratio']}")
     print(f"  No-ZEC 8Y     : ${res['leave_zec_out_8y']['final_equity_usd']:,.2f} | DD {res['leave_zec_out_8y']['max_drawdown_pct']}% | Calmar {res['leave_zec_out_8y']['calmar_ratio']}")

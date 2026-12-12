@@ -5481,8 +5481,41 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             (td / "state").mkdir(parents=True, exist_ok=True)
             (td / "config").mkdir(parents=True, exist_ok=True)
             (td / "reports").mkdir(parents=True, exist_ok=True)
+            (td / "data").mkdir(parents=True, exist_ok=True)
             (td / "config" / "scanner_config.json").write_text(
-                json.dumps({"real_money_sync": {"usd_to_idr": 16000.0}}),
+                json.dumps(
+                    {
+                        "real_money_sync": {"usd_to_idr": 16000.0},
+                        "trend_sleeve_max_slots": 6,
+                        "mom_rotation_enabled": False,
+                        "dip_sleeve_max_slots": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (td / "data" / "portfolio_backtest_latest.json").write_text(
+                json.dumps(
+                    {
+                        "period_start": "2022-12-24",
+                        "period_end": "2026-12-11",
+                        "bars_simulated": 1449,
+                        "assets_tested": 25,
+                        "final_equity_usd": 58202.26,
+                        "net_roi_pct": 482.02,
+                        "cagr_pct": 55.84,
+                        "max_drawdown_pct": -33.9,
+                        "calmar_ratio": 1.65,
+                        "sharpe_ratio": 1.37,
+                        "win_rate_pct": 28.3,
+                        "total_trades": 180,
+                        "profit_factor": 2.77,
+                        "cpcv_pbo_audit": {"overfit_verdict": "ROBUST_PLATEAU", "oos_positive_pct": 73.3},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (td / "data" / "latest_scan.json").write_text(
+                json.dumps({"live_vs_backtest_drift": {"backtest_win_rate_pct": None, "live_closed_trades": 0}}),
                 encoding="utf-8",
             )
             pw = ms.default_paper_wallet()
@@ -5530,6 +5563,14 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("+5.00% TWR", txt)
             self.assertNotIn("+55.00$", txt)
             self.assertIn("rm-secret", txt)
+            # Audit & hygiene checks across views: single Daily PnL history table, max_slots=6, fallback WR=28.3%, View 6 1500D table
+            self.assertEqual(txt.count("Riwayat PNL Harian"), 1)
+            self.assertIn("Open Slots</div><div class=\"goal-num mono\">0 / 6</div>", txt)
+            self.assertNotIn("None%", txt)
+            self.assertNotIn("None bps", txt)
+            self.assertIn("28.3% (BT)", txt)
+            self.assertIn("1500D Walk-Forward Backtest", txt)
+            self.assertIn("ROBUST_PLATEAU", txt)
 
 
 if __name__ == "__main__":
