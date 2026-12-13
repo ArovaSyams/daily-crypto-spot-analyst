@@ -79,7 +79,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "vol_target_sizing_enabled": True,
     "vol_target_risk_pct": 2.5,
     "vol_target_min_alloc_pct": 6.0,
-    "vol_target_max_alloc_pct": 22.0,
+    "vol_target_max_alloc_pct": 26.0,
     "compounding_profit_fraction": 0.50,
     "dynamic_compounding_enabled": True,
     "compounding_bull_fraction": 0.75,
@@ -119,7 +119,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "drawdown_circuit_breaker_pct": -10.0,
     "drawdown_circuit_breaker_window_days": 90,
     "drawdown_alloc_multiplier": 0.50,
-    "equity_curve_ema_days": 30,
+    "equity_curve_ema_days": 20,
     "equity_curve_below_ema_mult": 0.65,
     "turbulence_percentile_threshold": 92.0,
     "turbulence_alloc_multiplier": 0.70,
@@ -10118,7 +10118,7 @@ def run_scan(
         turb_note = (
             f"Alokasi Dip dipangkas {turb_cut_pct:.0f}% otomatis!"
             if dip_slots_cfg > 0
-            else "Monitoring stres sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+            else "Monitoring stres sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA20)."
         )
         radar_alerts.insert(
             0,
@@ -10130,7 +10130,7 @@ def run_scan(
         ar_note = (
             f"Kerapuhan korelasi sistemik tinggi, alokasi Dip dipangkas {ar_cut_pct:.0f}% otomatis!"
             if dip_slots_cfg > 0
-            else "Monitoring kerapuhan korelasi sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+            else "Monitoring kerapuhan korelasi sistemik (alokasi Trend dikawal Vol-Target & EqCurve EMA20)."
         )
         radar_alerts.insert(
             0,
@@ -10145,7 +10145,7 @@ def run_scan(
         hmm_note = (
             f"Alokasi Dip dipangkas {hmm_cut:.0f}% otomatis!"
             if dip_slots_cfg > 0
-            else "Monitoring rezim stres BTC (alokasi Trend dikawal Vol-Target & EqCurve EMA30)."
+            else "Monitoring rezim stres BTC (alokasi Trend dikawal Vol-Target & EqCurve EMA20)."
         )
         radar_alerts.insert(
             0,

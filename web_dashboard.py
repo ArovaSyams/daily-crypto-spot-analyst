@@ -66,7 +66,7 @@ def generate_web_dashboard(
     eq_vals = [float(p.get("equity_usd", init_bal)) for p in curve]
     dates = [str(p.get("date") or "")[:10] for p in curve]
 
-    ema_span = max(1, int(cfg.get("equity_curve_ema_days", 30)))
+    ema_span = max(1, int(cfg.get("equity_curve_ema_days", 20)))
     alpha = 2.0 / (float(ema_span) + 1.0)
     ema_series: list[float] = []
     dd_series: list[float] = []
@@ -1218,7 +1218,7 @@ def generate_web_dashboard(
             <button class="tf-btn" onclick="setHeroRange(7, this)">7D</button>
             <button class="tf-btn" onclick="setHeroRange(30, this)">30D</button>
             <button class="tf-btn active" onclick="setHeroRange(0, this)">ALL</button>
-            <span class="card-sub" style="margin-left:auto;align-self:center">Garis putus-putus = EMA 30 (${ema_series[-1]:,.0f})</span>
+            <span class="card-sub" style="margin-left:auto;align-self:center">Garis putus-putus = EMA {ema_span} (${ema_series[-1]:,.0f})</span>
           </div>
 
           <div class="chart-wrap">
@@ -1282,7 +1282,7 @@ def generate_web_dashboard(
           <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Hari Ini <span class="rm-secret {'pos' if rm_daily_pnl_usd >= 0 else 'neg'}">{rm_daily_pnl_usd:+,.2f}$</span> ({rm_daily_twr_pct:+.2f}%)</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-head"><span class="icon-box">📈</span><span>EqCurve EMA 30</span></div>
+          <div class="kpi-head"><span class="icon-box">📈</span><span>EqCurve EMA {ema_span}</span></div>
           <div class="kpi-val mono">${ema_series[-1]:,.2f}</div>
           <div class="kpi-sub {'pos' if eq_above_ema else 'neg'}">{'ABOVE EMA (100% Size)' if eq_above_ema else 'BELOW EMA (0.65× Throttle)'}</div>
         </div>

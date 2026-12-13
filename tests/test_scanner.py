@@ -3949,7 +3949,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 self.assertEqual(added, 1)
                 pos = wl["positions"][0]
                 self.assertEqual(pos["strategy_sleeve"], "TREND_BREAKOUT")
-                self.assertAlmostEqual(pos["invested_usd"], 2200.0, places=1)
+                self.assertAlmostEqual(pos["invested_usd"], 2600.0, places=1)
                 self.assertIsNone(pos["tp1"])
 
                 # Next day price rallies to 140 -> Chandelier stop ratchets up to 125 (above avg 110)
@@ -4195,9 +4195,9 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertTrue(any("MOMENTUM ROTATION EXIT" in a for a in alerts))
 
     def test_v1230_chandelier_35_and_carver_vol_target_sizing(self):
-        # Smooth low-vol trend (10% stop distance) -> 2.5% / 10% = 25% capped at 22.0%
+        # Smooth low-vol trend (10% stop distance) -> 2.5% / 10% = 25.0% (within 26.0% ceiling)
         smooth_a = ms.calc_vol_target_alloc_pct(100.0, 90.0, config=ms.DEFAULT_CONFIG)
-        self.assertAlmostEqual(smooth_a, 22.0, places=2)
+        self.assertAlmostEqual(smooth_a, 25.0, places=2)
         # Medium-vol trend (16% stop distance) -> 2.5% / 16% = 15.62%
         med_a = ms.calc_vol_target_alloc_pct(100.0, 84.0, config=ms.DEFAULT_CONFIG)
         self.assertAlmostEqual(med_a, 15.62, places=2)
@@ -4264,7 +4264,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             finally:
                 ms.BASE_DIR = orig_base
         self.assertEqual(added, 1)
-        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 2860.0, places=2)
+        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 3250.0, places=2)
 
         # 3. Portfolio backtest parity tags Comp 50% when active and omits when 0%
         kl = {
@@ -4277,7 +4277,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertNotIn("Comp 50%", bt_static["execution_model"])
 
     def test_v1250_equity_curve_ema30_live_and_backtest(self):
-        self.assertEqual(ms.DEFAULT_CONFIG["equity_curve_ema_days"], 30)
+        self.assertEqual(ms.DEFAULT_CONFIG["equity_curve_ema_days"], 20)
         self.assertAlmostEqual(ms.DEFAULT_CONFIG["equity_curve_below_ema_mult"], 0.65, places=2)
         # 1. Helper calc_equity_curve_ema reacts smoothly to equity trends
         ema_up = ms.calc_equity_curve_ema([10000.0, 10200.0, 10500.0, 11000.0], span=30)
@@ -4320,7 +4320,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             "SOL": [{"open": 50 + 0.5 * i, "high": 51 + 0.5 * i, "low": 49 + 0.5 * i, "close": 50.5 + 0.5 * i, "quote_volume": 5e7, "date": f"2026-01-{(i % 28) + 1:02d}"} for i in range(85)],
         }
         bt_eq = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
-        self.assertIn("EqCurve EMA30 (0.65x)", bt_eq["execution_model"])
+        self.assertIn("EqCurve EMA20 (0.65x)", bt_eq["execution_model"])
 
     def test_v1260_btc_eth_trend_and_dynamic_compounding_ladder(self):
         # 1. Config defaults & Dynamic Compounding Ladder (75% Bull+HotHand / 50% Neutral / 35% Below EMA)
@@ -4396,7 +4396,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 ms.BASE_DIR = orig_base
         self.assertEqual(added, 1)
         self.assertEqual(wl["positions"][0]["symbol"], "BTC")
-        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 3190.0, places=2)
+        self.assertAlmostEqual(wl["positions"][0]["sim_budget_usd"], 3625.0, places=2)
 
         # 4. Backtest exposes DynComp 75/50/35% and BTC/ETH Trend tags
         kl = {
@@ -4463,8 +4463,8 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         )
         self.assertEqual(len(tickets), 2)
         self.assertEqual(tickets[0]["pair"], "BTC/USDT")
-        self.assertAlmostEqual(tickets[0]["buy_now_usd"], 220.0, places=2)
-        self.assertEqual(tickets[0]["buy_now_idr"], 3520000)
+        self.assertAlmostEqual(tickets[0]["buy_now_usd"], 250.0, places=2)
+        self.assertEqual(tickets[0]["buy_now_idr"], 4000000)
         self.assertEqual(tickets[1]["pair"], "SOL/USDT")
         self.assertAlmostEqual(tickets[1]["buy_now_usd"], 40.0, places=2)  # 10% * 40% T1
 

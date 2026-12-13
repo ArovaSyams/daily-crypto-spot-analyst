@@ -85,7 +85,7 @@ def compute_live_vs_backtest_drift(
     # Live equity & Equity-Curve EMA_30 check
     eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve] if curve else [init_bal]
     live_eq = eq_vals[-1]
-    ema_span = max(1, int(cfg.get("equity_curve_ema_days", 30)))
+    ema_span = max(1, int(cfg.get("equity_curve_ema_days", 20)))
     alpha = 2.0 / (float(ema_span) + 1.0)
     ema_val = eq_vals[0]
     for v in eq_vals[1:]:
@@ -186,7 +186,7 @@ def compute_live_vs_backtest_drift(
         if alerts >= 2:
             red_conds.append(f"{alerts} indikator drift terpicu sekaligus")
         elif alerts == 1 or not eq_above_ema:
-            amber_conds.append("Ekuitas di bawah EMA30 (throttle 0.65x aktif)" if not eq_above_ema else "1 peringatan drift aktif")
+            amber_conds.append(f"Ekuitas di bawah EMA{ema_span} (throttle 0.65x aktif)" if not eq_above_ema else "1 peringatan drift aktif")
 
         if red_conds:
             edge_status = "RED"
@@ -387,7 +387,7 @@ def build_real_money_order_tickets(
         if px > 0 and sl and float(sl) < px:
             dist = max(3.0, ((px - float(sl)) / px) * 100.0)
             target_r = float(cfg.get("vol_target_risk_pct", 2.5))
-            alloc = round(min(float(cfg.get("vol_target_max_alloc_pct", 22.0)), max(float(cfg.get("vol_target_min_alloc_pct", 6.0)), (target_r / dist) * 100.0)), 1)
+            alloc = round(min(float(cfg.get("vol_target_max_alloc_pct", 26.0)), max(float(cfg.get("vol_target_min_alloc_pct", 6.0)), (target_r / dist) * 100.0)), 1)
         return alloc, sl, None, None, 1.0
 
     def _extract_mom(c: dict[str, Any], px: float) -> tuple[float, float | None, float | None, float | None, float]:
@@ -521,7 +521,7 @@ def format_weekly_telegram_summary(
         f"<i>Periode s/d {today.isoformat()}</i>\n\n"
         f"<blockquote>"
         f"💰 <b>Ekuitas Live:</b> <b>${drift['live_equity_usd']:,.2f}</b> (<code>{drift['live_roi_pct']:+.2f}%</code>)\n"
-        f"{eq_icon} <b>EqCurve EMA30:</b> <code>${drift['live_ema30_usd']:,.2f}</code> → <b>{regime_txt}</b>\n"
+        f"{eq_icon} <b>EqCurve EMA20:</b> <code>${drift['live_ema30_usd']:,.2f}</code> → <b>{regime_txt}</b>\n"
         f"📉 <b>MaxDD Live:</b> <code>{drift['live_max_dd_pct']:.2f}%</code> | Posisi Aktif: <b>{active_count}</b>\n"
         f"📊 <b>Edge Health:</b> {html.escape(eh_label)} ({drift['live_closed_trades']} trade)\n"
         f"   <i>{note_txt}</i>"
