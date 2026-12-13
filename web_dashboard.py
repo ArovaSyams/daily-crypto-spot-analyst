@@ -779,6 +779,7 @@ def generate_web_dashboard(
         "real_equity": rm_eq_series[-120:],
         "tickets": tickets,
         "unsupported_symbols": latest_scan.get("tokocrypto_unsupported_symbols") or ["ZEC"],
+        "supported_idr_symbols": latest_scan.get("tokocrypto_supported_idr_symbols") or [],
         "near_radar": (near_bo or [])[:3],
         "default_capital_usd": round(rm_ticket_cap, 2),
         "usd_to_idr": round(fx_idr, 2),
@@ -787,6 +788,7 @@ def generate_web_dashboard(
         "dca_monthly_8y": stress.get("monthly_returns_8y") or bt.get("monthly_returns") or [],
         "dca_monthly_8y_full": stress.get("monthly_returns_8y_full") or [],
         "dca_monthly_8y_none": stress.get("monthly_returns_8y_none") or [],
+        "dca_daily_smart6": stress.get("dca_daily_smart6") or {},
         "comp_bull": float(cfg.get("compounding_bull_fraction", 0.75)),
         "comp_neu": float(cfg.get("compounding_profit_fraction", 0.50)),
         "comp_bear": float(cfg.get("compounding_bear_fraction", 0.35)),
@@ -1500,7 +1502,7 @@ def generate_web_dashboard(
         <div class="card-head">
           <div>
             <h2 class="card-title"><span class="icon-box">🎯</span>Rencana Eksekusi Hari Ini (Otomatis dari Tokocrypto)</h2>
-            <div class="card-sub">Mengikuti saldo real &amp; kurs <b>USDT/IDR</b> live (min. order <code>$5.00 USDT</code>)</div>
+            <div class="card-sub">Mengikuti saldo real &amp; kurs <b>USDT/IDR</b> live · <b>Smart 6-Slot Hybrid</b> (<code>_IDR min Rp 20rb</code> · <code>_USDT min $5.00</code>)</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span class="chip chip-teal mono" id="fxLiveBadge">USDT/IDR Rp {int(round(fx_idr)):,}</span>
@@ -1512,7 +1514,7 @@ def generate_web_dashboard(
           <label>Kurs IDR: <input id="fxIdr" type="number" value="{fx_idr:.0f}" min="1000" step="100" /></label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text)">
             <input id="autoAdaptCap" type="checkbox" {'checked' if rm_adaptive_def else ''} />
-            <span>Mode Auto-Adaptif Modal Kecil (Tahap 1/2/3)</span>
+            <span>Mode Auto-Adaptif Modal Kecil (Smart 6-Slot Hybrid)</span>
           </label>
           <button type="button" class="glass-btn" style="padding:5px 10px" onclick="resetSimDefaults()">↺ Reset Saldo Asli</button>
         </div>
@@ -1601,7 +1603,7 @@ def generate_web_dashboard(
         <div class="card-head">
           <div>
             <h2 class="card-title"><span class="icon-box">🧮</span>Simulator DCA &amp; Dynamic Compounding (Backtest 1–8 Tahun)</h2>
-            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>{html.escape(tko_dca_badge)} · Don{don_days_lbl}D · MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag})</code>) + <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
+            <div class="card-sub">Simulasi <b>Harian Riil · Smart 6-Slot Hybrid</b> (<code>_IDR min Rp 20rb</code> + <code>_USDT min $5 ≤ 26%</code>) mesin aktif <b>v{ver_str}</b> (<code>{html.escape(tko_dca_badge)} · Don{don_days_lbl}D · MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag})</code>), pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <span class="chip chip-purple">{html.escape(tko_dca_badge)}</span>
@@ -1933,6 +1935,72 @@ function runDcaSimulation() {{
   }}
   const depIdr = Math.max(0, parseFloat((document.getElementById('dcaMonthlyIdr') || {{}}).value) || 0);
   const initIdr = Math.max(0, parseFloat((document.getElementById('dcaInitIdr') || {{}}).value) || 0);
+  const s6Tiers = (DATA.dca_daily_smart6 && DATA.dca_daily_smart6.tiers) ? DATA.dca_daily_smart6.tiers : null;
+  const s6TierVal = depIdr <= 750000 ? 500000 : (depIdr <= 1500000 ? 1000000 : 5000000);
+  const s6Rec = (s6Tiers && initIdr <= 0 && depIdr > 0)
+    ? (((s6Tiers[String(s6TierVal)] || {{}})[mode] || {{}})[cashMode] || {{}})[String(dcaYears)]
+    : null;
+  if (s6Rec && Array.isArray(s6Rec.series) && s6Rec.series.length) {{
+    const scale = depIdr / s6TierVal;
+    const pts = s6Rec.series;
+    const badge = document.getElementById('dcaPeriodBadge');
+    if (badge) badge.textContent = `${{dcaYears}} Thn · Harian Riil Smart 6-Slot (${{pts[0][0]}} → ${{pts[pts.length - 1][0]}})`;
+    const cDates = [], cSys = [], cOos = [], cBtc = [], cContrib = [];
+    const yrRows = [];
+    for (let i = 0; i < pts.length; i++) {{
+      const p = pts[i];
+      const cVal = p[1] * 1e6 * scale;
+      const sVal = p[2] * 1e6 * scale;
+      const oVal = p[3] * 1e6 * scale;
+      const bVal = p[4] * 1e6 * scale;
+      cDates.push(p[0]);
+      cContrib.push(+(cVal / 1e6).toFixed(2));
+      cSys.push(+(sVal / 1e6).toFixed(2));
+      cOos.push(+(oVal / 1e6).toFixed(2));
+      cBtc.push(+(bVal / 1e6).toFixed(2));
+      if ((i + 1) % 12 === 0 || i === pts.length - 1) {{
+        const yrNum = Math.ceil((i + 1) / 12);
+        const sysProf = sVal - cVal;
+        const sysRoi = cVal > 0 ? (sysProf / cVal) * 100.0 : 0.0;
+        const oosRoi = cVal > 0 ? ((oVal - cVal) / cVal) * 100.0 : 0.0;
+        const btcRoi = cVal > 0 ? ((bVal - cVal) / cVal) * 100.0 : 0.0;
+        yrRows.push(`<tr>
+          <td class="mono"><b>Tahun ${{yrNum}}</b></td>
+          <td class="mono">${{p[0]}}</td>
+          <td class="mono">${{fmtIdrShort(cVal)}}</td>
+          <td class="mono pos"><b>${{fmtIdrShort(sVal)}}</b></td>
+          <td class="mono ${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}} (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%)</td>
+          <td class="mono" style="color:#fbbf24"><b>${{fmtIdrShort(oVal)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)</td>
+          <td class="mono" style="color:#a78bfa">${{fmtIdrShort(bVal)}} (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)</td>
+        </tr>`);
+      }}
+    }}
+    const last = pts[pts.length - 1];
+    const contrib = last[1] * 1e6 * scale;
+    const totSysFinal = last[2] * 1e6 * scale;
+    const totOosFinal = last[3] * 1e6 * scale;
+    const btcEq = last[4] * 1e6 * scale;
+    const sysProf = totSysFinal - contrib, sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
+    const oosProf = totOosFinal - contrib, oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
+    const btcProf = btcEq - contrib, btcRoi = contrib > 0 ? (btcProf / contrib) * 100.0 : 0.0;
+    const wcNote = cashMode === 'war_chest' ? ` · War-Chest ${{s6Rec.wc_fires || 0}}×` : '';
+    document.getElementById('dcaKpiContrib').textContent = fmtIdrShort(contrib);
+    document.getElementById('dcaKpiContribSub').textContent = `${{pts.length}} bulan × ${{fmtIdrShort(depIdr)}} · Smart 6-Slot Harian`;
+    document.getElementById('dcaKpiSysEq').textContent = fmtIdrShort(totSysFinal);
+    document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · TWR ${{s6Rec.twr >= 0 ? '+' : ''}}${{Math.round(s6Rec.twr)}}% · MaxDD Harian ${{Number(s6Rec.mdd).toFixed(1)}}%${{wcNote}}`;
+    document.getElementById('dcaKpiOosEq').textContent = fmtIdrShort(totOosFinal);
+    document.getElementById('dcaKpiOosSub').innerHTML = `Profit <b>${{oosProf >= 0 ? '+' : ''}}${{fmtIdrShort(oosProf)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)`;
+    document.getElementById('dcaKpiBtcEq').textContent = fmtIdrShort(btcEq);
+    document.getElementById('dcaKpiBtcSub').innerHTML = `Profit <b class="${{btcProf >= 0 ? 'pos' : 'neg'}}">${{btcProf >= 0 ? '+' : ''}}${{fmtIdrShort(btcProf)}}</b> (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)`;
+    tblEl.innerHTML = `<table><thead><tr><th>Horizon</th><th>Akhir Periode</th><th>Total Setoran</th><th>Ekuitas Backtest</th><th>Profit Backtest (ROI)</th><th>Realistis OOS (-37%)</th><th>DCA BTC Saja</th></tr></thead><tbody>${{yrRows.join('')}}</tbody></table>`;
+    drawGlowChart('dcaSimCanvas', cDates, [
+      {{data: cSys, color: '#2dd4bf', fill: true, fillTop: 'rgba(45,212,191,0.24)', glow: true, width: 2.4}},
+      {{data: cOos, color: '#fbbf24', dash: [6, 4], width: 1.9}},
+      {{data: cBtc, color: '#a78bfa', dash: [4, 4], width: 1.7}},
+      {{data: cContrib, color: 'rgba(148,163,184,0.65)', dash: [2, 3], width: 1.3}}
+    ], 'jt', 'dcaSimTooltip');
+    return;
+  }}
   const fullSeries = rawSeries.filter(m => !m.partial);
   const usePool = fullSeries.length >= 12 ? fullSeries : rawSeries;
   const slice = usePool.slice(-Math.min(usePool.length, dcaYears * 12));
@@ -2057,63 +2125,69 @@ function runDcaSimulation() {{
 
 function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMeta) {{
   const minUsdt = 5.0;
-  const unsuppList = Array.isArray(DATA.unsupported_symbols) ? DATA.unsupported_symbols : ['ZEC'];
-  const unsupported = unsuppList.includes((sym || '').toUpperCase());
+  const minIdr = 20000.0;
   const meta = extraMeta || {{}};
-  let stage = 3;
-  let stageLabel = `Tahap 3 (> $500 · Full System v{ver_str}: 12%–14% · Maks ${{DATA.max_slots || 6}} slot)`;
-  let effPct = basePct;
+  const fx = Math.max(1000.0, Number(meta.fx) || DATA.usd_to_idr || 16000.0);
+  const symU = (sym || '').toUpperCase();
+  const unsuppList = Array.isArray(DATA.unsupported_symbols) ? DATA.unsupported_symbols : ['ZEC'];
+  const idrList = Array.isArray(DATA.supported_idr_symbols) ? DATA.supported_idr_symbols : [];
+  const hasIdr = Boolean(meta.has_idr) || idrList.map(s => String(s).toUpperCase()).includes(symU);
+  const unsupported = unsuppList.map(s => String(s).toUpperCase()).includes(symU) && !hasIdr;
+
+  const stage = cap < 100.0 ? 1 : (cap <= 500.0 ? 2 : 3);
+  const stageLabel = stage === 1
+    ? 'Smart 6-Slot Mikro (< $100 · Prioritas _IDR Rp 20rb · Tanpa konsentrasi 35–50%)'
+    : (stage === 2
+      ? 'Smart 6-Slot Hybrid ($100–$500 · _IDR Rp 20rb + _USDT $5.20 ≤ 26% · 6 slot)'
+      : `Full 6-Slot v{ver_str} (> $500 · Vol-Target 6%–26% · Maks ${{DATA.max_slots || 6}} slot)`);
+
+  let effPct = Math.max(0.0, Number(basePct) || 0.0);
   let skipRank = false;
   let buyUsd = cap * (effPct / 100.0) * t1Frac;
+  const capIdr = cap * fx;
+  let statusChip = '<span class="chip chip-teal">✅ Siap Order</span>';
 
   if (unsupported) {{
-    stage = cap < 100.0 ? 1 : (cap <= 500.0 ? 2 : 3);
-    if (stage === 1) stageLabel = 'Tahap 1 (< $100 / < Rp 1.6jt · Fokus Rank #1 ~35% · Min $5.50 · Maks 2–3 koin)';
-    else if (stage === 2) stageLabel = 'Tahap 2 ($100–$500 / Rp 1.6–8jt · Transisi 20%–25% · Maks 4–5 koin)';
     effPct = 0.0;
     skipRank = true;
     buyUsd = 0.0;
-  }} else if (adaptOn && cap <= 500.0) {{
-    if (cap < 100.0) {{
-      stage = 1;
-      stageLabel = 'Tahap 1 (< $100 / < Rp 1.6jt · Fokus Rank #1 ~35% · Min $5.50 · Maks 2–3 koin)';
-      if (rankIdx > 0) {{
-        effPct = 0.0;
-        skipRank = true;
-        buyUsd = 0.0;
+    const repNote = meta.replaced_by ? ` (Diganti ${{meta.replaced_by}}/USDT)` : '';
+    statusChip = `<span class="chip chip-red">❌ Non-Tokocrypto _USDT${{repNote}}</span>`;
+  }} else if (hasIdr) {{
+    const rawIdr = buyUsd * fx;
+    if (rawIdr >= minIdr) {{
+      statusChip = '<span class="chip chip-teal">✅ Siap _IDR (≥ Rp 20rb)</span>';
+    }} else if (adaptOn && capIdr >= minIdr) {{
+      const floorIdr = Math.min(capIdr, 21000.0);
+      const floorPct = capIdr > 0 ? (floorIdr / capIdr) * 100.0 : 100.0;
+      if (floorPct <= 30.0001) {{
+        buyUsd = floorIdr / fx;
+        effPct = floorPct;
+        statusChip = '<span class="chip chip-teal">✅ Siap _IDR (Floor Rp 21rb ≤ 30%)</span>';
       }} else {{
-        effPct = Math.min(50.0, Math.max(35.0, basePct));
-        buyUsd = cap * (effPct / 100.0) * t1Frac;
-        if (cap >= minUsdt) {{
-          const safeFloor = Math.min(cap, 5.50);
-          if (buyUsd < safeFloor) {{
-            buyUsd = safeFloor;
-            effPct = cap > 0 ? (buyUsd / cap) * 100.0 : 0.0;
-          }}
-        }}
+        statusChip = '<span class="chip chip-red">⚠️ Tunggu ≥ Rp 70rb (_IDR ≤ 30%)</span>';
       }}
     }} else {{
-      stage = 2;
-      stageLabel = 'Tahap 2 ($100–$500 / Rp 1.6–8jt · Transisi 20%–25% · Maks 4–5 koin)';
-      effPct = Math.min(25.0, Math.max(20.0, basePct));
-      buyUsd = cap * (effPct / 100.0) * t1Frac;
-      if (cap >= minUsdt && buyUsd < minUsdt) {{
-        buyUsd = Math.min(cap, 5.50);
-        effPct = (buyUsd / cap) * 100.0;
+      statusChip = '<span class="chip chip-red">⚠️ &lt; Min Rp 20rb _IDR</span>';
+    }}
+  }} else {{
+    if (buyUsd >= minUsdt) {{
+      statusChip = '<span class="chip chip-teal">✅ Siap _USDT (≥ $5)</span>';
+    }} else if (adaptOn && cap >= minUsdt) {{
+      const floorUsd = Math.min(cap, 5.20);
+      const floorPct = cap > 0 ? (floorUsd / cap) * 100.0 : 100.0;
+      if (floorPct <= 26.0001) {{
+        buyUsd = floorUsd;
+        effPct = floorPct;
+        statusChip = '<span class="chip chip-teal">✅ Siap _USDT (Floor $5.20 ≤ 26%)</span>';
+      }} else {{
+        statusChip = '<span class="chip chip-amber">⚠️ &lt; $5 / &gt; 26% cap (Pilih _IDR)</span>';
       }}
+    }} else {{
+      statusChip = '<span class="chip chip-red">⚠️ &lt; Min. $5.00 USDT</span>';
     }}
   }}
   buyUsd = Math.max(0.0, buyUsd);
-
-  let statusChip = '<span class="chip chip-teal">✅ Siap Order (≥ $5)</span>';
-  if (unsupported) {{
-    const repNote = meta.replaced_by ? ` (Diganti ${{meta.replaced_by}}/USDT)` : '';
-    statusChip = `<span class="chip chip-red">❌ Non-Tokocrypto _USDT${{repNote}}</span>`;
-  }} else if (skipRank) {{
-    statusChip = '<span class="chip chip-amber">⏸️ Cadangan (Fokus #1)</span>';
-  }} else if (buyUsd < minUsdt) {{
-    statusChip = '<span class="chip chip-red">⚠️ &lt; Min. $5.00 USDT</span>';
-  }}
   if (!unsupported && meta.substituted_from && !skipRank) {{
     statusChip = `<span class="chip chip-purple">🔄 Pengganti ${{meta.substituted_from}}</span> ` + statusChip;
   }}
@@ -2162,18 +2236,20 @@ function renderTickets() {{
   try {{ localStorage.setItem('qs_auto_adapt', adaptOn ? '1' : '0'); }} catch (e) {{}}
   if (fxBadge) fxBadge.textContent = `USDT/IDR Rp ${{Math.round(fx).toLocaleString('id-ID')}}${{DATA.fx_source === 'tokocrypto_live' ? ' (Live)' : ''}}`;
 
-  const estAdp = calcAdaptiveAlloc(cap, 12.0, 1.0, 0, 'SOL', adaptOn);
+  const estAdp = calcAdaptiveAlloc(cap, 15.0, 1.0, 0, 'SOL', adaptOn, {{ has_idr: true, fx }});
   const estIdr = Math.round(estAdp.buyUsd * fx);
-  const minUsdtIdr = Math.round(5 * fx);
+  const capIdrNow = Math.round(cap * fx);
 
   if (banner) {{
-    const minNote = cap < 5.0
-      ? ` · ⚠️ Modal <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}) di bawah min. <b>$5.00 USDT</b> (Rp ${{minUsdtIdr.toLocaleString('id-ID')}})`
-      : ` · Estimasi 1 posisi berikutnya: <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}} · ${{estAdp.effPct.toFixed(1)}}%)`;
-    banner.innerHTML = (adaptOn ? '🧠 <b>Auto-Adaptif ON:</b> ' + estAdp.stageLabel : '📐 <b>Mode Standar v{ver_str}:</b> Proporsi penuh 12%–14%') + minNote;
+    const minNote = capIdrNow < 70000
+      ? ` · ⚠️ Saldo <b>Rp ${{capIdrNow.toLocaleString('id-ID')}}</b> ($${{cap.toFixed(2)}}) — butuh min. <b>Rp 70rb</b> untuk Smart 6-Slot <code>_IDR</code> (risiko ≤ 30%) atau <b>$20</b> untuk <code>_USDT</code>`
+      : ` · Estimasi 1 posisi (<code>_IDR</code>): <b>Rp ${{estIdr.toLocaleString('id-ID')}}</b> ($${{estAdp.buyUsd.toFixed(2)}} · ${{estAdp.effPct.toFixed(1)}}%)`;
+    banner.innerHTML = (adaptOn ? '🧠 <b>Smart 6-Slot ON:</b> ' + estAdp.stageLabel : '📐 <b>Mode Vol-Target Murni v{ver_str}:</b> 6%–26% tanpa floor') + minNote;
   }}
 
   const unsuppSet = new Set((Array.isArray(DATA.unsupported_symbols) ? DATA.unsupported_symbols : ['ZEC']).map(s => String(s).toUpperCase()));
+  const idrSet = new Set((Array.isArray(DATA.supported_idr_symbols) ? DATA.supported_idr_symbols : []).map(s => String(s).toUpperCase()));
+  const guideHtml = `<div class="card-sub" style="margin-top:10px;padding:9px 12px;border-radius:10px;background:rgba(255,255,255,0.025);border:1px solid var(--border);line-height:1.55"><b>Panduan Singkat Skenario A (Manual Spot):</b> 1) <b>Beli</b> di pair <span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span> jika tersedia (hemat konversi) atau <code>_USDT</code> (min $5). · 2) <b>SL utama</b> dicek saat tutup harian <b>07:00 WIB (1D Close)</b>; jika pasang <i>Stop-Limit</i> di app Tokocrypto, taruh di <b>App -5%</b> agar tidak mudah kena <i>wick</i>. · 3) <b>Jual</b> tanpa TP tetap (tunggu alert Exit/Chandelier atau Cap Sniper).</div>`;
   if (!DATA.tickets || !DATA.tickets.length) {{
     const rawRadar = DATA.near_radar || [];
     const radar = [
@@ -2190,34 +2266,50 @@ function renderTickets() {{
           ? {{ replaced_by: firstSuppRadar.symbol }}
           : ((!unsuppSet.has(symU) && idx === 0 && hasUnsuppRadar && rawRadar[0] && unsuppSet.has(String(rawRadar[0].symbol || '').toUpperCase()))
             ? {{ substituted_from: rawRadar[0].symbol }} : {{}});
-        const adp = calcAdaptiveAlloc(cap, 12.0, 1.0, idx, nb.symbol || '', adaptOn, extra);
+        const adp = calcAdaptiveAlloc(cap, 15.0, 1.0, idx, nb.symbol || '', adaptOn, {{ ...extra, has_idr: idrSet.has(symU), fx }});
         const bUsd = adp.buyUsd;
         const bIdr = Math.round(bUsd * fx);
         const qty = bUsd > 0 && nb.price > 0 ? (bUsd / nb.price).toFixed(5) : '0.00000';
-        return `<tr><td><b>${{nb.symbol}}/USDT</b></td><td class="mono pos">-${{Number(nb.dist_to_dc20_pct || 0).toFixed(2)}}% ke BO</td><td class="mono">$${{nb.price}}</td><td class="mono"><b>$${{bUsd.toFixed(2)}}</b> (Rp ${{bIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td>${{adp.statusChip}}</td></tr>`;
+        const hasIdr = idrSet.has(symU);
+        const idrBadge = hasIdr ? ' <span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span>' : '';
+        const pxIdr = nb.price > 0 ? Math.round(nb.price * fx) : 0;
+        return `<tr><td><b>${{hasIdr ? symU + '/IDR' : symU + '/USDT'}}</b>${{idrBadge}}</td><td class="mono pos">-${{Number(nb.dist_to_dc20_pct || 0).toFixed(2)}}% ke BO</td><td class="mono">$${{nb.price}}<div class="card-sub">Rp ${{pxIdr.toLocaleString('id-ID')}}</div></td><td class="mono"><b>$${{bUsd.toFixed(2)}}</b> (Rp ${{bIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td>${{adp.statusChip}}</td></tr>`;
       }}).join('');
-      radarHtml = `<div class="card-sub" style="margin:12px 0 6px;font-weight:600;color:var(--text)">👀 Preview Simulasi Jika Kandidat Radar Breakout Besok <i>(Belum Konfirmasi BUY — Tunggu Sinyal Harian)</i></div><table><thead><tr><th>Kandidat</th><th>Jarak BO</th><th>Harga Kini</th><th>Estimasi Beli (USD / IDR)</th><th>Estimasi Qty</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rRows}}</tbody></table>`;
+      radarHtml = `<div class="card-sub" style="margin:12px 0 6px;font-weight:600;color:var(--text)">👀 Preview Simulasi Jika Kandidat Radar Breakout Besok <i>(Belum Konfirmasi BUY — Tunggu Sinyal Harian)</i></div><table><thead><tr><th>Pair</th><th>Jarak BO</th><th>Harga Kini ($ / Rp)</th><th>Estimasi Beli (USD / IDR)</th><th>Estimasi Qty</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rRows}}</tbody></table>`;
     }} else {{
-      radarHtml = `<div class="empty-glass" style="margin-top:10px">Belum ada kandidat yang mendekati Breakout (≤ 5% DC20). Begitu muncul sinyal <b>BUY</b> resmi dari scan harian, tabel siap eksekusi + tombol salin akan muncul otomatis di sini.</div>`;
+      radarHtml = `<div class="empty-glass" style="margin-top:10px">Belum ada kandidat yang mendekati Breakout (≤ 5% DC16). Begitu muncul sinyal <b>BUY</b> resmi dari scan harian, tabel siap eksekusi + tombol salin akan muncul otomatis di sini.</div>`;
     }}
-    box.innerHTML = `<div class="empty-glass" style="border-style:solid;border-color:rgba(45,212,191,0.22)"><b>⏸️ KEPUTUSAN HARI INI: STAND ASIDE (Tahan 100% Kas di USDT)</b><br/>Tidak ada aksi beli hari ini. Dengan modal acuan <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}), jika besok ada sinyal BUY maka 1 posisi dihitung sebesar <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}}) — ${{estAdp.statusChip}}.</div>${{radarHtml}}`;
+    box.innerHTML = `<div class="empty-glass" style="border-style:solid;border-color:rgba(45,212,191,0.22)"><b>⏸️ KEPUTUSAN HARI INI: STAND ASIDE (Tahan 100% Kas)</b><br/>Tidak ada aksi beli hari ini. Dengan modal acuan <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}), jika besok ada sinyal BUY maka 1 posisi dihitung sebesar <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}}) — ${{estAdp.statusChip}}.</div>${{radarHtml}}${{guideHtml}}`;
     return;
   }}
 
   const rows = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
-    const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, t.symbol || '', adaptOn, {{ substituted_from: t.substituted_from, replaced_by: t.replaced_by }});
+    const symU = String(t.symbol || '').toUpperCase();
+    const hasIdr = Boolean(t.has_idr_pair) || idrSet.has(symU);
+    const pairMain = hasIdr ? `${{symU}}/IDR` : (t.pair || `${{symU}}/USDT`);
+    const pairSub = hasIdr ? '<span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span> <span class="card-sub">/USDT</span>' : '<span class="card-sub">USDT only</span>';
+    const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, symU, adaptOn, {{ substituted_from: t.substituted_from, replaced_by: t.replaced_by, has_idr: hasIdr, fx }});
     const buyUsd = adp.buyUsd;
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
-    const copyTxt = `BUY ${{t.pair}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Limit $${{t.entry_limit_price}}${{t.stop_loss_1d_close ? ' | SL $' + t.stop_loss_1d_close : ''}}`;
+    const entIdr = t.entry_limit_price > 0 ? Math.round(t.entry_limit_price * fx) : 0;
+    const sl1d = t.stop_loss_1d_close ? Number(t.stop_loss_1d_close) : null;
+    const sl1dIdr = sl1d ? Math.round(sl1d * fx) : null;
+    const slPctTxt = (sl1d && t.entry_limit_price > 0) ? ` (-${{(((t.entry_limit_price - sl1d) / t.entry_limit_price) * 100).toFixed(1)}}%)` : '';
+    const emSl = t.emergency_sl_price ? Number(t.emergency_sl_price) : (sl1d ? Number((sl1d * 0.95).toFixed(6)) : null);
+    const emSlIdr = emSl ? Math.round(emSl * fx) : null;
+    const slCell = sl1d
+      ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
+      : '—';
+    const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : ''}} | No Fixed TP`;
     const actionBtn = buyUsd > 0
       ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
       : `<span class="card-sub">—</span>`;
-    return `<tr><td><b>${{t.pair}}</b></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b> (Rp ${{buyIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td class="mono">$${{t.entry_limit_price}}</td><td class="mono">${{t.stop_loss_1d_close ? '$' + t.stop_loss_1d_close : '—'}}</td><td>${{adp.statusChip}}</td><td>${{actionBtn}}</td></tr>`;
+    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{adp.statusChip}}</td><td>${{actionBtn}}</td></tr>`;
   }}).join('');
-  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli Sekarang (USD / IDR)</th><th>Qty Koin</th><th>Limit Entry</th><th>SL (1D Close)</th><th>Status Tokocrypto</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>`;
+  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli (USD / IDR)</th><th>Qty</th><th>Entry ($ / Rp)</th><th>SL 1D-Close &amp; App (-5%)</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>${{guideHtml}}`;
 }}
 
 function applyMaskState() {{

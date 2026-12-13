@@ -1,6 +1,16 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.13.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.13.1`).
+
+---
+
+## `v12.13.1` (Minor — `2026-12-13`)
+*Fokus: Smart 6-Slot Hybrid (`_IDR min Rp 20rb` + `_USDT min \$5 ≤ 26%`), Order Ticket Skenario A 2-Mata Uang (`\$` & `Rp` + SL Darurat App), & Simulasi DCA Harian Riil di Web Dashboard.*
+- **Smart 6-Slot Hybrid Menggantikan Tahap 1/2 Over-Concentration (`ops_analytics.py`, `tokocrypto_sync.py`, `web_dashboard.py`):**
+  - Menghapus paksaan konsentrasi `35%–50%` (Tahap 1) dan `20%–25%` (Tahap 2) yang terbukti menurunkan Win Rate 2Y rolling (`88% → 80%`) dan memperburuk Worst MaxDD (`-57.6%`).
+  - Mempertahankan rumus **Vol-Target `2.5% ÷ Jarak SL` (`6%–26%`, maks 6 slot)** sejak modal kecil via deteksi otomatis 12 pair `_IDR` Tokocrypto (`min Rp 20.000`, Smart Floor `Rp 21.000 ≤ 30%`) dan `_USDT` (`min \$5.00`, Smart Floor `\$5.20 ≤ 26%`).
+- **Order Ticket Skenario A Ringkas & Siap Eksekusi (`ops_analytics.py`, `market_scanner.py`, `web_dashboard.py`):** Menampilkan pair rekomendasi (`IDR ✅` / `USDT`), Entry & SL `1D-Close` dalam **`$` sekaligus `Rp`**, plus **SL Darurat App (`-5%` di bawah SL 1D)** agar aman dari *wick* intraday, serta menyelaraskan metadata `daily_schedule_time_local` ke `"08:00"`.
+- **Simulasi DCA Harian Riil di Web (`stress_test_suite.py`, `web_dashboard.py`):** Menyimpan kurva simulasi harian riil Smart 6-Slot Hybrid (`dca_daily_smart6`) untuk 3 tier setoran (`500rb`, `1jt`, `≥ 2jt/bln`) × 3 mode compounding × 2 strategi setor (`War-Chest` & `Reguler`) × `1–8` tahun.
 
 ---
 

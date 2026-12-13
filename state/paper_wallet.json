@@ -1,18 +1,18 @@
 {
   "initial_balance_usd": 10000.0,
-  "cash_balance_usd": 8286.5,
+  "cash_balance_usd": 8520.94,
   "overflow_capital_deployed_usd": 0.0,
   "paper_fee_bps": 12.5,
   "deduct_fees_from_cash": false,
-  "total_fees_paid_usd": 2.15,
+  "total_fees_paid_usd": 12.82,
   "realized_profit_usd": 0.0,
-  "realized_loss_usd": 0.0,
-  "net_realized_pnl_usd": 0.0,
+  "realized_loss_usd": 939.06,
+  "net_realized_pnl_usd": -939.06,
   "tp1_partial_hits_count": 0,
   "tp2_full_hits_count": 0,
   "trailing_profit_exits_count": 0,
   "breakeven_exits_count": 0,
-  "stopped_out_count": 0,
+  "stopped_out_count": 7,
   "time_stop_exits_count": 0,
   "equity_curve": [
     {
@@ -49,6 +49,91 @@
       "date": "2026-11-26",
       "equity_usd": 10018.59,
       "roi_pct": 0.19
+    },
+    {
+      "date": "2026-11-27",
+      "equity_usd": 10054.44,
+      "roi_pct": 0.54
+    },
+    {
+      "date": "2026-11-28",
+      "equity_usd": 9959.11,
+      "roi_pct": -0.41
+    },
+    {
+      "date": "2026-11-29",
+      "equity_usd": 9957.82,
+      "roi_pct": -0.42
+    },
+    {
+      "date": "2026-11-30",
+      "equity_usd": 10022.55,
+      "roi_pct": 0.23
+    },
+    {
+      "date": "2026-12-01",
+      "equity_usd": 10067.72,
+      "roi_pct": 0.68
+    },
+    {
+      "date": "2026-12-02",
+      "equity_usd": 10025.6,
+      "roi_pct": 0.26
+    },
+    {
+      "date": "2026-12-03",
+      "equity_usd": 9873.83,
+      "roi_pct": -1.26
+    },
+    {
+      "date": "2026-12-04",
+      "equity_usd": 9837.87,
+      "roi_pct": -1.62
+    },
+    {
+      "date": "2026-12-05",
+      "equity_usd": 9142.08,
+      "roi_pct": -8.58
+    },
+    {
+      "date": "2026-12-06",
+      "equity_usd": 9087.18,
+      "roi_pct": -9.13
+    },
+    {
+      "date": "2026-12-07",
+      "equity_usd": 9059.61,
+      "roi_pct": -9.4
+    },
+    {
+      "date": "2026-12-08",
+      "equity_usd": 9057.08,
+      "roi_pct": -9.43
+    },
+    {
+      "date": "2026-12-09",
+      "equity_usd": 9053.46,
+      "roi_pct": -9.47
+    },
+    {
+      "date": "2026-12-10",
+      "equity_usd": 9064.95,
+      "roi_pct": -9.35
+    },
+    {
+      "date": "2026-12-11",
+      "equity_usd": 9025.94,
+      "roi_pct": -9.74
+    },
+    {
+      "date": "2026-12-12",
+      "equity_usd": 9034.72,
+      "roi_pct": -9.65
+    },
+    {
+      "date": "2026-12-13",
+      "equity_usd": 9032.58,
+      "roi_pct": -9.67
     }
   ],
   "trade_history": [
@@ -168,8 +253,341 @@
       "slippage_bps": 0.0,
       "slippage_usd": 0.0,
       "note": "Auto-DCA (live) zone $1.1998-$1.2522; new avg 1.2813"
+    },
+    {
+      "trade_id": "2026-11-27-POL:BUY_T1",
+      "date": "2026-11-27",
+      "symbol": "POL",
+      "action": "BUY_TRANCHE_1",
+      "price": 0.0784,
+      "qty": 4489.795918,
+      "usd_amount": 352.0,
+      "fee_usd": 0.44,
+      "slippage_bps": 0.75,
+      "slippage_usd": 0.03,
+      "note": "Alloc 8.8% ($880.00 budget), Alg TP1 Exit 55.0%"
+    },
+    {
+      "trade_id": "2026-11-28-ICP:BUY_T1",
+      "date": "2026-11-28",
+      "symbol": "ICP",
+      "action": "BUY_TRANCHE_1",
+      "price": 1.996,
+      "qty": 258.517034,
+      "usd_amount": 516.0,
+      "fee_usd": 0.65,
+      "slippage_bps": 2.59,
+      "slippage_usd": 0.13,
+      "note": "Alloc 12.9% ($1290.00 budget), Alg TP1 Exit 45.0%"
+    },
+    {
+      "trade_id": "2026-11-27-POL:BUY_T2",
+      "date": "2026-11-28",
+      "symbol": "POL",
+      "action": "BUY_TRANCHE_2",
+      "price": 0.0756,
+      "qty": 4074.074074,
+      "usd_amount": 308.0,
+      "fee_usd": 0.39,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $0.0734-$0.0757; new avg 0.0771"
+    },
+    {
+      "trade_id": "2026-11-28-ICP:BUY_T2",
+      "date": "2026-11-28",
+      "symbol": "ICP",
+      "action": "BUY_TRANCHE_2",
+      "price": 1.9,
+      "qty": 237.631579,
+      "usd_amount": 451.5,
+      "fee_usd": 0.56,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $1.8688-$1.9281; new avg 1.95"
+    },
+    {
+      "trade_id": "2026-11-29-ETH:BUY_T1",
+      "date": "2026-11-29",
+      "symbol": "ETH",
+      "action": "BUY_TRANCHE_1",
+      "price": 1652.86,
+      "qty": 0.159723,
+      "usd_amount": 264.0,
+      "fee_usd": 0.33,
+      "slippage_bps": 0.03,
+      "slippage_usd": 0.0,
+      "note": "Alloc 6.6% ($660.00 budget), Alg TP1 Exit 35.0%"
+    },
+    {
+      "trade_id": "2026-11-21-TRX:BUY_T2",
+      "date": "2026-12-01",
+      "symbol": "TRX",
+      "action": "BUY_TRANCHE_2",
+      "price": 0.2932,
+      "qty": 966.91678,
+      "usd_amount": 283.5,
+      "fee_usd": 0.35,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $0.2858-$0.2949; new avg 0.2995"
+    },
+    {
+      "trade_id": "2026-11-29-ETH:BUY_T2",
+      "date": "2026-12-03",
+      "symbol": "ETH",
+      "action": "BUY_TRANCHE_2",
+      "price": 1572.26,
+      "qty": 0.146922,
+      "usd_amount": 231.0,
+      "fee_usd": 0.29,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $1547.4902-$1596.6628; new avg 1614.2445"
+    },
+    {
+      "trade_id": "2026-11-27-POL:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "POL",
+      "action": "BUY_TRANCHE_3",
+      "price": 0.0719,
+      "qty": 3059.805285,
+      "usd_amount": 220.0,
+      "fee_usd": 0.28,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $0.0697-$0.0724; new avg 0.0757"
+    },
+    {
+      "trade_id": "2026-11-29-ETH:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "ETH",
+      "action": "BUY_TRANCHE_3",
+      "price": 1505.87,
+      "qty": 0.109571,
+      "usd_amount": 165.0,
+      "fee_usd": 0.21,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $1470.219-$1526.4162; new avg 1585.7151"
+    },
+    {
+      "trade_id": "2026-11-28-ICP:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "ICP",
+      "action": "BUY_TRANCHE_3",
+      "price": 1.833,
+      "qty": 175.94108,
+      "usd_amount": 322.5,
+      "fee_usd": 0.4,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $1.7754-$1.8433; new avg 1.9194"
+    },
+    {
+      "trade_id": "2026-11-25-XRP:BUY_T2",
+      "date": "2026-12-03",
+      "symbol": "XRP",
+      "action": "BUY_TRANCHE_2",
+      "price": 0.873,
+      "qty": 252.57732,
+      "usd_amount": 220.5,
+      "fee_usd": 0.28,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $0.854-$0.885; new avg 0.8976"
+    },
+    {
+      "trade_id": "2026-11-24-SOL:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "SOL",
+      "action": "BUY_TRANCHE_3",
+      "price": 64.5,
+      "qty": 1.782946,
+      "usd_amount": 115.0,
+      "fee_usd": 0.14,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $61.6818-$64.7151; new avg 68.6025"
+    },
+    {
+      "trade_id": "2026-11-22-RENDER:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "RENDER",
+      "action": "BUY_TRANCHE_3",
+      "price": 1.163,
+      "qty": 126.827171,
+      "usd_amount": 147.5,
+      "fee_usd": 0.18,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $1.1176-$1.1774; new avg 1.2496"
+    },
+    {
+      "trade_id": "2026-11-25-XRP:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "XRP",
+      "action": "BUY_TRANCHE_3",
+      "price": 0.8359,
+      "qty": 188.419667,
+      "usd_amount": 157.5,
+      "fee_usd": 0.2,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $0.8054-$0.8408; new avg 0.8813"
+    },
+    {
+      "trade_id": "2026-11-21-TRX:BUY_T3",
+      "date": "2026-12-03",
+      "symbol": "TRX",
+      "action": "BUY_TRANCHE_3",
+      "price": 0.2806,
+      "qty": 721.667855,
+      "usd_amount": 202.5,
+      "fee_usd": 0.25,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $0.2716-$0.2819; new avg 0.2946"
+    },
+    {
+      "trade_id": "2026-11-28-ICP:SELL_STOP_LOSS",
+      "date": "2026-12-05",
+      "symbol": "ICP",
+      "action": "SELL_STOP_LOSS",
+      "price": 1.506,
+      "qty": 672.089693,
+      "usd_amount": 1012.17,
+      "fee_usd": 1.27,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -277.83,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-27-POL:SELL_STOP_LOSS",
+      "date": "2026-12-05",
+      "symbol": "POL",
+      "action": "SELL_STOP_LOSS",
+      "price": 0.0613,
+      "qty": 11623.675277,
+      "usd_amount": 713.0,
+      "fee_usd": 0.89,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -167.0,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-25-XRP:SELL_STOP_LOSS",
+      "date": "2026-12-05",
+      "symbol": "XRP",
+      "action": "SELL_STOP_LOSS",
+      "price": 0.7356,
+      "qty": 714.82074,
+      "usd_amount": 525.82,
+      "fee_usd": 0.66,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -104.18,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-24-SOL:SELL_STOP_LOSS",
+      "date": "2026-12-05",
+      "symbol": "SOL",
+      "action": "SELL_STOP_LOSS",
+      "price": 57.61,
+      "qty": 6.705299,
+      "usd_amount": 386.29,
+      "fee_usd": 0.48,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -73.71,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-22-RENDER:SELL_STOP_LOSS",
+      "date": "2026-12-05",
+      "symbol": "RENDER",
+      "action": "SELL_STOP_LOSS",
+      "price": 1.035,
+      "qty": 472.169964,
+      "usd_amount": 488.7,
+      "fee_usd": 0.61,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -101.3,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-29-ETH:SELL_STOP_LOSS",
+      "date": "2026-12-06",
+      "symbol": "ETH",
+      "action": "SELL_STOP_LOSS",
+      "price": 1329.78,
+      "qty": 0.416216,
+      "usd_amount": 553.48,
+      "fee_usd": 0.69,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -106.52,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-11-21-TRX:SELL_STOP_LOSS",
+      "date": "2026-12-06",
+      "symbol": "TRX",
+      "action": "SELL_STOP_LOSS",
+      "price": 0.2551,
+      "qty": 2749.835863,
+      "usd_amount": 701.48,
+      "fee_usd": 0.88,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "pnl_usd": -108.52,
+      "note": "STOPPED_OUT"
+    },
+    {
+      "trade_id": "2026-12-06-NEAR:BUY_T1",
+      "date": "2026-12-06",
+      "symbol": "NEAR",
+      "action": "BUY_TRANCHE_1",
+      "price": 2.836,
+      "qty": 26.798307,
+      "usd_amount": 76.0,
+      "fee_usd": 0.1,
+      "slippage_bps": 1.77,
+      "slippage_usd": 0.01,
+      "note": "Alloc 1.9% ($190.00 budget), Alg TP1 Exit 35.0%"
+    },
+    {
+      "trade_id": "2026-12-06-NEAR:BUY_T2",
+      "date": "2026-12-10",
+      "symbol": "NEAR",
+      "action": "BUY_TRANCHE_2",
+      "price": 2.695,
+      "qty": 24.675325,
+      "usd_amount": 66.5,
+      "fee_usd": 0.08,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (live) zone $2.5829-$2.701; new avg 2.7684"
+    },
+    {
+      "trade_id": "2026-12-06-NEAR:BUY_T3",
+      "date": "2026-12-12",
+      "symbol": "NEAR",
+      "action": "BUY_TRANCHE_3",
+      "price": 2.511,
+      "qty": 18.916766,
+      "usd_amount": 47.5,
+      "fee_usd": 0.06,
+      "slippage_bps": 0.0,
+      "slippage_usd": 0.0,
+      "note": "Auto-DCA (intraday-limit) zone $2.3973-$2.5323; new avg 2.6992"
     }
   ],
-  "last_updated": "2026-11-26",
-  "total_slippage_usd": 0.26
+  "last_updated": "2026-12-13",
+  "total_slippage_usd": 0.43,
+  "last_notified_net_equity_usd": 9019.76
 }

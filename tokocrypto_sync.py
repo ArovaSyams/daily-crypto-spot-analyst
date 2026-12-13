@@ -61,28 +61,62 @@ def fetch_live_usdt_idr_rate(timeout: int = 5) -> float | None:
     return None
 
 
-def fetch_supported_usdt_symbols(timeout: int = 5) -> set[str] | None:
-    """Fetch spot-tradable _USDT base symbols from Tokocrypto public /open/v1/common/symbols."""
+def fetch_supported_quote_symbols(timeout: int = 5) -> dict[str, set[str]] | None:
+    """Fetch spot-tradable _USDT and _IDR/_BIDR base symbols from Tokocrypto /open/v1/common/symbols in one call."""
     url = f"{TOKOCRYPTO_BASE_URL}/open/v1/common/symbols"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = (payload.get("data") or {}).get("list") or []
-        supported: set[str] = set()
+        usdt_supported: set[str] = set()
+        idr_supported: set[str] = set()
         for r in rows:
             if not isinstance(r, dict):
                 continue
-            if str(r.get("quoteAsset") or "").upper() != "USDT":
-                continue
             if r.get("spotTradingEnable") is False:
                 continue
+            quote = str(r.get("quoteAsset") or "").upper().strip()
             base = str(r.get("baseAsset") or "").upper().strip()
-            if base:
-                supported.add(base)
-        return supported if len(supported) >= 20 else None
+            if not base:
+                continue
+            if quote == "USDT":
+                usdt_supported.add(base)
+            elif quote in IDR_QUOTE_ASSETS:
+                idr_supported.add(base)
+        if len(usdt_supported) < 20:
+            return None
+        return {"USDT": usdt_supported, "IDR": idr_supported}
     except Exception:
         return None
+
+
+def fetch_supported_usdt_symbols(timeout: int = 5) -> set[str] | None:
+    """Fetch spot-tradable _USDT base symbols from Tokocrypto public /open/v1/common/symbols."""
+    res = fetch_supported_quote_symbols(timeout=timeout)
+    return res["USDT"] if res else None
+
+
+def fetch_supported_idr_symbols(timeout: int = 5) -> set[str] | None:
+    """Fetch spot-tradable _IDR/_BIDR base symbols from Tokocrypto public /open/v1/common/symbols."""
+    res = fetch_supported_quote_symbols(timeout=timeout)
+    return res["IDR"] if res else None
+
+
+def compute_tokocrypto_pair_availability(
+    universe_symbols: set[str] | list[str] | tuple[str, ...],
+    timeout: int = 5,
+) -> tuple[set[str] | None, set[str] | None]:
+    """Return (unsupported_usdt_symbols, supported_idr_symbols) for universe_symbols in one API call."""
+    res = fetch_supported_quote_symbols(timeout=timeout)
+    if res is None:
+        return None, None
+    usdt_sup = res["USDT"]
+    idr_sup = res["IDR"]
+    cleaned = {str(s).upper().strip() for s in universe_symbols if str(s).strip()}
+    unsupp_usdt = {s for s in cleaned if s not in usdt_sup}
+    supp_idr = {s for s in cleaned if s in idr_sup}
+    return unsupp_usdt, supp_idr
 
 
 def compute_tokocrypto_unsupported_symbols(

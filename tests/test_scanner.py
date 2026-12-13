@@ -4835,24 +4835,55 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.7},
         ]
 
-        # 1. Stage 1 (< $100, e.g. $30): focuses 35% on Rank #1 ($10.50 READY), Rank #2 -> SKIP_FOKUS_1
-        t_s1 = ops_analytics.build_real_money_order_tickets(trend_candidates=cands, capital_usd=30.0, usd_to_idr=16000.0, config=ms.DEFAULT_CONFIG)
+        # 1. Smart 6-Slot Hybrid ($31.25 / Rp 500rb): SOL uses _IDR (25% vol-target = $7.81 READY_IDR), NEAR uses _USDT ($7.81 READY, NOT skipped!)
+        t_s1 = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands,
+            capital_usd=31.25,
+            usd_to_idr=16000.0,
+            config=ms.DEFAULT_CONFIG,
+            supported_idr_symbols={"SOL"},
+        )
         self.assertEqual(t_s1[0]["adaptive_stage"], 1)
-        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 10.50, places=2)
-        self.assertEqual(t_s1[0]["tokocrypto_status"], "READY")
-        self.assertEqual(t_s1[1]["buy_now_usd"], 0.0)
-        self.assertEqual(t_s1[1]["tokocrypto_status"], "SKIP_FOKUS_1")
+        self.assertEqual(t_s1[0]["recommended_pair"], "SOL/IDR")
+        self.assertTrue(t_s1[0]["has_idr_pair"])
+        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 7.81, places=2)
+        self.assertEqual(t_s1[0]["tokocrypto_status"], "READY_IDR")
+        self.assertAlmostEqual(t_s1[0]["emergency_sl_price"], 135.0 * 0.95, places=4)
+        self.assertEqual(t_s1[1]["recommended_pair"], "NEAR/USDT")
+        self.assertAlmostEqual(t_s1[1]["buy_now_usd"], 7.81, places=2)
+        self.assertEqual(t_s1[1]["tokocrypto_status"], "READY")
 
-        # 2. Stage 1 tiny ($12): floors Rank #1 safely to $5.50 above Tokocrypto $5.00 minNotional
-        t_tiny = ops_analytics.build_real_money_order_tickets(trend_candidates=cands[:1], capital_usd=12.0, config=ms.DEFAULT_CONFIG)
-        self.assertAlmostEqual(t_tiny[0]["buy_now_usd"], 5.50, places=2)
-        self.assertEqual(t_tiny[0]["tokocrypto_status"], "READY")
+        # 2. Smart Floor _USDT ($25 capital, 12.5% vol-target = $3.125 -> safe floor $5.20 = 20.8% <= 26% READY)
+        t_fl = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.4}],
+            capital_usd=25.0,
+            usd_to_idr=16000.0,
+            config=ms.DEFAULT_CONFIG,
+            supported_idr_symbols=set(),
+        )
+        self.assertAlmostEqual(t_fl[0]["buy_now_usd"], 5.20, places=2)
+        self.assertEqual(t_fl[0]["tokocrypto_status"], "READY")
 
-        # 3. Sub-$5 account ($3.28): flags BELOW_MIN_5 cleanly
-        t_sub = ops_analytics.build_real_money_order_tickets(trend_candidates=cands[:1], capital_usd=3.28, config=ms.DEFAULT_CONFIG)
-        self.assertEqual(t_sub[0]["tokocrypto_status"], "BELOW_MIN_5")
+        # 3. Over-concentration guard ($12 capital on _USDT-only: $5.20 / $12 = 43.3% > 26% -> BELOW_MIN_5)
+        t_tiny = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.4}],
+            capital_usd=12.0,
+            config=ms.DEFAULT_CONFIG,
+            supported_idr_symbols=set(),
+        )
+        self.assertEqual(t_tiny[0]["tokocrypto_status"], "BELOW_MIN_5")
 
-        # 4. Unsupported ZEC on Tokocrypto _USDT flags UNSUPPORTED_USDT
+        # 4. Micro _IDR ($4.50 = Rp 72rb on SOL_IDR: Smart Floor Rp 21rb = 29.2% <= 30% -> READY_IDR; $3.28 = Rp 52.5k -> BELOW_MIN_IDR)
+        t_idr_ok = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands[:1], capital_usd=4.50, usd_to_idr=16000.0, config=ms.DEFAULT_CONFIG, supported_idr_symbols={"SOL"}
+        )
+        self.assertEqual(t_idr_ok[0]["tokocrypto_status"], "READY_IDR")
+        t_sub = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands[:1], capital_usd=3.28, usd_to_idr=16000.0, config=ms.DEFAULT_CONFIG, supported_idr_symbols={"SOL"}
+        )
+        self.assertEqual(t_sub[0]["tokocrypto_status"], "BELOW_MIN_IDR")
+
+        # 5. Unsupported ZEC on Tokocrypto _USDT flags UNSUPPORTED_USDT
         t_zec = ops_analytics.build_real_money_order_tickets(
             trend_candidates=[{"symbol": "ZEC", "price": 50.0, "chandelier_stop_price": 45.0}],
             capital_usd=200.0,
@@ -4860,14 +4891,18 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         )
         self.assertEqual(t_zec[0]["tokocrypto_status"], "UNSUPPORTED_USDT")
 
-        # 5. Stage 2 ($250): transitions to 20%-25% per slot
-        t_s2 = ops_analytics.build_real_money_order_tickets(trend_candidates=cands, capital_usd=250.0, config=ms.DEFAULT_CONFIG)
+        # 6. Mid capital ($250): keeps pure vol-target 6%-26% (no forced 20%-25% override)
+        t_s2 = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "SOL", "price": 100.0, "chandelier_stop_price": 80.0}],
+            capital_usd=250.0,
+            config=ms.DEFAULT_CONFIG,
+            supported_idr_symbols={"SOL"},
+        )
         self.assertEqual(t_s2[0]["adaptive_stage"], 2)
-        self.assertGreaterEqual(t_s2[0]["alloc_pct"], 20.0)
-        self.assertLessEqual(t_s2[0]["alloc_pct"], 25.0)
-        self.assertEqual(t_s2[1]["tokocrypto_status"], "READY")
+        self.assertAlmostEqual(t_s2[0]["alloc_pct"], 12.5, places=1)
+        self.assertEqual(t_s2[0]["tokocrypto_status"], "READY_IDR")
 
-        # 6. Dashboard embeds interactive adaptive mode toggle & Tokocrypto $5 checker
+        # 7. Dashboard embeds interactive Smart 6-Slot toggle, IDR pairs, & daily Smart 6-Slot DCA hook
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             out_html = web_dashboard.generate_web_dashboard(base_dir=td, output_path=td / "dash.html")
@@ -4875,6 +4910,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("autoAdaptCap", txt)
             self.assertIn("calcAdaptiveAlloc", txt)
             self.assertIn("Mode Auto-Adaptif Modal Kecil", txt)
+            self.assertIn("dca_daily_smart6", txt)
             self.assertIn("Rencana Eksekusi Hari Ini", txt)
             self.assertIn("simToggleBtn", txt)
             self.assertIn("near_radar", txt)
@@ -5128,7 +5164,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"symbol": "NEAR", "price": 3.0, "chandelier_stop_price": 2.7, "donchian_breakout_pct": 2.5, "cmf_20d": 0.08},
         ]
 
-        # 1. Stage 1 (<$100): ZEC at #1 is automatically bypassed so SOL gets promoted to #1 BUY READY (35%)!
+        # 1. Smart 6-Slot (<$100): ZEC at #1 is bypassed so SOL gets promoted to #1 BUY READY (25% vol-target = $7.50), NEAR also READY!
         t_s1 = ops_analytics.build_real_money_order_tickets(
             trend_candidates=cands_with_zec_first,
             capital_usd=30.0,
@@ -5137,10 +5173,10 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         )
         self.assertEqual([t["symbol"] for t in t_s1], ["SOL", "NEAR", "ZEC"])
         self.assertEqual(t_s1[0]["tokocrypto_status"], "READY")
-        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 10.50, places=2)
+        self.assertAlmostEqual(t_s1[0]["buy_now_usd"], 7.50, places=2)
         self.assertEqual(t_s1[0]["substituted_from"], "ZEC")
         self.assertIn("Pengganti ZEC", t_s1[0]["tokocrypto_note"])
-        self.assertEqual(t_s1[1]["tokocrypto_status"], "SKIP_FOKUS_1")
+        self.assertEqual(t_s1[1]["tokocrypto_status"], "READY")
         self.assertEqual(t_s1[2]["tokocrypto_status"], "UNSUPPORTED_USDT")
         self.assertEqual(t_s1[2]["buy_now_usd"], 0.0)
         self.assertEqual(t_s1[2]["replaced_by"], "SOL")

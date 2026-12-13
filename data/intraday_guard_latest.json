@@ -1,0 +1,13 @@
+{
+  "status": "SAFE",
+  "checked_at": "2026-12-13T15:31:35+03:00",
+  "stablecoin_pair": "USDCUSDT",
+  "stablecoin_price": 1.00046,
+  "stablecoin_status": "PEGGED",
+  "thresholds": {
+    "flash_drop_pct": 25.0,
+    "flash_atr_mult": 4.0,
+    "depeg_tol_pct": 2.5
+  },
+  "alerts": []
+}

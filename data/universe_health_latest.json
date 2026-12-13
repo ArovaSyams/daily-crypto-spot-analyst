@@ -1,0 +1,266 @@
+{
+  "checked_at": "2026-12-13",
+  "total_audited": 25,
+  "healthy_count": 24,
+  "watch_count": 1,
+  "freeze_count": 0,
+  "healthy_symbols": [
+    "XRP",
+    "SOL",
+    "TRX",
+    "LINK",
+    "ADA",
+    "XLM",
+    "BCH",
+    "NEAR",
+    "LTC",
+    "AVAX",
+    "TAO",
+    "SUI",
+    "UNI",
+    "HBAR",
+    "QNT",
+    "DOT",
+    "POL",
+    "RENDER",
+    "ICP",
+    "ARB",
+    "ETC",
+    "ALGO",
+    "ZRO",
+    "ATOM"
+  ],
+  "watch_symbols": [
+    "ZEC"
+  ],
+  "frozen_symbols": [],
+  "assets": [
+    {
+      "symbol": "ZEC",
+      "binance_symbol": "ZECUSDT",
+      "status": "WATCH",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 11,
+      "volume_24h_usd": 330253881.0,
+      "reasons": [
+        "Spread 21D CHL lebar (310.4 bps)"
+      ]
+    },
+    {
+      "symbol": "ADA",
+      "binance_symbol": "ADAUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 19,
+      "volume_24h_usd": 122595835.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ALGO",
+      "binance_symbol": "ALGOUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 70,
+      "volume_24h_usd": 55285172.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ARB",
+      "binance_symbol": "ARBUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 78,
+      "volume_24h_usd": 68546636.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ATOM",
+      "binance_symbol": "ATOMUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 89,
+      "volume_24h_usd": 20987779.0,
+      "reasons": []
+    },
+    {
+      "symbol": "AVAX",
+      "binance_symbol": "AVAXUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 29,
+      "volume_24h_usd": 111392768.0,
+      "reasons": []
+    },
+    {
+      "symbol": "BCH",
+      "binance_symbol": "BCHUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 22,
+      "volume_24h_usd": 56550821.0,
+      "reasons": []
+    },
+    {
+      "symbol": "DOT",
+      "binance_symbol": "DOTUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 65,
+      "volume_24h_usd": 42168040.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ETC",
+      "binance_symbol": "ETCUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 73,
+      "volume_24h_usd": 15271299.0,
+      "reasons": []
+    },
+    {
+      "symbol": "HBAR",
+      "binance_symbol": "HBARUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 38,
+      "volume_24h_usd": 21765342.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ICP",
+      "binance_symbol": "ICPUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 68,
+      "volume_24h_usd": 18702501.0,
+      "reasons": []
+    },
+    {
+      "symbol": "LINK",
+      "binance_symbol": "LINKUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 17,
+      "volume_24h_usd": 123068462.0,
+      "reasons": []
+    },
+    {
+      "symbol": "LTC",
+      "binance_symbol": "LTCUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 25,
+      "volume_24h_usd": 250059984.0,
+      "reasons": []
+    },
+    {
+      "symbol": "NEAR",
+      "binance_symbol": "NEARUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 23,
+      "volume_24h_usd": 252443344.0,
+      "reasons": []
+    },
+    {
+      "symbol": "POL",
+      "binance_symbol": "POLUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 80,
+      "volume_24h_usd": 25524921.0,
+      "reasons": []
+    },
+    {
+      "symbol": "QNT",
+      "binance_symbol": "QNTUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 45,
+      "volume_24h_usd": 69330941.0,
+      "reasons": []
+    },
+    {
+      "symbol": "RENDER",
+      "binance_symbol": "RENDERUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 87,
+      "volume_24h_usd": 14648480.0,
+      "reasons": []
+    },
+    {
+      "symbol": "SOL",
+      "binance_symbol": "SOLUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 7,
+      "volume_24h_usd": 1659846537.0,
+      "reasons": []
+    },
+    {
+      "symbol": "SUI",
+      "binance_symbol": "SUIUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 33,
+      "volume_24h_usd": 120384514.0,
+      "reasons": []
+    },
+    {
+      "symbol": "TAO",
+      "binance_symbol": "TAOUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 44,
+      "volume_24h_usd": 76367935.0,
+      "reasons": []
+    },
+    {
+      "symbol": "TRX",
+      "binance_symbol": "TRXUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 9,
+      "volume_24h_usd": 253311862.0,
+      "reasons": []
+    },
+    {
+      "symbol": "UNI",
+      "binance_symbol": "UNIUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 34,
+      "volume_24h_usd": 154478391.0,
+      "reasons": []
+    },
+    {
+      "symbol": "XLM",
+      "binance_symbol": "XLMUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 20,
+      "volume_24h_usd": 60277348.0,
+      "reasons": []
+    },
+    {
+      "symbol": "XRP",
+      "binance_symbol": "XRPUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 6,
+      "volume_24h_usd": 718531452.0,
+      "reasons": []
+    },
+    {
+      "symbol": "ZRO",
+      "binance_symbol": "ZROUSDT",
+      "status": "HEALTHY",
+      "exchange_status": "TRADING",
+      "market_cap_rank": 100,
+      "volume_24h_usd": 20101953.0,
+      "reasons": []
+    }
+  ]
+}

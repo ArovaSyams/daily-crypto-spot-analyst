@@ -1,7 +1,267 @@
 {
   "cooldown_days": 5,
-  "last_updated": "2026-11-26T23:58:28+03:00",
+  "last_updated": "2026-12-13T08:00:44+03:00",
   "positions": [
+    {
+      "id": "2026-12-06-NEAR",
+      "date_added": "2026-12-06",
+      "coingecko_id": "near",
+      "symbol": "NEAR",
+      "binance_symbol": "NEARUSDT",
+      "name": "NEAR Protocol",
+      "status": "PAPER_TRACKED",
+      "reference_spot_price": 2.836,
+      "blended_dca_target": 2.6612,
+      "dca_tranche_1": [
+        2.7516,
+        2.8502
+      ],
+      "dca_tranche_2": [
+        2.5829,
+        2.701
+      ],
+      "dca_tranche_3": [
+        2.3973,
+        2.5323
+      ],
+      "cut_loss": 2.1554,
+      "tp1": 3.7435,
+      "tp2": 4.963,
+      "tp1_exit_pct": 35.0,
+      "sim_alloc_pct": 1.9,
+      "predicted_win_prob": 0.63,
+      "max_hold_days": 23,
+      "next_unlock_date": "",
+      "next_unlock_note": "Circulating 100.0% (1.314B NEAR); bebas VC cliff unlock. Emisi Epoch Rewards ~2.82M NEAR/bln (~0.21% suplai, checkpoint 29 Des 2026 & 29 Jan 2027), namun proposal HSP-029 (ratifikasi Nov 2026) memangkas batas inflasi tahunan 2.5%->1.6% bertahap 24 bln pasca grace period 90h + buyback aktif >1.8M NEAR dari NEAR Intents.",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v11.5.1): NEAR | HIGH_CONVICTION (3/4) | Conv 67.72 | Score 78.0/100 | PostWin 63.0% | Wyckoff SFP 2.47x + Bullish 1D RSI Div + 4H BULL_BOUNCE_CONFIRMED + OU HL 7.6d Stationary + FF3 +180.73%/yr + Spread 3.53bps Bid $772.3K | HSP-029 2.5%->1.6% + NEAR Intents >$40B vol & buyback >1.8M NEAR + Bitwise NRR ETF | TIER_1_PURE_HALAL_UTILITY (Spot-Only).",
+      "report_path": "reports/2026-12-06_NEAR.md",
+      "auto_registered": true,
+      "sim_initialized": true,
+      "sim_budget_usd": 190.0,
+      "tranches_filled": [
+        1,
+        2,
+        3
+      ],
+      "invested_usd": 190.0,
+      "cost_basis_remaining_usd": 190.0,
+      "total_qty_bought": 70.390398,
+      "remaining_qty": 70.390398,
+      "avg_entry_price": 2.6992,
+      "realized_pnl_usd": 0.0,
+      "tp1_partial_executed": false,
+      "runner_status": "OPEN"
+    },
+    {
+      "id": "2026-11-29-ETH",
+      "date_added": "2026-11-29",
+      "coingecko_id": "ethereum",
+      "symbol": "ETH",
+      "binance_symbol": "ETHUSDT",
+      "name": "Ethereum",
+      "status": "STOPPED_OUT",
+      "reference_spot_price": 1652.86,
+      "blended_dca_target": 1580.5784,
+      "dca_tranche_1": [
+        1617.7367,
+        1661.1243
+      ],
+      "dca_tranche_2": [
+        1547.4902,
+        1596.6628
+      ],
+      "dca_tranche_3": [
+        1470.219,
+        1526.4162
+      ],
+      "cut_loss": 1411.4102,
+      "tp1": 2102.97,
+      "tp2": 2504.6935,
+      "tp1_exit_pct": 35.0,
+      "sim_alloc_pct": 6.6,
+      "predicted_win_prob": 0.585,
+      "max_hold_days": 25,
+      "next_unlock_date": "",
+      "next_unlock_note": "Circulating 100.0% (122.26M ETH); 0 jadwal VC cliff unlock Nov 2026-Feb 2027. Suplai bersih dikelola PoS issuance vs EIP-1559 burn (~30% / ~35-37M ETH terkunci staking).",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v11.4.1): ETH | HIGH_CONVICTION (3/4) | Conv 55.87 | Score 70.9/100 | PostWin 58.5% | 4H STABILIZING + Spread 0.06bps + Bid $2.43M + VPIN BALANCED + Disp 6.6bps + 1W Higher Low R:R 2.56x + Org TVL +10.95% + GitHub ACTIVE 30c/14d | Glamsterdam Hoodi 15 Des 2026 & RWA BUIDL | TIER_1_PURE_HALAL_UTILITY (Spot-Only).",
+      "report_path": "reports/2026-11-29_ETH.md",
+      "auto_registered": true,
+      "sim_initialized": true,
+      "sim_budget_usd": 660.0,
+      "tranches_filled": [
+        1,
+        2,
+        3
+      ],
+      "invested_usd": 660.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 0.416216,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 1585.7151,
+      "realized_pnl_usd": -106.52,
+      "tp1_partial_executed": false,
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-06",
+      "post_mortem": {
+        "id": "2026-11-29-ETH",
+        "symbol": "ETH",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-29",
+        "exit_date": "2026-12-06",
+        "hold_days": 7,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 1585.7151,
+        "exit_price": 1329.78,
+        "realized_pnl_usd": -106.52,
+        "predicted_win_prob": 0.585,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
+    },
+    {
+      "id": "2026-11-28-ICP",
+      "date_added": "2026-11-28",
+      "coingecko_id": "internet-computer",
+      "symbol": "ICP",
+      "binance_symbol": "ICPUSDT",
+      "name": "Internet Computer",
+      "status": "STOPPED_OUT",
+      "reference_spot_price": 1.996,
+      "blended_dca_target": 1.9087,
+      "dca_tranche_1": [
+        1.9536,
+        2.006
+      ],
+      "dca_tranche_2": [
+        1.8688,
+        1.9281
+      ],
+      "dca_tranche_3": [
+        1.7754,
+        1.8433
+      ],
+      "cut_loss": 1.7044,
+      "tp1": 2.4661,
+      "tp2": 2.9989,
+      "tp1_exit_pct": 45.0,
+      "sim_alloc_pct": 12.9,
+      "predicted_win_prob": 0.6509999999999999,
+      "max_hold_days": 10,
+      "next_unlock_date": "",
+      "next_unlock_note": "Circulating 100.0% (559.10M ICP, uncapped NNS + cycles burn); 0 scheduled cliff/VC unlock Nov-Des 2026; strategi Mission 70 menargetkan pangkas inflasi ~9.72% menuju ~2.92% plus buyback/burn dari Cloud Engines.",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v11.0): ICP | HIGH_CONVICTION (4/4) | Conv 64.94 | Score 70.7/100 | PostWin 65.1% | 4H BULL_BOUNCE_CONFIRMED + 7D CVD +$623K + OU Stationary 2.4d + Org TVL +7.64% + GitHub ACTIVE 30c/14d | Cloud Engines & MCP AI + Mission 70 | TIER_1_PURE_HALAL_UTILITY (Spot-Only).",
+      "report_path": "reports/2026-11-28_ICP.md",
+      "auto_registered": true,
+      "sim_initialized": true,
+      "sim_budget_usd": 1290.0,
+      "tranches_filled": [
+        1,
+        2,
+        3
+      ],
+      "invested_usd": 1290.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 672.089693,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 1.9194,
+      "realized_pnl_usd": -277.83,
+      "tp1_partial_executed": false,
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-05",
+      "post_mortem": {
+        "id": "2026-11-28-ICP",
+        "symbol": "ICP",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-28",
+        "exit_date": "2026-12-05",
+        "hold_days": 7,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 1.9194,
+        "exit_price": 1.506,
+        "realized_pnl_usd": -277.83,
+        "predicted_win_prob": 0.6509999999999999,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
+    },
+    {
+      "id": "2026-11-27-POL",
+      "date_added": "2026-11-27",
+      "coingecko_id": "polygon-ecosystem-token",
+      "symbol": "POL",
+      "binance_symbol": "POLUSDT",
+      "name": "POL (ex-MATIC)",
+      "status": "STOPPED_OUT",
+      "reference_spot_price": 0.0784,
+      "blended_dca_target": 0.075,
+      "dca_tranche_1": [
+        0.0767,
+        0.0788
+      ],
+      "dca_tranche_2": [
+        0.0734,
+        0.0757
+      ],
+      "dca_tranche_3": [
+        0.0697,
+        0.0724
+      ],
+      "cut_loss": 0.0651,
+      "tp1": 0.095,
+      "tp2": 0.1124,
+      "tp1_exit_pct": 55.0,
+      "sim_alloc_pct": 8.8,
+      "predicted_win_prob": 0.7140000000000001,
+      "max_hold_days": 10,
+      "next_unlock_date": "",
+      "next_unlock_note": "Circulating 100.0% (10.66B POL); bebas VC cliff unlock, namun terdapat emisi protokol tahunan 2% (~200M POL/thn: 1% validator + 1% treasury) yang sedang diusulkan komunitas untuk dikurangi/dihapus.",
+      "thesis_summary": "Stage-2 Verified Top Pick (Quant v11.0): POL | HIGH_CONVICTION (4/4) | Conv 67.04 | Score 78.9/100 | PostWin 71.4% | 4H BULL_BOS_CONFIRMED + OBI +0.35 STRONG_BID_ABSORPTION + CMF20 +0.0841 + OU Stationary 3.0d + P/F 45.0x | AggLayer v1.0 (23 Nov 2026) + Open Money Stack x Coinbase Base | TIER_1_PURE_HALAL_UTILITY (Spot-Only).",
+      "report_path": "reports/2026-11-27_POL.md",
+      "auto_registered": true,
+      "sim_initialized": true,
+      "sim_budget_usd": 880.0,
+      "tranches_filled": [
+        1,
+        2,
+        3
+      ],
+      "invested_usd": 880.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 11623.675277,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 0.0757,
+      "realized_pnl_usd": -167.0,
+      "tp1_partial_executed": false,
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-05",
+      "post_mortem": {
+        "id": "2026-11-27-POL",
+        "symbol": "POL",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-27",
+        "exit_date": "2026-12-05",
+        "hold_days": 8,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 0.0757,
+        "exit_price": 0.0613,
+        "realized_pnl_usd": -167.0,
+        "predicted_win_prob": 0.7140000000000001,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
+    },
     {
       "id": "2026-11-25-XRP",
       "date_added": "2026-11-25",
@@ -9,7 +269,7 @@
       "symbol": "XRP",
       "binance_symbol": "XRPUSDT",
       "name": "XRP",
-      "status": "PAPER_TRACKED",
+      "status": "STOPPED_OUT",
       "reference_spot_price": 0.9203,
       "blended_dca_target": 0.8747,
       "dca_tranche_1": [
@@ -39,16 +299,38 @@
       "sim_initialized": true,
       "sim_budget_usd": 630.0,
       "tranches_filled": [
-        1
+        1,
+        2,
+        3
       ],
-      "invested_usd": 252.0,
-      "cost_basis_remaining_usd": 252.0,
-      "total_qty_bought": 273.823753,
-      "remaining_qty": 273.823753,
-      "avg_entry_price": 0.9203,
-      "realized_pnl_usd": 0.0,
+      "invested_usd": 630.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 714.82074,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 0.8813,
+      "realized_pnl_usd": -104.18,
       "tp1_partial_executed": false,
-      "runner_status": "OPEN"
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-05",
+      "post_mortem": {
+        "id": "2026-11-25-XRP",
+        "symbol": "XRP",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-25",
+        "exit_date": "2026-12-05",
+        "hold_days": 10,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 0.8813,
+        "exit_price": 0.7356,
+        "realized_pnl_usd": -104.18,
+        "predicted_win_prob": 0.737,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
     },
     {
       "id": "2026-11-24-SOL",
@@ -57,7 +339,7 @@
       "symbol": "SOL",
       "binance_symbol": "SOLUSDT",
       "name": "Solana",
-      "status": "PAPER_TRACKED",
+      "status": "STOPPED_OUT",
       "auto_registered": true,
       "reference_spot_price": 71.54,
       "blended_dca_target": 67.6209,
@@ -88,16 +370,37 @@
       "sim_budget_usd": 460.0,
       "tranches_filled": [
         1,
-        2
+        2,
+        3
       ],
-      "invested_usd": 345.0,
-      "cost_basis_remaining_usd": 345.0,
-      "total_qty_bought": 4.922353,
-      "remaining_qty": 4.922353,
-      "avg_entry_price": 70.0884,
-      "realized_pnl_usd": 0.0,
+      "invested_usd": 460.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 6.705299,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 68.6025,
+      "realized_pnl_usd": -73.71,
       "tp1_partial_executed": false,
-      "runner_status": "OPEN"
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-05",
+      "post_mortem": {
+        "id": "2026-11-24-SOL",
+        "symbol": "SOL",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-24",
+        "exit_date": "2026-12-05",
+        "hold_days": 11,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 68.6025,
+        "exit_price": 57.61,
+        "realized_pnl_usd": -73.71,
+        "predicted_win_prob": 0.665,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
     },
     {
       "id": "2026-11-23-ZEC",
@@ -156,7 +459,7 @@
       "symbol": "RENDER",
       "binance_symbol": "RENDERUSDT",
       "name": "Render",
-      "status": "PAPER_TRACKED",
+      "status": "STOPPED_OUT",
       "auto_registered": true,
       "reference_spot_price": 1.312,
       "blended_dca_target": 1.2346,
@@ -187,16 +490,37 @@
       "sim_budget_usd": 590.0,
       "tranches_filled": [
         1,
-        2
+        2,
+        3
       ],
-      "invested_usd": 442.5,
-      "cost_basis_remaining_usd": 442.5,
-      "total_qty_bought": 345.342793,
-      "remaining_qty": 345.342793,
-      "avg_entry_price": 1.2813,
-      "realized_pnl_usd": 0.0,
+      "invested_usd": 590.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 472.169964,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 1.2496,
+      "realized_pnl_usd": -101.3,
       "tp1_partial_executed": false,
-      "runner_status": "OPEN"
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-05",
+      "post_mortem": {
+        "id": "2026-11-22-RENDER",
+        "symbol": "RENDER",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-22",
+        "exit_date": "2026-12-05",
+        "hold_days": 13,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 1.2496,
+        "exit_price": 1.035,
+        "realized_pnl_usd": -101.3,
+        "predicted_win_prob": 0.667,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
     },
     {
       "id": "2026-11-21-TRX",
@@ -205,7 +529,7 @@
       "symbol": "TRX",
       "binance_symbol": "TRXUSDT",
       "name": "TRON",
-      "status": "PAPER_TRACKED",
+      "status": "STOPPED_OUT",
       "auto_registered": true,
       "reference_spot_price": 0.3053,
       "blended_dca_target": 0.2919,
@@ -235,16 +559,38 @@
       "sim_initialized": true,
       "sim_budget_usd": 810.0,
       "tranches_filled": [
-        1
+        1,
+        2,
+        3
       ],
-      "invested_usd": 324.0,
-      "cost_basis_remaining_usd": 324.0,
-      "total_qty_bought": 1061.251228,
-      "remaining_qty": 1061.251228,
-      "avg_entry_price": 0.3053,
-      "realized_pnl_usd": 0.0,
+      "invested_usd": 810.0,
+      "cost_basis_remaining_usd": 0.0,
+      "total_qty_bought": 2749.835863,
+      "remaining_qty": 0.0,
+      "avg_entry_price": 0.2946,
+      "realized_pnl_usd": -108.52,
       "tp1_partial_executed": false,
-      "runner_status": "OPEN"
+      "runner_status": "STOPPED_OUT",
+      "closed_at": "2026-12-06",
+      "post_mortem": {
+        "id": "2026-11-21-TRX",
+        "symbol": "TRX",
+        "mode": "VIRTUAL_SIM",
+        "entry_date": "2026-11-21",
+        "exit_date": "2026-12-06",
+        "hold_days": 15,
+        "exit_action": "SELL_STOP_LOSS",
+        "avg_entry_price": 0.2946,
+        "exit_price": 0.2551,
+        "realized_pnl_usd": -108.52,
+        "predicted_win_prob": 0.668,
+        "tranches_filled": [
+          1,
+          2,
+          3
+        ],
+        "outcome_vs_expectation": "STOPPED_OUT_LOSS"
+      }
     }
   ]
 }

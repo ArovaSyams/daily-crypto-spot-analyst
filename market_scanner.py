@@ -146,7 +146,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hrp_enabled": True,
     "auto_sell_time_stop_enabled": False,
     "stagnation_alert_days": 45,
-    "daily_schedule_time_local": "07:05",
+    "daily_schedule_time_local": "08:00",
     "run_monthly_discovery_on_day": 1,
     "auto_update_universe_enabled": True,
     "auto_universe_min_score": 65.0,
@@ -10464,15 +10464,16 @@ def run_scan(
             warnings.append(f"[REAL-MONEY SYNC WARNING] {exc}")
 
         tko_unsupp_syms: set[str] | None = None
+        tko_supp_idr_syms: set[str] | None = None
         if not dry_run:
             try:
                 import tokocrypto_sync
 
-                tko_unsupp_syms = tokocrypto_sync.compute_tokocrypto_unsupported_symbols(
-                    [u["symbol"] for u in UNIVERSE if not u.get("benchmark")]
+                tko_unsupp_syms, tko_supp_idr_syms = tokocrypto_sync.compute_tokocrypto_pair_availability(
+                    [u["symbol"] for u in UNIVERSE]
                 )
             except Exception:
-                tko_unsupp_syms = None
+                tko_unsupp_syms, tko_supp_idr_syms = None, None
 
         try:
             import ops_analytics  # local stdlib module
@@ -10510,20 +10511,35 @@ def run_scan(
                 config=config,
                 adaptive_small_cap=adaptive_sc,
                 unsupported_symbols=tko_unsupp_syms,
+                supported_idr_symbols=tko_supp_idr_syms,
             )
             if real_money_tickets and rm_rec.get("configured"):
                 buyable_tks = [t for t in real_money_tickets if t.get("tokocrypto_status") != "UNSUPPORTED_USDT"]
                 unsupp_tks = [t for t in real_money_tickets if t.get("tokocrypto_status") == "UNSUPPORTED_USDT"]
                 if buyable_tks:
                     t0 = buyable_tks[0]
-                    tko_parts = []
+                    tko_lines = []
                     for tk in buyable_tks[:2]:
-                        sub_tag = f" [Pengganti {tk['substituted_from']}]" if tk.get("substituted_from") else ""
-                        if show_nom_tg and float(tk.get("buy_now_usd") or 0.0) > 0.0:
-                            tko_parts.append(f"{tk['pair']}{sub_tag} {tk['alloc_pct']}% (${tk['buy_now_usd']:.2f}/Rp {tk['buy_now_idr']:,} · {tk['tokocrypto_status']})")
-                        else:
-                            tko_parts.append(f"{tk['pair']}{sub_tag} {tk['alloc_pct']}% ({tk['tokocrypto_status']})")
-                    ticket_note = f"\n🎫 <b>Order Ticket ({t0.get('adaptive_stage_label')}):</b> " + " · ".join(tko_parts)
+                        sub_tag = f" [Ganti {tk['substituted_from']}]" if tk.get("substituted_from") else ""
+                        pair_txt = str(tk.get("recommended_pair") or tk["pair"])
+                        if tk.get("has_idr_pair"):
+                            pair_txt += " (IDR✅/USDT)"
+                        nom_s = (
+                            f" (${tk['buy_now_usd']:.2f}/Rp {tk['buy_now_idr']:,})"
+                            if (show_nom_tg and float(tk.get("buy_now_usd") or 0.0) > 0.0)
+                            else ""
+                        )
+                        ent_s = f"{fmt_price(tk.get('entry_limit_price'))} (Rp {int(tk.get('entry_limit_price_idr') or 0):,})"
+                        sl_part = ""
+                        if tk.get("stop_loss_1d_close"):
+                            sl_part = f" · SL 1D {fmt_price(tk['stop_loss_1d_close'])} (Rp {int(tk.get('stop_loss_1d_close_idr') or 0):,})"
+                            if tk.get("emergency_sl_price"):
+                                sl_part += f" · App SL {fmt_price(tk['emergency_sl_price'])} (Rp {int(tk.get('emergency_sl_price_idr') or 0):,})"
+                        tp_part = " · No Fixed TP" if not tk.get("tp1_price") else f" · TP1 {fmt_price(tk['tp1_price'])}"
+                        tko_lines.append(
+                            f"• <b>{pair_txt}</b>{sub_tag} {tk['alloc_pct']}%{nom_s} · Entry {ent_s}{sl_part}{tp_part} [{tk['tokocrypto_status']}]"
+                        )
+                    ticket_note = f"\n🎫 <b>Order Ticket ({t0.get('adaptive_stage_label')}):</b>\n" + "\n".join(tko_lines)
                 else:
                     u_syms = ", ".join(t.get("symbol") or "?" for t in unsupp_tks)
                     ticket_note = f"\n🎫 <b>Order Ticket:</b> ⚠️ {u_syms} tidak listing di Tokocrypto _USDT &amp; belum ada pengganti hari ini — tahan kas."
@@ -10574,6 +10590,7 @@ def run_scan(
             "universe_health": universe_health,
             "real_money_order_tickets": real_money_tickets,
             "tokocrypto_unsupported_symbols": sorted(tko_unsupp_syms) if tko_unsupp_syms is not None else ["ZEC"],
+            "tokocrypto_supported_idr_symbols": sorted(tko_supp_idr_syms) if tko_supp_idr_syms is not None else [],
             "near_breakout_radar": near_breakout_radar,
             "macro_countdown": macro_countdown,
             "stand_aside": stand_aside_info,

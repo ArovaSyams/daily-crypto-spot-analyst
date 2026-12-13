@@ -230,6 +230,11 @@ def compute_live_vs_backtest_drift(
 
 
 TOKOCRYPTO_MIN_ORDER_USDT = 5.0
+TOKOCRYPTO_MIN_ORDER_IDR = 20000.0
+TOKOCRYPTO_USDT_FLOOR_SAFE = 5.20
+TOKOCRYPTO_IDR_FLOOR_SAFE = 21000.0
+SMART6_MAX_USDT_FLOOR_PCT = 26.0
+SMART6_MAX_IDR_FLOOR_PCT = 30.0
 TOKOCRYPTO_UNSUPPORTED_USDT = {"ZEC"}
 
 
@@ -242,70 +247,78 @@ def compute_adaptive_small_cap_allocation(
     adaptive_enabled: bool = True,
     min_order_usdt: float = TOKOCRYPTO_MIN_ORDER_USDT,
     unsupported_symbols: set[str] | None = None,
+    has_idr_pair: bool = False,
+    usd_to_idr: float = 16000.0,
+    min_order_idr: float = TOKOCRYPTO_MIN_ORDER_IDR,
 ) -> dict[str, Any]:
-    """Compute small-capital adaptive sizing (Tahap 1/2/3) & Tokocrypto _USDT minimum ($5.00) eligibility."""
+    """Compute Smart 6-Slot Hybrid allocation (Opsi 1: Vol-Target 6%-26%, _IDR min Rp 20rb + _USDT min $5 <= 26%)."""
     cap = max(0.0, float(capital_usd))
+    fx = max(1.0, float(usd_to_idr))
+    cap_idr = cap * fx
     sym = str(symbol or "").upper().strip()
     unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else TOKOCRYPTO_UNSUPPORTED_USDT
-    unsupported = sym in unsupp_set
+    unsupported = (sym in unsupp_set) and (not has_idr_pair)
+
+    stage = 1 if cap < 100.0 else (2 if cap <= 500.0 else 3)
+    if stage == 1:
+        stage_label = "Smart 6-Slot Mikro (< $100 · Prioritas _IDR Rp 20rb)"
+    elif stage == 2:
+        stage_label = "Smart 6-Slot Hybrid ($100–$500 · _IDR + _USDT ≤ 26%)"
+    else:
+        stage_label = "Full 6-Slot v12.13.0 (> $500 · Vol-Target 6%–26%)"
+
+    raw_eff = max(0.0, float(base_alloc_pct))
+    raw_buy_usd = cap * (raw_eff / 100.0) * float(t1_frac)
+    raw_buy_idr = raw_buy_usd * fx
+    eff_alloc = raw_eff
+    buy_usd = raw_buy_usd
+    skip_rank = False
 
     if unsupported:
-        stage = 1 if cap < 100.0 else (2 if cap <= 500.0 else 3)
-        stage_label = (
-            "Tahap 1 (< $100 · Fokus Rank #1)"
-            if stage == 1
-            else ("Tahap 2 ($100–$500 · Transisi 20–25%)" if stage == 2 else "Tahap 3 (> $500 · Full v12.10.0)")
-        )
         eff_alloc = 0.0
-        skip_rank = True
         buy_usd = 0.0
-    elif (not adaptive_enabled) or cap > 500.0:
-        stage = 3
-        stage_label = "Tahap 3 (> $500 · Full v12.10.0)"
-        eff_alloc = float(base_alloc_pct)
-        skip_rank = False
-        buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
-    elif cap < 100.0:
-        stage = 1
-        stage_label = "Tahap 1 (< $100 · Fokus Rank #1)"
-        if rank_idx > 0:
-            eff_alloc = 0.0
-            skip_rank = True
-            buy_usd = 0.0
+        skip_rank = True
+        tko_status = "UNSUPPORTED_USDT"
+        tko_note = f"Tidak listing di Tokocrypto _USDT ({sym})"
+    elif has_idr_pair:
+        if raw_buy_idr >= min_order_idr:
+            tko_status = "READY_IDR"
+            tko_note = f"Siap Order _IDR (>= Rp {int(min_order_idr):,} · Vol-Target)"
+        elif adaptive_enabled and cap_idr >= min_order_idr:
+            floor_idr = min(cap_idr, max(min_order_idr, TOKOCRYPTO_IDR_FLOOR_SAFE))
+            floor_pct = (floor_idr / cap_idr) * 100.0 if cap_idr > 0.0 else 100.0
+            if floor_pct <= SMART6_MAX_IDR_FLOOR_PCT + 1e-6:
+                buy_usd = floor_idr / fx
+                eff_alloc = floor_pct
+                tko_status = "READY_IDR"
+                tko_note = f"Siap Order _IDR (Smart Floor Rp {int(round(floor_idr)):,} ≤ 30%)"
+            else:
+                tko_status = "BELOW_MIN_IDR"
+                tko_note = f"< Min Rp {int(min_order_idr):,} _IDR (tunggu saldo ≥ Rp 70rb agar risiko ≤ 30%)"
         else:
-            eff_alloc = min(50.0, max(35.0, float(base_alloc_pct)))
-            skip_rank = False
-            buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
-            if cap >= min_order_usdt:
-                safe_floor = min(cap, max(min_order_usdt, 5.50))
-                if buy_usd < safe_floor:
-                    buy_usd = safe_floor
-                    eff_alloc = (buy_usd / cap) * 100.0 if cap > 0 else 0.0
+            tko_status = "BELOW_MIN_IDR"
+            tko_note = f"< Min Rp {int(min_order_idr):,} _IDR Tokocrypto — tunggu top up"
     else:
-        stage = 2
-        stage_label = "Tahap 2 ($100–$500 · Transisi 20–25%)"
-        eff_alloc = min(25.0, max(20.0, float(base_alloc_pct)))
-        skip_rank = False
-        buy_usd = cap * (eff_alloc / 100.0) * float(t1_frac)
-        if cap >= min_order_usdt and buy_usd < min_order_usdt:
-            buy_usd = min(cap, max(min_order_usdt, 5.50))
-            eff_alloc = (buy_usd / cap) * 100.0
+        if raw_buy_usd >= min_order_usdt:
+            tko_status = "READY"
+            tko_note = f"Siap Order _USDT (>= ${min_order_usdt:.2f} · Vol-Target)"
+        elif adaptive_enabled and cap >= min_order_usdt:
+            floor_usd = min(cap, max(min_order_usdt, TOKOCRYPTO_USDT_FLOOR_SAFE))
+            floor_pct = (floor_usd / cap) * 100.0 if cap > 0.0 else 100.0
+            if floor_pct <= SMART6_MAX_USDT_FLOOR_PCT + 1e-6:
+                buy_usd = floor_usd
+                eff_alloc = floor_pct
+                tko_status = "READY"
+                tko_note = f"Siap Order _USDT (Smart Floor ${floor_usd:.2f} ≤ 26%)"
+            else:
+                tko_status = "BELOW_MIN_5"
+                tko_note = f"< Min ${min_order_usdt:.2f} _USDT / > 26% cap — pilih pair _IDR atau tunggu top up"
+        else:
+            tko_status = "BELOW_MIN_5"
+            tko_note = f"Di bawah min. ${min_order_usdt:.2f} USDT Tokocrypto — tunggu top up"
 
     buy_usd = round(max(0.0, buy_usd), 2)
     eff_alloc = round(max(0.0, eff_alloc), 1)
-
-    if unsupported:
-        tko_status = "UNSUPPORTED_USDT"
-        tko_note = f"Tidak listing di Tokocrypto _USDT ({sym})"
-    elif skip_rank:
-        tko_status = "SKIP_FOKUS_1"
-        tko_note = "Cadangan (Tahap 1 fokus 100% ke Rank #1)"
-    elif buy_usd < min_order_usdt:
-        tko_status = "BELOW_MIN_5"
-        tko_note = f"Di bawah min. ${min_order_usdt:.2f} USDT Tokocrypto — tunggu top up"
-    else:
-        tko_status = "READY"
-        tko_note = f"Siap Order (>= ${min_order_usdt:.2f} USDT)"
 
     return {
         "stage": stage,
@@ -327,12 +340,14 @@ def build_real_money_order_tickets(
     config: dict[str, Any] | None = None,
     adaptive_small_cap: bool = True,
     unsupported_symbols: set[str] | None = None,
+    supported_idr_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate ready-to-execute manual spot order tickets with Tokocrypto non-listing auto-substitution."""
     cfg = config or {}
     cap = max(0.0, float(capital_usd))
     fx = max(1.0, float(usd_to_idr))
     unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else set(TOKOCRYPTO_UNSUPPORTED_USDT)
+    idr_set = {str(x).upper() for x in supported_idr_symbols} if supported_idr_symbols is not None else set()
     supported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
     unsupported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
     seen: set[str] = set()
@@ -411,6 +426,7 @@ def build_real_money_order_tickets(
         sym = str(cand.get("symbol") or "").upper().strip()
         px = float(cand.get("price") or 0.0)
         is_unsupp = sym in unsupp_set
+        has_idr = sym in idr_set
         adp = compute_adaptive_small_cap_allocation(
             capital_usd=cap,
             base_alloc_pct=alloc_pct,
@@ -419,6 +435,8 @@ def build_real_money_order_tickets(
             symbol=sym,
             adaptive_enabled=adaptive_small_cap,
             unsupported_symbols=unsupp_set,
+            has_idr_pair=has_idr,
+            usd_to_idr=fx,
         )
         eff_alloc = float(adp["effective_alloc_pct"])
         buy_now_usd = float(adp["buy_now_usd"])
@@ -428,6 +446,13 @@ def build_real_money_order_tickets(
 
         substituted_from = None if is_unsupp else sub_meta
         replaced_by = sub_meta if is_unsupp else None
+        rec_pair = f"{sym}/IDR" if has_idr else f"{sym}/USDT"
+        entry_idr = int(round(px * fx))
+        sl_f = round(float(sl_px), 6) if sl_px else None
+        sl_idr = int(round(sl_f * fx)) if sl_f else None
+        em_sl = round(sl_f * 0.95, 6) if sl_f else None
+        em_sl_idr = int(round(em_sl * fx)) if em_sl else None
+        em_risk_pct = round(((px - em_sl) / px) * 100.0, 2) if (em_sl and em_sl < px) else None
         tko_note = str(adp["tokocrypto_note"])
         if substituted_from:
             tko_note = f"Pengganti {substituted_from} (non-Tokocrypto) · {tko_note}"
@@ -438,6 +463,9 @@ def build_real_money_order_tickets(
             {
                 "symbol": sym,
                 "pair": f"{sym}/USDT",
+                "idr_pair": f"{sym}/IDR" if has_idr else None,
+                "has_idr_pair": has_idr,
+                "recommended_pair": rec_pair,
                 "sleeve": sleeve,
                 "base_alloc_pct": round(alloc_pct, 1),
                 "alloc_pct": eff_alloc,
@@ -445,9 +473,14 @@ def build_real_money_order_tickets(
                 "buy_now_usd": buy_now_usd,
                 "buy_now_idr": int(round(buy_now_usd * fx)),
                 "entry_limit_price": round(px, 6),
+                "entry_limit_price_idr": entry_idr,
                 "quantity": qty,
-                "stop_loss_1d_close": round(float(sl_px), 6) if sl_px else None,
+                "stop_loss_1d_close": sl_f,
+                "stop_loss_1d_close_idr": sl_idr,
                 "stop_distance_pct": risk_pct,
+                "emergency_sl_price": em_sl,
+                "emergency_sl_price_idr": em_sl_idr,
+                "emergency_sl_distance_pct": em_risk_pct,
                 "tp1_price": round(float(tp1_px), 6) if tp1_px else None,
                 "tp2_price": round(float(tp2_px), 6) if tp2_px else None,
                 "tranche_note": "100% Entry (Chandelier Trail)" if t1_frac >= 0.99 else "40% T1 Sekarang (DCA T2 35% / T3 25%)",
@@ -470,16 +503,28 @@ def format_order_tickets_markdown(tickets: list[dict[str, Any]], capital_usd: fl
     stage_lbl = str(tickets[0].get("adaptive_stage_label") or "Standard")
     lines = [
         f"### 💼 Real-Money Order Ticket (Modal Acuan `${capital_usd:,.2f}` / `Rp {int(round(capital_usd * usd_to_idr)):,}` · `{stage_lbl}`)",
-        "> *100% Manual Approve di Tokocrypto Spot (`_USDT`, min `$5.00`) — izin API hanya Read-Only.*",
+        "> *100% Manual di Tokocrypto Spot (Read-Only API). Pilih `_IDR` jika tersedia untuk hemat konversi, atau `_USDT` (min `$5`).*",
         "",
-        "| Pair | Sleeve | Beli Sekarang (USD / IDR) | Qty Koin | Limit Entry | SL (1D Close) | Status Tokocrypto |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+        "| Pair | Beli Sekarang (USD / IDR) | Qty | Limit Entry (`$` / `Rp`) | SL 1D-Close / Darurat App (-5%) | Status |",
+        "| :--- | ---: | ---: | ---: | ---: | :--- |",
     ]
     for t in tickets:
-        sl_txt = f"`${t['stop_loss_1d_close']}` (-{t['stop_distance_pct']}%)" if t["stop_loss_1d_close"] else "—"
+        pair_lbl = str(t.get("recommended_pair") or t["pair"])
+        if t.get("has_idr_pair"):
+            pair_lbl += " (IDR✅/USDT)"
+        ent_idr = int(t.get("entry_limit_price_idr") or round(float(t["entry_limit_price"]) * usd_to_idr))
+        if t.get("stop_loss_1d_close"):
+            sl_idr = int(t.get("stop_loss_1d_close_idr") or round(float(t["stop_loss_1d_close"]) * usd_to_idr))
+            em_sl = t.get("emergency_sl_price")
+            em_idr = int(t.get("emergency_sl_price_idr") or round(float(em_sl) * usd_to_idr)) if em_sl else None
+            sl_txt = f"`${t['stop_loss_1d_close']}` / `Rp {sl_idr:,}` (-{t['stop_distance_pct']}%)"
+            if em_sl and em_idr:
+                sl_txt += f"<br>App: `${em_sl}` / `Rp {em_idr:,}`"
+        else:
+            sl_txt = "—"
         tko_txt = str(t.get("tokocrypto_note") or "Siap Order")
         lines.append(
-            f"| **{t['pair']}** | `{t['sleeve']}` ({t.get('alloc_pct')}%) | **${t['buy_now_usd']:,.2f}** (`Rp {t['buy_now_idr']:,}`) | `{t['quantity']}` | `${t['entry_limit_price']}` | {sl_txt} | {tko_txt} |"
+            f"| **{pair_lbl}** (`{t.get('alloc_pct')}%`) | **${t['buy_now_usd']:,.2f}** (`Rp {t['buy_now_idr']:,}`) | `{t['quantity']}` | `${t['entry_limit_price']}` / `Rp {ent_idr:,}` | {sl_txt} | {tko_txt} |"
         )
     return "\n".join(lines) + "\n"
 

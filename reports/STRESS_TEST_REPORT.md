@@ -1,6 +1,6 @@
 # 🧪 Quant Science v12.13.0 — Extreme Stress-Test & Survival Audit (8 Tahun)
 
-- **Generated:** `2026-12-13T12:02:36+00:00` | **Verdict:** **`PASS_INSTITUTIONAL_RESILIENCE`**
+- **Generated:** `2026-12-13T13:57:29+00:00` | **Verdict:** **`PASS_INSTITUTIONAL_RESILIENCE`**
 - **Periode Uji:** `2018-10-26` → `2026-12-12` (`2970` hari, `26` koin regulasi Tokocrypto tanpa `ZEC`, Modal Awal `\$10,000`)
 
 ## 1. Tabel Perbandingan Skenario Ekstrem (Net After-Fee & Slippage)
