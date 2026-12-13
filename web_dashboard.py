@@ -197,6 +197,9 @@ def generate_web_dashboard(
     rm_paper_roi = float(rm_rec["paper_roi_pct"]) if rm_rec.get("paper_roi_pct") is not None else net_roi
     rm_gap = float(rm_rec.get("roi_gap_pct") or 0.0)
     rm_cash_u = float(rm_rec.get("usdt_cash_usd") or 0.0)
+    rm_usdt_u = round(float(real_wallet.get("usdt_free") or 0.0) + float(real_wallet.get("usdt_locked") or 0.0), 2)
+    rm_idr_i = int(round(float(real_wallet.get("idr_free") or 0.0) + float(real_wallet.get("idr_locked") or 0.0)))
+    rm_cash_i = int(round(rm_idr_i + rm_usdt_u * fx_idr))
     rm_slip = rm_rec.get("avg_real_slippage_bps")
     rm_slip_txt = f"{rm_slip:+.1f} bps" if rm_slip is not None else "—"
     rm_fr_u = float(rm_rec.get("total_friction_usd") or 0.0)
@@ -1462,7 +1465,8 @@ def generate_web_dashboard(
           <div class="kpi-card">
             <div class="kpi-head"><span>Ekuitas Uang Asli</span></div>
             <div class="kpi-val mono"><span class="rm-secret">${rm_eq_u:,.2f}</span></div>
-            <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Kas <span class="rm-secret">${rm_cash_u:,.2f}</span></div>
+            <div class="kpi-sub"><span class="rm-secret">Rp {rm_eq_i:,}</span> · Kas <span class="rm-secret">${rm_cash_u:,.2f}</span> (<span class="rm-secret">Rp {rm_cash_i:,}</span>)</div>
+            <div class="kpi-sub" style="margin-top:2px">USDT <span class="rm-secret"><b>${rm_usdt_u:,.2f}</b></span> + IDR <span class="rm-secret"><b>Rp {rm_idr_i:,}</b></span></div>
           </div>
           <div class="kpi-card">
             <div class="kpi-head"><span>Modal Disetor &amp; Net Profit</span></div>
