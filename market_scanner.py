@@ -50,7 +50,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.11.0"
+SCANNER_VERSION = "12.12.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -97,7 +97,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_max_initial_sl_pct": 20.0,
     "trend_min_kaufman_er20": 0.25,
     "trend_breakeven_shield_atr": 1.7,
+    "trend_exit_cooldown_days": 1,
+    "trend_max_breakout_pct": 20.0,
     "cap_sniper_enabled": True,
+    "cap_sniper_no_overlap": True,
     "cap_sniper_dd_pct": -55.0,
     "cap_sniper_alloc_pct": 0.20,
     "cap_sniper_trail_pct": 0.22,
@@ -4938,6 +4941,12 @@ def evaluate_trend_breakout_eligibility(
         reasons.append("Extreme Risk-Off BTC aktif")
     if not asset.get("donchian_breakout_bull"):
         reasons.append("Belum menembus Donchian 20D High")
+    max_bo_pct = float(cfg.get("trend_max_breakout_pct", DEFAULT_CONFIG["trend_max_breakout_pct"]))
+    bo_val = asset.get("donchian_breakout_pct")
+    if max_bo_pct > 0.0 and bo_val is not None and float(bo_val) > max_bo_pct:
+        reasons.append(f"Anti-Climax Guard: breakout terlalu jauh (+{float(bo_val):.1f}% > +{max_bo_pct:.0f}% di atas 20D High)")
+    if bool(cfg.get("cap_sniper_no_overlap", DEFAULT_CONFIG["cap_sniper_no_overlap"])) and asset.get("cap_sniper_overlap_blocked"):
+        reasons.append("Cap Sniper No-Overlap: BTC/ETH sedang aktif di Macro Capitulation Sniper")
     min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     er20_val = asset.get("kaufman_er_20")
     if min_er20 > 0.0 and er20_val is not None and float(er20_val) < min_er20:
@@ -8894,6 +8903,7 @@ def auto_register_daily_paper_picks(
             "id": pos_id,
             "date_added": today_str,
             "strategy_sleeve": "TREND_BREAKOUT",
+            "cooldown_days": max(0, int(config.get("trend_exit_cooldown_days", DEFAULT_CONFIG["trend_exit_cooldown_days"]))),
             "coingecko_id": cand.get("coingecko_id", sym.lower()),
             "symbol": sym,
             "binance_symbol": cand.get("binance_symbol", f"{sym}USDT"),
@@ -10229,6 +10239,31 @@ def run_scan(
         top3 = enriched_eligible[:3]
         qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
 
+    cap_sniper_overlap_syms: set[str] = set()
+    if bool(config.get("cap_sniper_no_overlap", DEFAULT_CONFIG["cap_sniper_no_overlap"])):
+        try:
+            for _p_cs in (watchlist.get("positions") or []):
+                if str(_p_cs.get("strategy_sleeve") or "").upper() == "CAP_SNIPER" and str(_p_cs.get("status") or "").upper() in {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}:
+                    cap_sniper_overlap_syms.add(str(_p_cs.get("symbol") or "").upper())
+            _btc_kl_pre = (klines_bt_map or {}).get("BTC") if "klines_bt_map" in locals() else None
+            if not _btc_kl_pre and btc and btc.get("price") and btc.get("ema200_1d"):
+                pass
+            elif _btc_kl_pre:
+                _pre_cap = evaluate_macro_capitulation_sniper(
+                    _btc_kl_pre,
+                    config=config,
+                    btc_above_ema50=(bool(float(btc["price"]) > float(btc["ema50"])) if (btc and btc.get("price") and btc.get("ema50")) else None),
+                )
+                if _pre_cap.get("triggered"):
+                    cap_sniper_overlap_syms |= {"BTC", "ETH"}
+        except Exception:
+            pass
+    if cap_sniper_overlap_syms:
+        for _a_ov in non_cooldown:
+            if str(_a_ov.get("symbol") or "").upper() in cap_sniper_overlap_syms:
+                _a_ov["cap_sniper_overlap_blocked"] = True
+                _a_ov.update(evaluate_trend_breakout_eligibility(_a_ov, macro_status, config=config))
+
     trend_blocked = bool(macro_status.get("macro_blackout") or macro_status.get("btc_risk_off"))
     trend_qualified = [a for a in non_cooldown if a.get("trend_eligible")]
     trend_qualified.sort(key=lambda a: float(a.get("trend_breakout_score") or -99.0), reverse=True)
@@ -11148,6 +11183,9 @@ def run_portfolio_walk_forward_backtest(
     trend_max_init_sl_pct = float(cfg.get("trend_max_initial_sl_pct", DEFAULT_CONFIG["trend_max_initial_sl_pct"]))
     trend_min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     trend_be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
+    trend_cd_bars = max(0, int(cfg.get("trend_exit_cooldown_days", DEFAULT_CONFIG["trend_exit_cooldown_days"])))
+    trend_max_bo_pct = float(cfg.get("trend_max_breakout_pct", DEFAULT_CONFIG["trend_max_breakout_pct"]))
+    cap_no_overlap = bool(cfg.get("cap_sniper_no_overlap", DEFAULT_CONFIG["cap_sniper_no_overlap"]))
     daily_top_n = max(1, int(cfg.get("auto_paper_top_n", DEFAULT_CONFIG["auto_paper_top_n"])))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
@@ -11538,7 +11576,7 @@ def run_portfolio_walk_forward_backtest(
                     else:
                         stop_exits += 1
                     del open_pos[sym]
-                    cooldown_until[sym] = t + 3
+                    cooldown_until[sym] = t + trend_cd_bars
                     continue
                 if pyr_enabled and p.get("sleeve") == "TREND_BREAKOUT" and (not p.get("pyramided")):
                     h10p_b = bar.get("high10_prev")
@@ -11759,7 +11797,11 @@ def run_portfolio_walk_forward_backtest(
                 if trend_min_er20 > 0.0 and er20_t is not None and float(er20_t) < trend_min_er20:
                     continue
                 if close_t > float(h20p):
+                    if cap_no_overlap and sym in cap_pos:
+                        continue
                     bo_pct = ((close_t - float(h20p)) / max(1e-9, float(h20p))) * 100.0
+                    if trend_max_bo_pct > 0.0 and bo_pct > trend_max_bo_pct:
+                        continue
                     cmf_t = float(bar.get("cmf20") or 0.0)
                     trend_cands.append((bo_pct + 4.0 * cmf_t, sym, bar))
             trend_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -12096,8 +12138,13 @@ def run_portfolio_walk_forward_backtest(
         rob_tags.append(f"MaxSL<={trend_max_init_sl_pct:.0f}%")
     if trend_be_shield_atr > 0.0:
         rob_tags.append(f"BE{trend_be_shield_atr:.1f}x")
+    if trend_max_bo_pct > 0.0:
+        rob_tags.append(f"MaxBO<={trend_max_bo_pct:.0f}%")
+    if trend_cd_bars != 3:
+        rob_tags.append(f"CD{trend_cd_bars}d")
     if cap_on:
-        rob_tags.append(f"CapSniper{int(round(cap_alloc_pct * 100))}%({cap_dd_thresh:.0f}%)")
+        ov_tag = "/NoOv" if cap_no_overlap else ""
+        rob_tags.append(f"CapSniper{int(round(cap_alloc_pct * 100))}%({cap_dd_thresh:.0f}%{ov_tag})")
     rob_lbl = f" | {' + '.join(rob_tags)}" if rob_tags else ""
     return {
         "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}{rob_lbl}",

@@ -1,47 +1,47 @@
 {
-  "execution_model": "Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | EqCurve EMA20 (0.65x) | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Dual-Engine (6T+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + IsoHeat 3.0% + Dip BTC>EMA50) | DynComp 75/50/35% | BTC/ETH Trend | ER20>=0.25 + MaxSL<=20% + BE1.7x + CapSniper20%(-55%)",
+  "execution_model": "Next-Bar Open[t+1] | Entry Slip 10bps / SL Slip 25bps | Pessimistic Intra-Bar | EqCurve EMA20 (0.65x) | Abdi-Ranaldo CHL <250bps + CGW VolRev | Macro-Aware DCA Freeze | Dual-Engine (6T+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + IsoHeat 3.0% + Dip BTC>EMA50) | DynComp 75/50/35% | BTC/ETH Trend | ER20>=0.25 + MaxSL<=20% + BE1.7x + MaxBO<=20% + CD1d + CapSniper20%(-55%/NoOv)",
   "bars_simulated": 1450,
   "period_start": "2022-12-24",
   "period_end": "2026-12-12",
   "assets_tested": 24,
   "initial_capital_usd": 10000.0,
-  "final_equity_usd": 51537.83,
-  "net_roi_pct": 415.38,
-  "cagr_pct": 51.1,
-  "max_drawdown_pct": -36.76,
-  "ulcer_index": 22.29,
-  "calmar_ratio": 1.39,
-  "sharpe_ratio": 1.26,
-  "sharpe_t_stat": 2.51,
-  "probabilistic_sharpe_pct": 99.6,
-  "sortino_ratio": 2.22,
-  "profit_factor": 2.6,
-  "total_trades": 175,
-  "win_rate_pct": 28.6,
-  "avg_hold_days": 21.5,
-  "avg_deployed_pct": 34.1,
+  "final_equity_usd": 58450.34,
+  "net_roi_pct": 484.5,
+  "cagr_pct": 55.96,
+  "max_drawdown_pct": -37.44,
+  "ulcer_index": 21.46,
+  "calmar_ratio": 1.49,
+  "sharpe_ratio": 1.34,
+  "sharpe_t_stat": 2.67,
+  "probabilistic_sharpe_pct": 99.8,
+  "sortino_ratio": 2.37,
+  "profit_factor": 2.8,
+  "total_trades": 172,
+  "win_rate_pct": 29.7,
+  "avg_hold_days": 22.2,
+  "avg_deployed_pct": 34.4,
   "tp1_partial_hits": 0,
   "tp2_full_hits": 0,
-  "trailing_profit_exits": 50,
+  "trailing_profit_exits": 51,
   "breakeven_exits": 0,
-  "stopped_out_count": 125,
+  "stopped_out_count": 121,
   "time_stop_exits": 0,
   "causal_ev_blocked": 0,
-  "ar_spread_blocked": 1624,
+  "ar_spread_blocked": 1661,
   "dca_frozen_count": 0,
-  "pyramids_executed": 82,
+  "pyramids_executed": 80,
   "cap_entries_count": 1,
-  "cap_realized_pnl_usd": -349.67,
+  "cap_realized_pnl_usd": -396.56,
   "rotation_exits": 0,
-  "circuit_breaker_days": 935,
-  "total_fees_paid_usd": 1382.51,
-  "total_slippage_paid_usd": 1963.49,
+  "circuit_breaker_days": 912,
+  "total_fees_paid_usd": 1458.61,
+  "total_slippage_paid_usd": 2074.43,
   "bootstrap_95ci": {
-    "roi_lo_pct": -13.24,
-    "roi_hi_pct": 3754.3,
-    "sharpe_lo": 0.02,
-    "sharpe_hi": 2.3,
-    "max_dd_worst_95_pct": -55.66
+    "roi_lo_pct": -15.5,
+    "roi_hi_pct": 4670.53,
+    "sharpe_lo": 0.0,
+    "sharpe_hi": 2.38,
+    "max_dd_worst_95_pct": -55.13
   },
   "benchmarks": {
     "btc_bh": {
@@ -61,10 +61,10 @@
   },
   "yearly_roi_pct": {
     "2022": 0.0,
-    "2023": 124.69,
-    "2024": 82.27,
-    "2025": -12.49,
-    "2026": 43.82
+    "2023": 145.84,
+    "2024": 79.78,
+    "2025": -10.44,
+    "2026": 47.67
   },
   "monthly_returns": [
     {
@@ -117,7 +117,7 @@
     },
     {
       "ym": "2023-06",
-      "sys_ret": -0.04374,
+      "sys_ret": 0.02906,
       "btc_ret": 0.11987,
       "regime": "BEAR",
       "days": 30,
@@ -125,7 +125,7 @@
     },
     {
       "ym": "2023-07",
-      "sys_ret": -0.02042,
+      "sys_ret": 0.02359,
       "btc_ret": -0.04068,
       "regime": "BULL",
       "days": 31,
@@ -133,7 +133,7 @@
     },
     {
       "ym": "2023-08",
-      "sys_ret": -0.04584,
+      "sys_ret": -0.04853,
       "btc_ret": -0.1126,
       "regime": "BEAR",
       "days": 31,
@@ -141,7 +141,7 @@
     },
     {
       "ym": "2023-09",
-      "sys_ret": 0.06712,
+      "sys_ret": 0.06544,
       "btc_ret": 0.03939,
       "regime": "BEAR",
       "days": 30,
@@ -149,7 +149,7 @@
     },
     {
       "ym": "2023-10",
-      "sys_ret": 0.19812,
+      "sys_ret": 0.19291,
       "btc_ret": 0.28474,
       "regime": "BULL",
       "days": 31,
@@ -157,7 +157,7 @@
     },
     {
       "ym": "2023-11",
-      "sys_ret": 0.27305,
+      "sys_ret": 0.26622,
       "btc_ret": 0.08904,
       "regime": "BULL",
       "days": 30,
@@ -165,7 +165,7 @@
     },
     {
       "ym": "2023-12",
-      "sys_ret": 0.46245,
+      "sys_ret": 0.44326,
       "btc_ret": 0.12087,
       "regime": "BULL",
       "days": 31,
@@ -173,7 +173,7 @@
     },
     {
       "ym": "2024-01",
-      "sys_ret": -0.09986,
+      "sys_ret": -0.11279,
       "btc_ret": 0.00701,
       "regime": "BULL",
       "days": 31,
@@ -181,7 +181,7 @@
     },
     {
       "ym": "2024-02",
-      "sys_ret": 0.24302,
+      "sys_ret": 0.23941,
       "btc_ret": 0.43567,
       "regime": "BULL",
       "days": 29,
@@ -189,7 +189,7 @@
     },
     {
       "ym": "2024-03",
-      "sys_ret": 0.08523,
+      "sys_ret": 0.0267,
       "btc_ret": 0.16602,
       "regime": "BULL",
       "days": 31,
@@ -197,7 +197,7 @@
     },
     {
       "ym": "2024-04",
-      "sys_ret": -0.08602,
+      "sys_ret": -0.07813,
       "btc_ret": -0.14882,
       "regime": "NEUTRAL",
       "days": 30,
@@ -205,7 +205,7 @@
     },
     {
       "ym": "2024-05",
-      "sys_ret": -0.02177,
+      "sys_ret": -0.02158,
       "btc_ret": 0.1132,
       "regime": "BULL",
       "days": 31,
@@ -213,7 +213,7 @@
     },
     {
       "ym": "2024-06",
-      "sys_ret": -0.03029,
+      "sys_ret": -0.03021,
       "btc_ret": -0.0706,
       "regime": "BEAR",
       "days": 30,
@@ -221,7 +221,7 @@
     },
     {
       "ym": "2024-07",
-      "sys_ret": -0.034,
+      "sys_ret": -0.03386,
       "btc_ret": 0.02957,
       "regime": "NEUTRAL",
       "days": 31,
@@ -229,7 +229,7 @@
     },
     {
       "ym": "2024-08",
-      "sys_ret": -0.05799,
+      "sys_ret": -0.05748,
       "btc_ret": -0.08749,
       "regime": "BEAR",
       "days": 31,
@@ -237,7 +237,7 @@
     },
     {
       "ym": "2024-09",
-      "sys_ret": 0.01948,
+      "sys_ret": 0.01919,
       "btc_ret": 0.07382,
       "regime": "NEUTRAL",
       "days": 30,
@@ -245,7 +245,7 @@
     },
     {
       "ym": "2024-10",
-      "sys_ret": -0.05937,
+      "sys_ret": -0.05891,
       "btc_ret": 0.10997,
       "regime": "BULL",
       "days": 31,
@@ -253,7 +253,7 @@
     },
     {
       "ym": "2024-11",
-      "sys_ret": 1.05162,
+      "sys_ret": 1.14459,
       "btc_ret": 0.37154,
       "regime": "BULL",
       "days": 30,
@@ -261,7 +261,7 @@
     },
     {
       "ym": "2024-12",
-      "sys_ret": -0.03292,
+      "sys_ret": -0.02811,
       "btc_ret": -0.02938,
       "regime": "BULL",
       "days": 31,
@@ -269,7 +269,7 @@
     },
     {
       "ym": "2025-01",
-      "sys_ret": -0.02021,
+      "sys_ret": -0.01996,
       "btc_ret": 0.09461,
       "regime": "BULL",
       "days": 31,
@@ -277,7 +277,7 @@
     },
     {
       "ym": "2025-02",
-      "sys_ret": -0.01595,
+      "sys_ret": -0.01558,
       "btc_ret": -0.17651,
       "regime": "BEAR",
       "days": 28,
@@ -285,7 +285,7 @@
     },
     {
       "ym": "2025-03",
-      "sys_ret": -0.01041,
+      "sys_ret": 0.0,
       "btc_ret": -0.02134,
       "regime": "BEAR",
       "days": 31,
@@ -293,7 +293,7 @@
     },
     {
       "ym": "2025-04",
-      "sys_ret": 0.03655,
+      "sys_ret": 0.03612,
       "btc_ret": 0.14079,
       "regime": "BEAR",
       "days": 30,
@@ -301,7 +301,7 @@
     },
     {
       "ym": "2025-05",
-      "sys_ret": 0.04897,
+      "sys_ret": 0.04846,
       "btc_ret": 0.11065,
       "regime": "BULL",
       "days": 31,
@@ -309,7 +309,7 @@
     },
     {
       "ym": "2025-06",
-      "sys_ret": -0.0492,
+      "sys_ret": -0.04889,
       "btc_ret": 0.02442,
       "regime": "BULL",
       "days": 30,
@@ -317,7 +317,7 @@
     },
     {
       "ym": "2025-07",
-      "sys_ret": 0.02916,
+      "sys_ret": 0.02836,
       "btc_ret": 0.08043,
       "regime": "BULL",
       "days": 31,
@@ -325,7 +325,7 @@
     },
     {
       "ym": "2025-08",
-      "sys_ret": -0.07126,
+      "sys_ret": -0.07051,
       "btc_ret": -0.06494,
       "regime": "BULL",
       "days": 31,
@@ -333,7 +333,7 @@
     },
     {
       "ym": "2025-09",
-      "sys_ret": -0.0239,
+      "sys_ret": -0.02338,
       "btc_ret": 0.05361,
       "regime": "NEUTRAL",
       "days": 30,
@@ -341,7 +341,7 @@
     },
     {
       "ym": "2025-10",
-      "sys_ret": -0.01315,
+      "sys_ret": -0.01279,
       "btc_ret": -0.03894,
       "regime": "BEAR",
       "days": 31,
@@ -349,7 +349,7 @@
     },
     {
       "ym": "2025-11",
-      "sys_ret": -0.0347,
+      "sys_ret": -0.02331,
       "btc_ret": -0.17561,
       "regime": "BEAR",
       "days": 30,
@@ -357,7 +357,7 @@
     },
     {
       "ym": "2025-12",
-      "sys_ret": -0.00184,
+      "sys_ret": -0.00178,
       "btc_ret": -0.03001,
       "regime": "BEAR",
       "days": 31,
@@ -365,7 +365,7 @@
     },
     {
       "ym": "2026-01",
-      "sys_ret": -0.04045,
+      "sys_ret": -0.03981,
       "btc_ret": -0.10162,
       "regime": "BEAR",
       "days": 31,
@@ -381,7 +381,7 @@
     },
     {
       "ym": "2026-03",
-      "sys_ret": -0.00777,
+      "sys_ret": -0.00764,
       "btc_ret": 0.01958,
       "regime": "BEAR",
       "days": 31,
@@ -389,7 +389,7 @@
     },
     {
       "ym": "2026-04",
-      "sys_ret": -0.04289,
+      "sys_ret": -0.04187,
       "btc_ret": 0.11807,
       "regime": "BULL",
       "days": 30,
@@ -397,7 +397,7 @@
     },
     {
       "ym": "2026-05",
-      "sys_ret": 0.01204,
+      "sys_ret": 0.01143,
       "btc_ret": -0.035,
       "regime": "BULL",
       "days": 31,
@@ -413,7 +413,7 @@
     },
     {
       "ym": "2026-07",
-      "sys_ret": -0.0104,
+      "sys_ret": -0.01028,
       "btc_ret": 0.07272,
       "regime": "BEAR",
       "days": 31,
@@ -421,7 +421,7 @@
     },
     {
       "ym": "2026-08",
-      "sys_ret": 0.16135,
+      "sys_ret": 0.15897,
       "btc_ret": 0.24955,
       "regime": "BULL",
       "days": 31,
@@ -429,7 +429,7 @@
     },
     {
       "ym": "2026-09",
-      "sys_ret": 0.54953,
+      "sys_ret": 0.57656,
       "btc_ret": 0.06417,
       "regime": "BULL",
       "days": 30,
@@ -437,7 +437,7 @@
     },
     {
       "ym": "2026-10",
-      "sys_ret": -0.11832,
+      "sys_ret": -0.10961,
       "btc_ret": -0.07225,
       "regime": "BULL",
       "days": 31,
@@ -462,192 +462,192 @@
   ],
   "regime_breakdown": {
     "bull_days": 820,
-    "bull_cum_ret_pct": 867.76,
-    "bull_sharpe": 2.27,
+    "bull_cum_ret_pct": 961.31,
+    "bull_sharpe": 2.34,
     "bear_days": 630,
-    "bear_cum_ret_pct": -46.74,
-    "bear_sharpe": -3.16
+    "bear_cum_ret_pct": -44.92,
+    "bear_sharpe": -3.04
   },
   "entry_regime_breakdown": {
     "BULL_ABOVE_EMA50": {
-      "trades": 136,
-      "win_rate_pct": 30.9,
-      "avg_ret_pct": 8.0,
-      "profit_factor": 3.07,
-      "total_pnl_usd": 43094.4
+      "trades": 135,
+      "win_rate_pct": 31.9,
+      "avg_ret_pct": 8.7,
+      "profit_factor": 3.23,
+      "total_pnl_usd": 49303.69
     },
     "PULLBACK_EMA200_TO_EMA50": {
-      "trades": 10,
-      "win_rate_pct": 30.0,
-      "avg_ret_pct": -4.03,
-      "profit_factor": 0.79,
-      "total_pnl_usd": -256.56
+      "trades": 9,
+      "win_rate_pct": 33.3,
+      "avg_ret_pct": -1.71,
+      "profit_factor": 1.12,
+      "total_pnl_usd": 110.5
     },
     "FULL_BEAR_BELOW_EMA200": {
-      "trades": 29,
-      "win_rate_pct": 17.2,
-      "avg_ret_pct": -3.73,
-      "profit_factor": 0.78,
-      "total_pnl_usd": -950.34
+      "trades": 28,
+      "win_rate_pct": 17.9,
+      "avg_ret_pct": -2.94,
+      "profit_factor": 0.86,
+      "total_pnl_usd": -567.29
     }
   },
   "sleeve_breakdown": {
     "TREND_BREAKOUT": {
-      "trades": 175,
-      "win_rate_pct": 28.6,
-      "avg_ret_pct": 5.37,
-      "profit_factor": 2.6,
-      "total_pnl_usd": 41887.5
+      "trades": 172,
+      "win_rate_pct": 29.7,
+      "avg_ret_pct": 6.26,
+      "profit_factor": 2.8,
+      "total_pnl_usd": 48846.9
     }
   },
   "sector_trade_counts": {
-    "L1_HIGH_PERF": 53,
+    "L1_HIGH_PERF": 52,
     "L1_ENTERPRISE_PAY": 56,
     "UNCLASSIFIED": 22,
-    "INFRA_COMPUTE_STORAGE": 34,
+    "INFRA_COMPUTE_STORAGE": 32,
     "L2_MODULAR": 10
   },
   "top_contributors": [
     {
       "symbol": "XLM",
-      "net_pnl_usd": 10001.64
+      "net_pnl_usd": 10147.73
     },
     {
       "symbol": "QNT",
-      "net_pnl_usd": 8316.49
-    },
-    {
-      "symbol": "NEAR",
-      "net_pnl_usd": 5952.96
+      "net_pnl_usd": 9192.19
     },
     {
       "symbol": "XRP",
-      "net_pnl_usd": 5275.5
+      "net_pnl_usd": 7664.69
     },
     {
-      "symbol": "SOL",
-      "net_pnl_usd": 4181.75
+      "symbol": "NEAR",
+      "net_pnl_usd": 6998.5
+    },
+    {
+      "symbol": "LINK",
+      "net_pnl_usd": 4602.7
     }
   ],
   "equity_curve_sample": [
     {
       "bar": "2025-01-22",
-      "equity_usd": 40921.86,
+      "equity_usd": 44165.98,
       "open_positions": 4
     },
     {
       "bar": "2025-02-21",
-      "equity_usd": 39486.76,
+      "equity_usd": 42639.33,
       "open_positions": 0
     },
     {
       "bar": "2025-03-23",
-      "equity_usd": 39075.66,
+      "equity_usd": 42639.33,
       "open_positions": 0
     },
     {
       "bar": "2025-04-22",
-      "equity_usd": 39361.17,
+      "equity_usd": 42942.49,
       "open_positions": 2
     },
     {
       "bar": "2025-05-22",
-      "equity_usd": 44694.82,
+      "equity_usd": 48693.71,
       "open_positions": 5
     },
     {
       "bar": "2025-06-21",
-      "equity_usd": 40395.89,
+      "equity_usd": 44054.77,
       "open_positions": 2
     },
     {
       "bar": "2025-07-21",
-      "equity_usd": 44966.4,
+      "equity_usd": 48966.97,
       "open_positions": 6
     },
     {
       "bar": "2025-08-20",
-      "equity_usd": 40531.53,
+      "equity_usd": 44184.05,
       "open_positions": 4
     },
     {
       "bar": "2025-09-19",
-      "equity_usd": 38922.39,
+      "equity_usd": 42440.73,
       "open_positions": 4
     },
     {
       "bar": "2025-10-19",
-      "equity_usd": 37194.14,
+      "equity_usd": 40600.89,
       "open_positions": 0
     },
     {
       "bar": "2025-11-18",
-      "equity_usd": 36128.5,
+      "equity_usd": 39895.84,
       "open_positions": 1
     },
     {
       "bar": "2025-12-18",
-      "equity_usd": 35903.51,
+      "equity_usd": 39654.63,
       "open_positions": 0
     },
     {
       "bar": "2026-01-17",
-      "equity_usd": 36769.59,
+      "equity_usd": 40589.32,
       "open_positions": 6
     },
     {
       "bar": "2026-02-16",
-      "equity_usd": 34387.86,
+      "equity_usd": 38008.18,
       "open_positions": 0
     },
     {
       "bar": "2026-03-18",
-      "equity_usd": 34565.66,
+      "equity_usd": 38197.16,
       "open_positions": 6
     },
     {
       "bar": "2026-04-17",
-      "equity_usd": 33604.55,
+      "equity_usd": 37152.89,
       "open_positions": 6
     },
     {
       "bar": "2026-05-17",
-      "equity_usd": 32707.84,
+      "equity_usd": 36192.14,
       "open_positions": 4
     },
     {
       "bar": "2026-06-16",
-      "equity_usd": 33046.59,
+      "equity_usd": 36546.93,
       "open_positions": 0
     },
     {
       "bar": "2026-07-16",
-      "equity_usd": 32786.37,
+      "equity_usd": 36265.24,
       "open_positions": 5
     },
     {
       "bar": "2026-08-15",
-      "equity_usd": 32858.14,
+      "equity_usd": 36344.78,
       "open_positions": 2
     },
     {
       "bar": "2026-09-14",
-      "equity_usd": 41321.96,
+      "equity_usd": 45599.87,
       "open_positions": 4
     },
     {
       "bar": "2026-10-14",
-      "equity_usd": 54741.96,
+      "equity_usd": 62087.16,
       "open_positions": 3
     },
     {
       "bar": "2026-11-13",
-      "equity_usd": 51887.5,
+      "equity_usd": 58846.9,
       "open_positions": 0
     },
     {
       "bar": "2026-12-12",
-      "equity_usd": 51541.73,
+      "equity_usd": 58454.76,
       "open_positions": 0
     }
   ],

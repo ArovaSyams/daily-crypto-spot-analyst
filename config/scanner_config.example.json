@@ -1,5 +1,5 @@
 {
-  "version": "12.11.0",
+  "version": "12.12.0",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 2,
   "dca_freeze_on_macro_block": true,
@@ -40,7 +40,10 @@
   "trend_max_initial_sl_pct": 20.0,
   "trend_min_kaufman_er20": 0.25,
   "trend_breakeven_shield_atr": 1.7,
+  "trend_exit_cooldown_days": 1,
+  "trend_max_breakout_pct": 20.0,
   "cap_sniper_enabled": true,
+  "cap_sniper_no_overlap": true,
   "cap_sniper_dd_pct": -55.0,
   "cap_sniper_alloc_pct": 0.2,
   "cap_sniper_trail_pct": 0.22,

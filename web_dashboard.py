@@ -724,8 +724,13 @@ def generate_web_dashboard(
 
     cap_sniper = latest_scan.get("macro_capitulation_sniper") or {}
     cap_enabled = bool(cfg.get("cap_sniper_enabled", True))
+    cap_no_ov = bool(cfg.get("cap_sniper_no_overlap", True))
     cap_dd_thresh = float(cfg.get("cap_sniper_dd_pct", -55.0))
     cap_alloc_lbl = int(round(float(cfg.get("cap_sniper_alloc_pct", 0.20)) * 100.0))
+    max_bo_lbl = float(cfg.get("trend_max_breakout_pct", 20.0))
+    cd_days_lbl = int(cfg.get("trend_exit_cooldown_days", 1))
+    max_al_lbl = float(cfg.get("vol_target_max_alloc_pct", 26.0))
+    cap_ov_tag = " · No-Overlap" if cap_no_ov else ""
     cap_triggered = bool(cap_sniper.get("triggered"))
     cap_dd_now = cap_sniper.get("btc_dd_from_ath_pct")
     cap_ath_2y = cap_sniper.get("btc_ath_2y")
@@ -1297,7 +1302,7 @@ def generate_web_dashboard(
       <div class="glass-card" style="padding:18px">
         <div class="card-head" style="margin-bottom:14px">
           <h2 class="card-title"><span class="icon-box">✨</span>System &amp; Strategy Overview</h2>
-          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH) · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
+          <span class="card-sub">{html.escape(strat_mode_lbl)} · MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag}) · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
         </div>
         <div class="goal-3">
           <div class="goal-card glow-teal">
@@ -1580,7 +1585,7 @@ def generate_web_dashboard(
         <div class="card-head">
           <div>
             <h2 class="card-title"><span class="icon-box">🧮</span>Simulator DCA &amp; Dynamic Compounding (Backtest 1–8 Tahun)</h2>
-            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH)</code>) + opsi <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
+            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag})</code>) + <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
           </div>
           <span class="chip chip-teal mono" id="dcaPeriodBadge">8 Tahun</span>
         </div>

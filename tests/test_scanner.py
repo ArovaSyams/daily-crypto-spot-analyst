@@ -5798,6 +5798,33 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertEqual(st_bull["status"], "STANDBY_BULL")
         self.assertIn("BULL REGIME", st_bull["dca_cash_guidance"])
 
+    def test_v12120_b5_anti_climax_cooldown_and_cap_no_overlap(self) -> None:
+        """v12.12.0 B5: enforce maxBO <= 20%, cap_sniper_no_overlap, and cooldown = 1d in live & backtest."""
+        self.assertEqual(ms.DEFAULT_CONFIG["trend_exit_cooldown_days"], 1)
+        self.assertAlmostEqual(ms.DEFAULT_CONFIG["trend_max_breakout_pct"], 20.0, places=2)
+        self.assertTrue(ms.DEFAULT_CONFIG["cap_sniper_no_overlap"])
+
+        base_asset = {
+            "symbol": "SOL",
+            "price": 125.0,
+            "donchian_breakout_bull": True,
+            "donchian_breakout_pct": 24.5,  # > 20% anti-climax
+            "kaufman_er_20": 0.40,
+            "chandelier_stop_price": 105.0,
+        }
+        res_climax = ms.evaluate_trend_breakout_eligibility(base_asset, {}, config=dict(ms.DEFAULT_CONFIG))
+        self.assertFalse(res_climax["trend_eligible"])
+        self.assertTrue(any("Anti-Climax" in r for r in res_climax["trend_reject_reasons"]))
+
+        ok_asset = {**base_asset, "donchian_breakout_pct": 12.0}
+        res_ok = ms.evaluate_trend_breakout_eligibility(ok_asset, {}, config=dict(ms.DEFAULT_CONFIG))
+        self.assertTrue(res_ok["trend_eligible"])
+
+        ov_asset = {**ok_asset, "symbol": "BTC", "cap_sniper_overlap_blocked": True}
+        res_ov = ms.evaluate_trend_breakout_eligibility(ov_asset, {}, config=dict(ms.DEFAULT_CONFIG))
+        self.assertFalse(res_ov["trend_eligible"])
+        self.assertTrue(any("Cap Sniper No-Overlap" in r for r in res_ov["trend_reject_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

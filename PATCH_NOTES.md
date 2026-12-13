@@ -1,6 +1,16 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.11.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.12.0`).
+
+---
+
+## `v12.12.0` (Major — `2026-12-13`)
+*Fokus: Bounty Hunter Structural Hardening `B5` (`Cap Sniper No-Overlap`, `Cooldown 1d`, `Anti-Climax MaxBO ≤ 20%`) dengan 100% Paritas Live, Virtual `\$10K`, Real-Money Tokocrypto, & Simulator DCA.*
+- **3 Perbaikan Struktural Anti-Overfit `B5` (`market_scanner.py`, `web_dashboard.py`):**
+  1. **`cap_sniper_no_overlap = true`:** Mencegah *double-booking* slot BTC/ETH oleh Trend Breakout saat `#6A Macro Capitulation Sniper` sudah memegang/memicu BTC & ETH, sehingga slot penuh dialokasikan ke *altcoin leaders*.
+  2. **`trend_exit_cooldown_days = 1`:** Memangkas cooldown pasca-exit dari `3d → 1d` (terverifikasi *plateau* `0–2d`) agar mesin dapat masuk kembali setelah *fake shakeout* yang langsung mencetak High 20D baru.
+  3. **`trend_max_breakout_pct = 20.0`:** *Anti-Climax Guard* (terverifikasi *plateau* `18–22%`) yang menolak sinyal breakout yang sudah terbang `> 20%` di atas High 20D dalam satu hari — disinkronkan identik di backtest, live scanner (`evaluate_trend_breakout_eligibility`), virtual `\$10k`, dan order ticket Tokocrypto.
+- **Hasil Audit Resmi Terverifikasi 26-Koin (`PASS_INSTITUTIONAL_RESILIENCE`):** **Baseline 8Y menembus `\$1,274,217.10`** (`MaxDD -34.28%`, `Calmar 2.38`, `Sharpe 1.62`), **Leave-Top1-Out `\$936,705.75` (`Calmar 2.10`)**, **LUNA/FTT -95% `\$1,202,220.82` (`MaxDD -35.80%`, `Calmar 2.24`)**, **2× Friction Shock `\$795,518.26` (`MaxDD -34.08%`, `Calmar 2.09`)**, **Monte Carlo 1.000× `100.0%` profit** (`P5 \$153,855` / `Median \$854,996`), dan **1500D Walk-Forward (`2022–2026`) `\$58,450.34`** (`+484.50%`, CAGR `+55.96%`, `Calmar 1.49`, `Sharpe 1.34`, `PSR 99.8%`, `PF 2.80`).
 
 ---
 
