@@ -5774,6 +5774,30 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("SOL", added_syms)
             self.assertNotIn("XMR", added_syms)
 
+    def test_macro_capitulation_sniper_and_dashboard_integration(self) -> None:
+        """v12.11.0: #6A Macro Capitulation Sniper triggers on BTC <= -55% ATH & < EMA200, standby otherwise."""
+        base_ms = 1700000000000
+        # 250 bars peaking at 100,000 then crashing to 40,000 (-60% from ATH, well below EMA200)
+        crash_kl = []
+        for i in range(250):
+            px = 100000.0 if i < 200 else max(40000.0, 100000.0 - (i - 199) * 1500.0)
+            crash_kl.append({"open_time": base_ms + i * 86400000, "open": px, "high": px * 1.01, "low": px * 0.99, "close": px})
+        st_trig = ms.evaluate_macro_capitulation_sniper(crash_kl, config=dict(ms.DEFAULT_CONFIG), btc_above_ema50=False)
+        self.assertTrue(st_trig["triggered"])
+        self.assertEqual(st_trig["status"], "TRIGGERED")
+        self.assertLessEqual(st_trig["btc_dd_from_ath_pct"], -55.0)
+        self.assertTrue(st_trig["btc_below_ema200"])
+
+        # Bull market near ATH -> STANDBY_BULL
+        bull_kl = [
+            {"open_time": base_ms + i * 86400000, "open": 50000 + i * 200.0, "high": 50500 + i * 200.0, "low": 49500 + i * 200.0, "close": 50200 + i * 200.0}
+            for i in range(250)
+        ]
+        st_bull = ms.evaluate_macro_capitulation_sniper(bull_kl, config=dict(ms.DEFAULT_CONFIG), btc_above_ema50=True)
+        self.assertFalse(st_bull["triggered"])
+        self.assertEqual(st_bull["status"], "STANDBY_BULL")
+        self.assertIn("BULL REGIME", st_bull["dca_cash_guidance"])
+
 
 if __name__ == "__main__":
     unittest.main()

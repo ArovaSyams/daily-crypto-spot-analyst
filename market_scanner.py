@@ -50,7 +50,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.10.0"
+SCANNER_VERSION = "12.11.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -97,6 +97,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_max_initial_sl_pct": 20.0,
     "trend_min_kaufman_er20": 0.25,
     "trend_breakeven_shield_atr": 1.7,
+    "cap_sniper_enabled": True,
+    "cap_sniper_dd_pct": -55.0,
+    "cap_sniper_alloc_pct": 0.20,
+    "cap_sniper_trail_pct": 0.22,
+    "cap_sniper_tranches": 3,
+    "cap_sniper_spacing_days": 30,
     "outlier_price_max_jump_pct": 35.0,
     "data_uncertainty_haircut_mult": 0.75,
     "pre_macro_h0_shield_atr": 1.0,
@@ -1682,6 +1688,82 @@ def calc_real_money_compounding_base(
     return calc_compounding_capital_base(
         principal, eq, config={**(config or DEFAULT_CONFIG), "compounding_profit_fraction": eff_frac}
     )
+
+
+def evaluate_macro_capitulation_sniper(
+    btc_klines_1d: list[dict[str, Any]] | None,
+    config: dict[str, Any] | None = None,
+    btc_above_ema50: bool | None = None,
+) -> dict[str, Any]:
+    """Evaluate Quant Science v12.11.0 #6A Macro Capitulation Sniper (BTC/ETH Spot) & DCA Cash Guidance.
+
+    Triggers ONLY during extreme macro-cycle crashes:
+      - BTC close <= cap_sniper_dd_pct (default -55.0%) from 2-year rolling ATH (730D high), AND
+      - BTC close < EMA200 (1D).
+    Deploys 20% of available cash in 3 monthly tranches (50% BTC / 50% ETH Spot), trailed with -22% macro stop
+    once recovered above EMA200 and >= +25% above avg entry.
+    """
+    cfg = config or DEFAULT_CONFIG
+    enabled = bool(cfg.get("cap_sniper_enabled", DEFAULT_CONFIG["cap_sniper_enabled"]))
+    dd_thresh = float(cfg.get("cap_sniper_dd_pct", DEFAULT_CONFIG["cap_sniper_dd_pct"]))
+    alloc_pct = float(cfg.get("cap_sniper_alloc_pct", DEFAULT_CONFIG["cap_sniper_alloc_pct"]))
+    trail_pct = float(cfg.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))
+    tranches = max(1, int(cfg.get("cap_sniper_tranches", DEFAULT_CONFIG["cap_sniper_tranches"])))
+    spacing_d = max(7, int(cfg.get("cap_sniper_spacing_days", DEFAULT_CONFIG["cap_sniper_spacing_days"])))
+
+    rows = list(btc_klines_1d or [])
+    closed = rows[:-1] if len(rows) > 35 else rows
+    btc_price = float(closed[-1]["close"]) if closed else 0.0
+    highs_2y = [float(b.get("high") or b.get("close") or 0.0) for b in closed[-730:]]
+    btc_ath_2y = max(highs_2y) if highs_2y else 0.0
+    dd_pct = round(((btc_price - btc_ath_2y) / btc_ath_2y) * 100.0, 2) if (btc_ath_2y > 0.0 and btc_price > 0.0) else 0.0
+
+    closes_all = [float(b.get("close") or 0.0) for b in closed if float(b.get("close") or 0.0) > 0.0]
+    ema200_val: float | None = None
+    if len(closes_all) >= 200:
+        ema_series = calc_ema_series(closes_all, 200)
+        if ema_series and ema_series[-1] is not None:
+            ema200_val = round(float(ema_series[-1]), 2)
+    btc_below_ema200 = bool(ema200_val is not None and btc_price > 0.0 and btc_price < ema200_val)
+
+    triggered = bool(enabled and btc_price > 0.0 and btc_ath_2y > 0.0 and dd_pct <= dd_thresh and btc_below_ema200)
+    dist_to_trigger = round(dd_pct - dd_thresh, 2) if btc_ath_2y > 0.0 else None
+
+    if triggered:
+        status = "TRIGGERED"
+        action_label = (
+            f"🎯 CAPITULATION SNIPER AKTIF: Cicil {round(alloc_pct * 100.0 / tranches, 1):.1f}% kas "
+            f"(1/{tranches} dari {int(round(alloc_pct * 100))}% · 50% BTC + 50% ETH Spot)"
+        )
+        dca_cash_guidance = "🎯 CRASH EKSTREM (-55% ATH): Gunakan 20% kas (3× cicilan) untuk Cap Sniper BTC+ETH Spot; sisa kas tetap parkir."
+    elif btc_above_ema50 is False:
+        status = "STANDBY_BEAR"
+        action_label = f"🛡️ STANDBY ({dd_pct:+.1f}% vs trigger {dd_thresh:.0f}% ATH 2Y)"
+        dca_cash_guidance = "🧊 BEAR / STAND ASIDE: Parkir setoran DCA bulanan di kas (IDR/USDT) sebagai War-Chest · Siaga Cap Sniper (-55% ATH) & Bull Flip."
+    else:
+        status = "STANDBY_BULL"
+        action_label = f"🛡️ STANDBY ({dd_pct:+.1f}% vs trigger {dd_thresh:.0f}% ATH 2Y)"
+        dca_cash_guidance = "🚀 BULL REGIME: Siap tembakkan kas & War-Chest pada sinyal Breakout Rank #1–#6."
+
+    return {
+        "enabled": enabled,
+        "status": status,
+        "triggered": triggered,
+        "btc_price": round(btc_price, 2),
+        "btc_ath_2y": round(btc_ath_2y, 2),
+        "btc_dd_from_ath_pct": dd_pct,
+        "threshold_pct": dd_thresh,
+        "distance_to_trigger_pct": dist_to_trigger,
+        "btc_ema200": ema200_val,
+        "btc_below_ema200": btc_below_ema200,
+        "alloc_pct": round(alloc_pct * 100.0, 1),
+        "tranches": tranches,
+        "spacing_days": spacing_d,
+        "macro_trail_pct": round(trail_pct * 100.0, 1),
+        "targets": ["BTC", "ETH"],
+        "action_label": action_label,
+        "dca_cash_guidance": dca_cash_guidance,
+    }
 
 
 def _estimate_live_paper_equity(
@@ -10410,7 +10492,29 @@ def run_scan(
                 assets, held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
             )
             macro_countdown = ops_analytics.get_upcoming_macro_countdown(BASE_DIR, today=today, limit=3)
+            btc_kl_cap = None
+            try:
+                btc_kl_cap = (klines_bt_map or {}).get("BTC")
+            except Exception:
+                btc_kl_cap = None
+            if not btc_kl_cap:
+                try:
+                    btc_kl_cap, _ = fetch_binance_klines("BTCUSDT", "1d", 760, cache_store, warnings)
+                except Exception:
+                    btc_kl_cap = []
+            macro_cap_sniper = evaluate_macro_capitulation_sniper(
+                btc_kl_cap,
+                config=config,
+                btc_above_ema50=(
+                    bool(float(btc["price"]) > float(btc["ema50"]))
+                    if (btc and btc.get("price") and btc.get("ema50"))
+                    else None
+                ),
+            )
+            cap_tg_line = f"\n🎯 <b>Cap Sniper (-55% ATH):</b> {macro_cap_sniper['action_label']}\n💼 <b>Panduan Kas DCA:</b> {macro_cap_sniper['dca_cash_guidance']}"
+            real_money_tg_line = (real_money_tg_line + cap_tg_line).strip()
         except Exception as exc:
+            macro_cap_sniper = evaluate_macro_capitulation_sniper([], config=config)
             warnings.append(f"[OPS ANALYTICS WARNING] {exc}")
 
         scan_payload = {
@@ -10418,6 +10522,7 @@ def run_scan(
             "generated_at": now_str,
             "fng": fng,
             "macro_status": macro_status,
+            "macro_capitulation_sniper": macro_cap_sniper,
             "calibration_info": calibration_info,
             "ic_audit": ic_audit,
             "discovery_status": discovery_status,
@@ -11077,6 +11182,20 @@ def run_portfolio_walk_forward_backtest(
     )
 
     cash = float(initial_capital)
+    cap_on = bool(cfg.get("cap_sniper_enabled", DEFAULT_CONFIG["cap_sniper_enabled"]))
+    cap_dd_thresh = float(cfg.get("cap_sniper_dd_pct", DEFAULT_CONFIG["cap_sniper_dd_pct"]))
+    cap_alloc_pct = max(0.0, min(0.50, float(cfg.get("cap_sniper_alloc_pct", DEFAULT_CONFIG["cap_sniper_alloc_pct"]))))
+    cap_trail_pct = max(0.05, min(0.50, float(cfg.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))))
+    cap_max_tranches = max(1, int(cfg.get("cap_sniper_tranches", DEFAULT_CONFIG["cap_sniper_tranches"])))
+    cap_spacing_d = max(7, int(cfg.get("cap_sniper_spacing_days", DEFAULT_CONFIG["cap_sniper_spacing_days"])))
+    cap_pos: dict[str, dict[str, Any]] = {}
+    cap_tranches_filled = 0
+    cap_last_tranche_bar = -999
+    cap_pending_buy = False
+    cap_pending_sell: set[str] = set()
+    cap_entries_count = 0
+    cap_realized_pnl = 0.0
+    btc_high_hist_cap: list[float] = []
     fees_paid = 0.0
     slippage_paid = 0.0
     open_pos: dict[str, dict[str, Any]] = {}
@@ -11135,6 +11254,56 @@ def run_portfolio_walk_forward_backtest(
     start_bar = 50
 
     for t in range(start_bar, n_bars):
+        # 0.0 Execute queued Next-Bar Open[t] Macro Capitulation Sniper (#6A) exits & entries (zero lookahead)
+        if cap_on and cap_pending_sell:
+            for csym in list(cap_pending_sell):
+                cp = cap_pos.get(csym)
+                cbn = aligned.get(csym, [None] * n_bars)[t]
+                if cp and cbn is not None:
+                    copx = float(cbn.get("open") or cbn["close"])
+                    if copx > 0.0:
+                        cex = copx * (1.0 - entry_slip)
+                        cgross = cp["shares"] * cex
+                        cfee = cgross * fee_side
+                        slippage_paid += cp["shares"] * copx * entry_slip
+                        fees_paid += cfee
+                        cash += cgross - cfee
+                        cap_realized_pnl += (cgross - cfee) - cp["cost"]
+                        del cap_pos[csym]
+            cap_pending_sell.clear()
+            if not cap_pos:
+                cap_tranches_filled = 0
+        if cap_on and cap_pending_buy:
+            cap_pending_buy = False
+            tranche_budget = cash * (cap_alloc_pct / float(cap_max_tranches))
+            cap_targets = [s for s in ("BTC", "ETH") if s in aligned]
+            per_sym = tranche_budget / float(max(1, len(cap_targets)))
+            filled_any_cap = False
+            for csym in cap_targets:
+                cbn = aligned.get(csym, [None] * n_bars)[t]
+                if cbn is None:
+                    continue
+                copx = float(cbn.get("open") or cbn["close"])
+                cfee = per_sym * fee_side
+                if copx > 0.0 and per_sym >= 5.0 and cash >= (per_sym + cfee):
+                    cex = copx * (1.0 + entry_slip)
+                    cash -= per_sym + cfee
+                    fees_paid += cfee
+                    slippage_paid += per_sym * entry_slip
+                    sh_add = per_sym / cex
+                    if csym not in cap_pos:
+                        cap_pos[csym] = {"shares": sh_add, "cost": per_sym + cfee, "avg": cex, "peak": cex, "recovered": False}
+                    else:
+                        cp = cap_pos[csym]
+                        cp["shares"] += sh_add
+                        cp["cost"] += per_sym + cfee
+                        cp["avg"] = cp["cost"] / cp["shares"]
+                    filled_any_cap = True
+            if filled_any_cap:
+                cap_tranches_filled += 1
+                cap_last_tranche_bar = t
+                cap_entries_count += 1
+
         # 0A. Execute queued Next-Bar Open[t] Momentum Rotation exits
         if pending_rot_exits:
             for sym_r in list(pending_rot_exits):
@@ -11489,6 +11658,13 @@ def run_portfolio_walk_forward_backtest(
             if bar is not None:
                 last_close[sym] = px
             open_val += p["shares"] * px
+        if cap_pos:
+            for csym, cp in cap_pos.items():
+                cb_m = aligned.get(csym, [None] * n_bars)[t]
+                cpx = float(cb_m["close"]) if cb_m is not None else last_close.get(csym, cp["avg"])
+                if cb_m is not None:
+                    last_close[csym] = cpx
+                open_val += cp["shares"] * cpx
         eq_t = cash + open_val
         eq_hist.append(eq_t)
         if eq_t > peak_eq:
@@ -11667,6 +11843,33 @@ def run_portfolio_walk_forward_backtest(
         comp_frac_t = resolve_dynamic_compounding_fraction(
             cfg, eq_above_ema=eq_above_ema_t, btc_above_ema50=btc_above_ema50
         )
+        if cap_on and btc_bar is not None:
+            btc_hi_cap = float(btc_bar["high"])
+            btc_cl_cap = float(btc_bar["close"])
+            btc_e200_cap = btc_bar.get("ema200")
+            btc_high_hist_cap.append(btc_hi_cap)
+            ath_2y_cap = max(btc_high_hist_cap[-730:])
+            btc_dd_ath_cap = ((btc_cl_cap - ath_2y_cap) / ath_2y_cap) * 100.0 if ath_2y_cap > 0.0 else 0.0
+            for csym, cp in list(cap_pos.items()):
+                cb_s = aligned.get(csym, [None] * n_bars)[t]
+                if cb_s is None:
+                    continue
+                ccl = float(cb_s["close"])
+                chi = float(cb_s["high"])
+                ce200 = cb_s.get("ema200")
+                if ce200 is not None and ccl > float(ce200) and ccl >= cp["avg"] * 1.25:
+                    cp["recovered"] = True
+                if cp["recovered"]:
+                    cp["peak"] = max(cp["peak"], chi)
+                    if ccl <= cp["peak"] * (1.0 - cap_trail_pct):
+                        cap_pending_sell.add(csym)
+            if (
+                btc_dd_ath_cap <= cap_dd_thresh
+                and (btc_e200_cap is None or btc_cl_cap < float(btc_e200_cap))
+                and cap_tranches_filled < cap_max_tranches
+                and (t - cap_last_tranche_bar) >= cap_spacing_d
+            ):
+                cap_pending_buy = True
         pending_entries = (
             [("TREND_BREAKOUT", sym, bar, btc_stress_mult, cb_mult, entry_reg_t, comp_frac_t) for _, sym, bar in trend_cands]
             + [("MOM_ROTATION", sym, bar, btc_stress_mult, cb_mult, entry_reg_t, comp_frac_t) for _, sym, bar in rot_cands]
@@ -11684,6 +11887,14 @@ def run_portfolio_walk_forward_backtest(
         pnl = (gross - fee) - p["cost_rem"] + p["realized_partial"]
         _record_closed_trade(sym, p, pnl, (n_bars - 1) - p["entry_bar"])
     open_pos.clear()
+    for csym, cp in list(cap_pos.items()):
+        cfin = last_close.get(csym, cp["avg"])
+        cgross = cp["shares"] * cfin
+        cfee = cgross * fee_side
+        cash += cgross - cfee
+        fees_paid += cfee
+        cap_realized_pnl += (cgross - cfee) - cp["cost"]
+    cap_pos.clear()
 
     final_eq = round(cash, 2)
     net_roi = round(((final_eq - initial_capital) / initial_capital) * 100.0, 2)
@@ -11885,6 +12096,8 @@ def run_portfolio_walk_forward_backtest(
         rob_tags.append(f"MaxSL<={trend_max_init_sl_pct:.0f}%")
     if trend_be_shield_atr > 0.0:
         rob_tags.append(f"BE{trend_be_shield_atr:.1f}x")
+    if cap_on:
+        rob_tags.append(f"CapSniper{int(round(cap_alloc_pct * 100))}%({cap_dd_thresh:.0f}%)")
     rob_lbl = f" | {' + '.join(rob_tags)}" if rob_tags else ""
     return {
         "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}{rob_lbl}",
@@ -11918,6 +12131,8 @@ def run_portfolio_walk_forward_backtest(
         "ar_spread_blocked": ar_spread_blocked,
         "dca_frozen_count": dca_frozen_count,
         "pyramids_executed": pyramids_executed,
+        "cap_entries_count": cap_entries_count,
+        "cap_realized_pnl_usd": round(cap_realized_pnl, 2),
         "rotation_exits": rotation_exits,
         "circuit_breaker_days": circuit_breaker_days,
         "total_fees_paid_usd": round(fees_paid, 2),

@@ -722,6 +722,33 @@ def generate_web_dashboard(
         else f"{html.escape(audit_verdict_lbl)} · v{stress_ver}"
     )
 
+    cap_sniper = latest_scan.get("macro_capitulation_sniper") or {}
+    cap_enabled = bool(cfg.get("cap_sniper_enabled", True))
+    cap_dd_thresh = float(cfg.get("cap_sniper_dd_pct", -55.0))
+    cap_alloc_lbl = int(round(float(cfg.get("cap_sniper_alloc_pct", 0.20)) * 100.0))
+    cap_triggered = bool(cap_sniper.get("triggered"))
+    cap_dd_now = cap_sniper.get("btc_dd_from_ath_pct")
+    cap_ath_2y = cap_sniper.get("btc_ath_2y")
+    cap_chip_cls = "chip-teal" if cap_triggered else ("chip-amber" if not btc_above_50_live else "chip-purple")
+    cap_status_txt = "🎯 TRIGGERED" if cap_triggered else ("🧊 STANDBY BEAR" if not btc_above_50_live else "🛡️ STANDBY BULL")
+    cap_action_txt = str(
+        cap_sniper.get("action_label")
+        or f"🛡️ STANDBY (Trigger BTC ≤ {cap_dd_thresh:.0f}% dari ATH 2Y & < EMA200)"
+    )
+    dca_guidance_txt = str(
+        cap_sniper.get("dca_cash_guidance")
+        or (
+            "🧊 BEAR / STAND ASIDE: Parkir setoran DCA bulanan di kas (IDR/USDT) sebagai War-Chest · Siaga Cap Sniper (-55% ATH) & Bull Flip."
+            if not btc_above_50_live
+            else "🚀 BULL REGIME: Siap tembakkan kas & War-Chest pada sinyal Breakout Rank #1–#6."
+        )
+    )
+    cap_dd_sub = (
+        f"BTC DD dari ATH 2Y: {float(cap_dd_now):+.1f}% (ATH 2Y ${float(cap_ath_2y):,.0f})"
+        if (cap_dd_now is not None and cap_ath_2y)
+        else f"Alokasi {cap_alloc_lbl}% kas (3× cicilan BTC+ETH Spot · Macro Trail -22%)"
+    )
+
     payload = {
         "dates": dates[-120:],
         "equity": [round(v, 2) for v in eq_vals[-120:]],
@@ -1270,7 +1297,7 @@ def generate_web_dashboard(
       <div class="glass-card" style="padding:18px">
         <div class="card-head" style="margin-bottom:14px">
           <h2 class="card-title"><span class="icon-box">✨</span>System &amp; Strategy Overview</h2>
-          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · CapSL ≤{max_sl_lbl:.0f}% · Breakeven {be_atr_lbl:.1f}×ATR · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
+          <span class="card-sub">{html.escape(strat_mode_lbl)} · BTC/ETH Trend · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH) · Universe Guard: <span class="chip {uh_badge_cls}">{html.escape(uh_badge_txt)}</span></span>
         </div>
         <div class="goal-3">
           <div class="goal-card glow-teal">
@@ -1302,6 +1329,20 @@ def generate_web_dashboard(
               <div><div class="goal-lbl">MC 1000× Profit</div><div class="goal-num mono pos">{mc_prob}%</div></div>
               <div style="text-align:right"><div class="goal-lbl">Rolling PF ({eh_win_trades}T)</div><div class="goal-num mono">{eh_pf_txt}</div></div>
             </div>
+          </div>
+        </div>
+        <div style="margin-top:12px;padding:12px 14px;border-radius:14px;background:rgba(45,212,191,0.05);border:1px solid rgba(45,212,191,0.18);display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+          <div style="min-width:260px;flex:1">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+              <span style="font-weight:700;font-size:0.86rem">🎯 Macro Capitulation Sniper (#6A)</span>
+              <span class="chip {cap_chip_cls}">{html.escape(cap_status_txt)}</span>
+              <span class="card-sub mono">{html.escape(cap_dd_sub)}</span>
+            </div>
+            <div class="card-sub" style="color:var(--text)">{html.escape(cap_action_txt)}</div>
+          </div>
+          <div style="min-width:260px;flex:1;border-left:1px solid var(--border);padding-left:12px">
+            <div style="font-weight:700;font-size:0.84rem;margin-bottom:4px">💼 Panduan Setoran Kas DCA (War-Chest)</div>
+            <div class="card-sub" style="color:var(--text)">{html.escape(dca_guidance_txt)}</div>
           </div>
         </div>
       </div>
@@ -1539,7 +1580,7 @@ def generate_web_dashboard(
         <div class="card-head">
           <div>
             <h2 class="card-title"><span class="icon-box">🧮</span>Simulator DCA &amp; Dynamic Compounding (Backtest 1–8 Tahun)</h2>
-            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (`CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR`) + pembanding <b>DCA BTC</b> &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
+            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH)</code>) + opsi <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
           </div>
           <span class="chip chip-teal mono" id="dcaPeriodBadge">8 Tahun</span>
         </div>
@@ -1552,6 +1593,12 @@ def generate_web_dashboard(
               <option value="dynamic" selected>Dynamic (75% Bull / 50% / 35% Bear)</option>
               <option value="full">Full Compound (100% Profit)</option>
               <option value="none">Tanpa Compound (0% Profit)</option>
+            </select>
+          </label>
+          <label>Strategi Setor:
+            <select id="dcaCashMode" style="background:rgba(15,26,28,0.9);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-family:inherit;font-size:0.82rem">
+              <option value="war_chest" selected>Smart War-Chest (Parkir Bear, Tembak Bull)</option>
+              <option value="regular">DCA Reguler (Setor Langsung Tiap Bulan)</option>
             </select>
           </label>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto">
@@ -1848,6 +1895,7 @@ function setDcaYears(yr, btn) {{
 
 function runDcaSimulation() {{
   const mode = (document.getElementById('dcaCompMode') || {{}}).value || 'dynamic';
+  const cashMode = (document.getElementById('dcaCashMode') || {{}}).value || 'war_chest';
   const dynSeries = Array.isArray(DATA.dca_monthly_8y) ? DATA.dca_monthly_8y : [];
   const fullSeriesRaw = Array.isArray(DATA.dca_monthly_8y_full) && DATA.dca_monthly_8y_full.length ? DATA.dca_monthly_8y_full : null;
   const noneSeriesRaw = Array.isArray(DATA.dca_monthly_8y_none) && DATA.dca_monthly_8y_none.length ? DATA.dca_monthly_8y_none : null;
@@ -1871,6 +1919,9 @@ function runDcaSimulation() {{
   let sysEq = initIdr;
   let oosEq = initIdr;
   let btcEq = initIdr;
+  let wcSys = 0.0;
+  let wcOos = 0.0;
+  let wcFires = 0;
   let navUnits = initIdr > 0 ? initIdr / 100.0 : 0.0;
   let navIdx = 100.0, navPk = 100.0, sysMdd = 0.0;
 
@@ -1879,12 +1930,23 @@ function runDcaSimulation() {{
 
   for (let i = 0; i < slice.length; i++) {{
     const m = slice[i];
+    const regM = String(m.regime || 'NEUTRAL').toUpperCase();
     if (depIdr > 0) {{
       contrib += depIdr;
-      sysEq += depIdr;
-      oosEq += depIdr;
       btcEq += depIdr;
-      navUnits += depIdr / Math.max(1e-6, navIdx);
+      if (cashMode === 'war_chest' && regM !== 'BULL') {{
+        wcSys += depIdr;
+        wcOos += depIdr;
+      }} else {{
+        const injSys = depIdr + wcSys;
+        const injOos = depIdr + wcOos;
+        if (wcSys > 0) wcFires += 1;
+        wcSys = 0.0;
+        wcOos = 0.0;
+        sysEq += injSys;
+        oosEq += injOos;
+        navUnits += injSys / Math.max(1e-6, navIdx);
+      }}
     }}
     const sRet = Number(m.sys_ret) || 0.0;
     const bRet = Number(m.btc_ret) || 0.0;
@@ -1907,6 +1969,9 @@ function runDcaSimulation() {{
     oosEq = Math.max(0, oosEq * (1.0 + effOosR));
     btcEq = Math.max(0, btcEq * (1.0 + bRet));
 
+    const totSys = sysEq + wcSys;
+    const totOos = oosEq + wcOos;
+
     if (navUnits > 0) {{
       navIdx = sysEq / navUnits;
       if (navIdx > navPk) navPk = navIdx;
@@ -1915,40 +1980,43 @@ function runDcaSimulation() {{
     }}
 
     cDates.push(m.ym);
-    cSys.push(+(sysEq / 1e6).toFixed(2));
-    cOos.push(+(oosEq / 1e6).toFixed(2));
+    cSys.push(+(totSys / 1e6).toFixed(2));
+    cOos.push(+(totOos / 1e6).toFixed(2));
     cBtc.push(+(btcEq / 1e6).toFixed(2));
     cContrib.push(+(contrib / 1e6).toFixed(2));
 
     if ((i + 1) % 12 === 0 || i === slice.length - 1) {{
       const yrNum = Math.ceil((i + 1) / 12);
-      const sysProf = sysEq - contrib;
+      const sysProf = totSys - contrib;
       const sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
-      const oosProf = oosEq - contrib;
+      const oosProf = totOos - contrib;
       const oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
       const btcRoi = contrib > 0 ? ((btcEq - contrib) / contrib) * 100.0 : 0.0;
       yrRows.push(`<tr>
         <td class="mono"><b>Tahun ${{yrNum}}</b></td>
         <td class="mono">${{m.ym}}</td>
         <td class="mono">${{fmtIdrShort(contrib)}}</td>
-        <td class="mono pos"><b>${{fmtIdrShort(sysEq)}}</b></td>
+        <td class="mono pos"><b>${{fmtIdrShort(totSys)}}</b></td>
         <td class="mono ${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}} (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%)</td>
-        <td class="mono" style="color:#fbbf24"><b>${{fmtIdrShort(oosEq)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)</td>
+        <td class="mono" style="color:#fbbf24"><b>${{fmtIdrShort(totOos)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)</td>
         <td class="mono" style="color:#a78bfa">${{fmtIdrShort(btcEq)}} (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)</td>
       </tr>`);
     }}
   }}
 
-  const sysProf = sysEq - contrib, sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
-  const oosProf = oosEq - contrib, oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
+  const totSysFinal = sysEq + wcSys;
+  const totOosFinal = oosEq + wcOos;
+  const sysProf = totSysFinal - contrib, sysRoi = contrib > 0 ? (sysProf / contrib) * 100.0 : 0.0;
+  const oosProf = totOosFinal - contrib, oosRoi = contrib > 0 ? (oosProf / contrib) * 100.0 : 0.0;
   const btcProf = btcEq - contrib, btcRoi = contrib > 0 ? (btcProf / contrib) * 100.0 : 0.0;
 
   const sysTwr = navIdx - 100.0;
+  const wcNote = cashMode === 'war_chest' ? ` · War-Chest ${{wcFires}}×` : '';
   document.getElementById('dcaKpiContrib').textContent = fmtIdrShort(contrib);
   document.getElementById('dcaKpiContribSub').textContent = `${{slice.length}} bulan × ${{fmtIdrShort(depIdr)}}` + (initIdr > 0 ? ` + Awal ${{fmtIdrShort(initIdr)}}` : '');
-  document.getElementById('dcaKpiSysEq').textContent = fmtIdrShort(sysEq);
-  document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · TWR ${{sysTwr >= 0 ? '+' : ''}}${{Math.round(sysTwr)}}% · MaxDD ${{sysMdd.toFixed(1)}}%`;
-  document.getElementById('dcaKpiOosEq').textContent = fmtIdrShort(oosEq);
+  document.getElementById('dcaKpiSysEq').textContent = fmtIdrShort(totSysFinal);
+  document.getElementById('dcaKpiSysSub').innerHTML = `Profit <b class="${{sysProf >= 0 ? 'pos' : 'neg'}}">${{sysProf >= 0 ? '+' : ''}}${{fmtIdrShort(sysProf)}}</b> (${{sysRoi >= 0 ? '+' : ''}}${{sysRoi.toFixed(1)}}%) · TWR ${{sysTwr >= 0 ? '+' : ''}}${{Math.round(sysTwr)}}% · MaxDD ${{sysMdd.toFixed(1)}}%${{wcNote}}`;
+  document.getElementById('dcaKpiOosEq').textContent = fmtIdrShort(totOosFinal);
   document.getElementById('dcaKpiOosSub').innerHTML = `Profit <b>${{oosProf >= 0 ? '+' : ''}}${{fmtIdrShort(oosProf)}}</b> (${{oosRoi >= 0 ? '+' : ''}}${{oosRoi.toFixed(1)}}%)`;
   document.getElementById('dcaKpiBtcEq').textContent = fmtIdrShort(btcEq);
   document.getElementById('dcaKpiBtcSub').innerHTML = `Profit <b class="${{btcProf >= 0 ? 'pos' : 'neg'}}">${{btcProf >= 0 ? '+' : ''}}${{fmtIdrShort(btcProf)}}</b> (${{btcRoi >= 0 ? '+' : ''}}${{btcRoi.toFixed(1)}}%)`;
@@ -2148,9 +2216,9 @@ function toggleMaskSaldo() {{
 
 document.getElementById('capUsd').addEventListener('input', renderTickets);
 document.getElementById('fxIdr').addEventListener('input', renderTickets);
-['dcaMonthlyIdr', 'dcaInitIdr', 'dcaCompMode'].forEach(id => {{
+['dcaMonthlyIdr', 'dcaInitIdr', 'dcaCompMode', 'dcaCashMode'].forEach(id => {{
   const el = document.getElementById(id);
-  if (el) el.addEventListener(id === 'dcaCompMode' ? 'change' : 'input', () => {{
+  if (el) el.addEventListener((id === 'dcaCompMode' || id === 'dcaCashMode') ? 'change' : 'input', () => {{
     if (id === 'dcaMonthlyIdr') {{
       const v = parseFloat(el.value) || 0;
       document.querySelectorAll('.dca-preset-btn').forEach(b => b.classList.toggle('active', parseFloat(b.dataset.val) === v));

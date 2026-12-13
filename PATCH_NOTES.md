@@ -1,6 +1,14 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.10.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.11.0`).
+
+---
+
+## `v12.11.0` (Major — `2026-12-13`)
+*Fokus: 100% Universe Regulasi Indonesia/Tokocrypto (26 Koin tanpa ZEC), `#6A Macro Capitulation Sniper` (BTC+ETH Spot saat Crash ≤ `-55%` ATH 2Y), & Simulator DCA Akurat Berbasis Return Asli + `Smart DCA War-Chest`.*
+- **100% Regulasi Indonesia / Tokocrypto-Only Universe (`tokocrypto_only_universe = true`, 26 Koin):** Menghapus koin non-listing Tokocrypto (`ZEC`) dari `UNIVERSE`, backtest harian/8Y, stress test (`Leave-Top1-Out`), sinyal live, serta screening bulanan (`discover_candidates.py`).
+- **`#6A Macro Capitulation Sniper` (`cap_sniper_enabled = true`, `cap_sniper_dd_pct = -55.0`, `cap_sniper_alloc_pct = 0.20`, `cap_sniper_trail_pct = 0.22`):** Menambahkan modul ortogonal khusus crash ekstrem siklus kripto — hanya aktif saat `BTC <= -55%` dari ATH 2 tahun & `< EMA200` (~5× dalam 8 tahun, anti-overfit), mencicil `20%` kas dalam 3× cicilan per 30 hari ke **50% BTC + 50% ETH Spot** dengan *Macro Trailing Stop `-22%`* setelah pulih `> EMA200`. Hasil audit 8Y 26-koin (`PASS_INSTITUTIONAL_RESILIENCE`): **Baseline 8Y melonjak `\$644,022` → `\$747,409.74` (`+16.1%`, `Calmar 2.11 → 2.18`, `MaxDD -32.12%`)**, **Leave-Top1-Out `\$745,209.55` (`Calmar 2.11`)**, **LUNA/FTT -95% `\$693,642.53`**, **2× Friction Shock melonjak `+24%` (`\$416,543` → `\$516,277.73`, `Calmar 1.84`)**, **Monte Carlo 1.000× `100.0%` profit** (`P5 \$106,697` / `Median \$530,575`).
+- **Simulator DCA Akurat (`View 7: Simulasi DCA`) & `Smart DCA War-Chest` (`stress_test_suite.py`, `web_dashboard.py`):** Menghapus bias pengali linier pada mode `Full 100%` & `Tanpa Compound 0%` dengan menyimpan 3 seri return bulanan asli (`monthly_returns_8y`, `monthly_returns_8y_full`, `monthly_returns_8y_none`), menambahkan dropdown **`Strategi Setor: Smart War-Chest (Parkir Bear, Tembak Bull)`** vs `DCA Reguler`, serta banner live **Macro Capitulation Sniper & Panduan Setoran Kas DCA** di Dashboard Overview & Telegram harian.
 
 ---
 
