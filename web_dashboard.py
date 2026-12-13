@@ -729,11 +729,24 @@ def generate_web_dashboard(
     cap_alloc_lbl = int(round(float(cfg.get("cap_sniper_alloc_pct", 0.20)) * 100.0))
     cap_tgts = [str(s).upper() for s in (cfg.get("cap_sniper_targets") or ["BTC"])]
     cap_tgts_lbl = "100% BTC" if cap_tgts == ["BTC"] else "+".join(cap_tgts)
+    cap_tr_cnt = max(1, int(cfg.get("cap_sniper_tranches", 3)))
+    cap_trl_lbl = int(round(float(cfg.get("cap_sniper_trail_pct", 0.22)) * 100.0))
     don_days_lbl = int(cfg.get("trend_donchian_days", 16))
     max_bo_lbl = float(cfg.get("trend_max_breakout_pct", 20.0))
     cd_days_lbl = int(cfg.get("trend_exit_cooldown_days", 1))
     max_al_lbl = float(cfg.get("vol_target_max_alloc_pct", 26.0))
     cap_ov_tag = f" · {cap_tgts_lbl} · No-Overlap" if cap_no_ov else f" · {cap_tgts_lbl}"
+    tko_excl_list = sorted(str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"]))
+    tko_excl_str = ", ".join(tko_excl_list) if tko_excl_list else "ZEC"
+    tko_only_on = bool(cfg.get("tokocrypto_only_universe", True))
+    _u_cnt = int(stress.get("symbols_count_with_benchmarks") or 26)
+    try:
+        import market_scanner as _ms_u
+
+        _u_cnt = len(_ms_u.UNIVERSE) or _u_cnt
+    except Exception:
+        pass
+    tko_dca_badge = f"🇮🇩 Legal Indonesia · {_u_cnt} Koin Tokocrypto (Tanpa {tko_excl_str})" if tko_only_on else f"{_u_cnt} Koin"
     cap_triggered = bool(cap_sniper.get("triggered"))
     cap_dd_now = cap_sniper.get("btc_dd_from_ath_pct")
     cap_ath_2y = cap_sniper.get("btc_ath_2y")
@@ -754,7 +767,7 @@ def generate_web_dashboard(
     cap_dd_sub = (
         f"BTC DD dari ATH 2Y: {float(cap_dd_now):+.1f}% (ATH 2Y ${float(cap_ath_2y):,.0f})"
         if (cap_dd_now is not None and cap_ath_2y)
-        else f"Alokasi {cap_alloc_lbl}% kas (3× cicilan BTC+ETH Spot · Macro Trail -22%)"
+        else f"Alokasi {cap_alloc_lbl}% kas ({cap_tr_cnt}× cicilan {cap_tgts_lbl} Spot · Macro Trail -{cap_trl_lbl}%)"
     )
 
     payload = {
@@ -1588,9 +1601,12 @@ def generate_web_dashboard(
         <div class="card-head">
           <div>
             <h2 class="card-title"><span class="icon-box">🧮</span>Simulator DCA &amp; Dynamic Compounding (Backtest 1–8 Tahun)</h2>
-            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>Don{don_days_lbl}D · MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag})</code>) + <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
+            <div class="card-sub">Menggunakan return bulanan nyata hasil backtest mesin aktif <b>v{ver_str}</b> (<code>{html.escape(tko_dca_badge)} · Don{don_days_lbl}D · MaxAl {max_al_lbl:.0f}% · EqEMA{ema_span} · CapSL ≤{max_sl_lbl:.0f}% · BE {be_atr_lbl:.1f}×ATR · MaxBO ≤{max_bo_lbl:.0f}% · CD {cd_days_lbl}d · Cap Sniper {cap_alloc_lbl}% ({cap_dd_thresh:.0f}% ATH{cap_ov_tag})</code>) + <b>Smart DCA War-Chest</b>, pembanding <b>DCA BTC</b>, &amp; estimasi realistis <b>OOS (-37%)</b>.</div>
           </div>
-          <span class="chip chip-teal mono" id="dcaPeriodBadge">8 Tahun</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span class="chip chip-purple">{html.escape(tko_dca_badge)}</span>
+            <span class="chip chip-teal mono" id="dcaPeriodBadge">8 Tahun</span>
+          </div>
         </div>
 
         <div class="calc-bar" style="padding:12px 14px;border-radius:14px;background:rgba(255,255,255,0.03);border:1px solid var(--border);margin-bottom:12px">

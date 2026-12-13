@@ -350,6 +350,9 @@ def run_full_stress_suite(
     report_obj = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scanner_version": ms.SCANNER_VERSION,
+        "tokocrypto_only_universe": bool(cfg.get("tokocrypto_only_universe", True)),
+        "tokocrypto_excluded_symbols": sorted(str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"])),
+        "symbols_count_with_benchmarks": len(kl),
         "baseline_8y": _slim(base_8y),
         "leave_top1_symbol": top1_sym,
         "leave_zec_out_8y": _slim(no_zec_8y),
@@ -379,7 +382,7 @@ def run_full_stress_suite(
         f"# 🧪 Quant Science v{ms.SCANNER_VERSION} — Extreme Stress-Test & Survival Audit (8 Tahun)",
         "",
         f"- **Generated:** `{report_obj['generated_at']}` | **Verdict:** **`{report_obj['survival_verdict']}`**",
-        f"- **Periode Uji:** `{base_8y.get('period_start')}` → `{base_8y.get('period_end')}` (`{base_8y.get('bars_simulated')}` hari, Modal Awal `\$10,000`)",
+        f"- **Periode Uji:** `{base_8y.get('period_start')}` → `{base_8y.get('period_end')}` (`{base_8y.get('bars_simulated')}` hari, `{len(kl)}` koin regulasi Tokocrypto tanpa `{', '.join(report_obj['tokocrypto_excluded_symbols'])}`, Modal Awal `\$10,000`)",
         "",
         "## 1. Tabel Perbandingan Skenario Ekstrem (Net After-Fee & Slippage)",
         "| Skenario Stress Test | Ekuitas Akhir | Net ROI | CAGR | MaxDD | Calmar | Sharpe | Bear 2022 |",
@@ -415,7 +418,7 @@ if __name__ == "__main__":
     res = run_full_stress_suite(force_refresh=refresh_flag)
     print(f"STRESS TEST COMPLETE: {res['survival_verdict']}")
     print(f"  Baseline 8Y   : ${res['baseline_8y']['final_equity_usd']:,.2f} | DD {res['baseline_8y']['max_drawdown_pct']}% | Calmar {res['baseline_8y']['calmar_ratio']}")
-    print(f"  No-ZEC 8Y     : ${res['leave_zec_out_8y']['final_equity_usd']:,.2f} | DD {res['leave_zec_out_8y']['max_drawdown_pct']}% | Calmar {res['leave_zec_out_8y']['calmar_ratio']}")
+    print(f"  Leave-{res.get('leave_top1_symbol', 'Top1')}-Out: ${res['leave_zec_out_8y']['final_equity_usd']:,.2f} | DD {res['leave_zec_out_8y']['max_drawdown_pct']}% | Calmar {res['leave_zec_out_8y']['calmar_ratio']}")
     print(f"  LUNA/FTT 8Y   : ${res['luna_ftt_collapse_8y']['final_equity_usd']:,.2f} | DD {res['luna_ftt_collapse_8y']['max_drawdown_pct']}% | Calmar {res['luna_ftt_collapse_8y']['calmar_ratio']}")
     print(f"  2x Friction 8Y: ${res['friction_2x_shock_8y']['final_equity_usd']:,.2f} | DD {res['friction_2x_shock_8y']['max_drawdown_pct']}% | Calmar {res['friction_2x_shock_8y']['calmar_ratio']}")
     print(f"  MC 1000x P5/Med: ${res['monte_carlo_1000x']['final_equity_p5_usd']:,.2f} / ${res['monte_carlo_1000x']['final_equity_median_usd']:,.2f} | Prob Profit {res['monte_carlo_1000x']['prob_profit_pct']}%")
