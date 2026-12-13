@@ -1,6 +1,15 @@
 # 📋 Patch Notes — Daily Crypto Spot Analyst (Quant Science)
 
-Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.12.0`).
+Ringkasan kronologis seluruh pembaruan **major** dan **minor** sistem *Shariah-compliant Spot Market Scanner & Virtual `$10,000` Real-Life Simulation* (`v1.0` → `v12.13.0`).
+
+---
+
+## `v12.13.0` (Major — `2026-12-13`)
+*Fokus: Bounty Hunter Round 2 `R6` (`Donchian 16D` 24/7 Crypto Plateau + `#6A Cap Sniper 100% BTC Spot` Membebaskan ETH untuk Trend Breakout) dengan Paritas Penuh Scan Harian, Monitor 3 Jam, & Simulasi DCA.*
+- **2 Kalibrasi *Plateau* Anti-Overfit `R6` (`market_scanner.py`, `stress_test_suite.py`, `web_dashboard.py`):**
+  1. **`trend_donchian_days = 16`:** Menyesuaikan jendela Donchian dari `20D` (warisan bursa saham 5-hari) ke **`16D`** (tengah *plateau* mulus `15D–19D` untuk pasar kripto 24/7) di live scan harian, monitor 3 jam-an, backtest 1500D, dan stress audit 8Y.
+  2. **`cap_sniper_targets = ["BTC"]` (`100% BTC Spot`):** Mengalihkan `#6A Macro Capitulation Sniper` ke **100% BTC Spot** (20% kas dalam 3× cicilan per 30 hari saat BTC ≤ `-55%` ATH 2Y & `< EMA200`) sehingga `ETH` bebas dieksekusi oleh `TREND_BREAKOUT` saat *Altseason*.
+- **Hasil Audit Resmi Terverifikasi 26-Koin (`PASS_INSTITUTIONAL_RESILIENCE`):** **Baseline 8Y `\$1,450,393.01`** (`MaxDD -34.10%`, `Calmar 2.47`, `Sharpe 1.66`), **Leave-Top1-Out `\$1,210,866.19` (`MaxDD -33.69%`, `Calmar 2.38`)**, **LUNA/FTT -95% `\$1,430,324.10` (`MaxDD -35.16%`, `Calmar 2.39`)**, **2× Friction Shock menembus `\$1,016,016.32` (`Calmar 2.23`)**, **Monte Carlo 1.000× `100.0%` profit** (`P5 \$174,216` / `Median \$971,432`), dan **1500D Walk-Forward (`2022–2026`) `\$60,201.68`** (`+502.02%`, CAGR `+57.13%`, `Calmar 1.52`, `Sharpe 1.36`, `PSR 99.8%`, `PF 2.88`, `2025: -7.96%`).
 
 ---
 

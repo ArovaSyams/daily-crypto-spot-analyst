@@ -50,7 +50,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.12.0"
+SCANNER_VERSION = "12.13.0"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -91,7 +91,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "backup_retention_days": 30,
     "weekly_report_weekday": 6,
     "trend_sleeve_alloc_pct": 12.0,
-    "trend_donchian_days": 20,
+    "trend_donchian_days": 16,
     "trend_chandelier_days": 22,
     "trend_chandelier_atr_mult": 3.5,
     "trend_max_initial_sl_pct": 20.0,
@@ -101,6 +101,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "trend_max_breakout_pct": 20.0,
     "cap_sniper_enabled": True,
     "cap_sniper_no_overlap": True,
+    "cap_sniper_targets": ["BTC"],
     "cap_sniper_dd_pct": -55.0,
     "cap_sniper_alloc_pct": 0.20,
     "cap_sniper_trail_pct": 0.22,
@@ -1713,6 +1714,10 @@ def evaluate_macro_capitulation_sniper(
     trail_pct = float(cfg.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))
     tranches = max(1, int(cfg.get("cap_sniper_tranches", DEFAULT_CONFIG["cap_sniper_tranches"])))
     spacing_d = max(7, int(cfg.get("cap_sniper_spacing_days", DEFAULT_CONFIG["cap_sniper_spacing_days"])))
+    cap_targets_cfg = [str(s).upper() for s in (cfg.get("cap_sniper_targets") or DEFAULT_CONFIG["cap_sniper_targets"]) if str(s).strip()]
+    if not cap_targets_cfg:
+        cap_targets_cfg = ["BTC"]
+    targets_lbl = "100% BTC Spot" if cap_targets_cfg == ["BTC"] else " + ".join(f"{int(round(100 / len(cap_targets_cfg)))}% {s}" for s in cap_targets_cfg) + " Spot"
 
     rows = list(btc_klines_1d or [])
     closed = rows[:-1] if len(rows) > 35 else rows
@@ -1736,9 +1741,9 @@ def evaluate_macro_capitulation_sniper(
         status = "TRIGGERED"
         action_label = (
             f"🎯 CAPITULATION SNIPER AKTIF: Cicil {round(alloc_pct * 100.0 / tranches, 1):.1f}% kas "
-            f"(1/{tranches} dari {int(round(alloc_pct * 100))}% · 50% BTC + 50% ETH Spot)"
+            f"(1/{tranches} dari {int(round(alloc_pct * 100))}% · {targets_lbl})"
         )
-        dca_cash_guidance = "🎯 CRASH EKSTREM (-55% ATH): Gunakan 20% kas (3× cicilan) untuk Cap Sniper BTC+ETH Spot; sisa kas tetap parkir."
+        dca_cash_guidance = f"🎯 CRASH EKSTREM ({dd_thresh:.0f}% ATH): Gunakan {int(round(alloc_pct * 100))}% kas ({tranches}× cicilan) untuk Cap Sniper {targets_lbl}; sisa kas tetap parkir."
     elif btc_above_ema50 is False:
         status = "STANDBY_BEAR"
         action_label = f"🛡️ STANDBY ({dd_pct:+.1f}% vs trigger {dd_thresh:.0f}% ATH 2Y)"
@@ -1763,7 +1768,7 @@ def evaluate_macro_capitulation_sniper(
         "tranches": tranches,
         "spacing_days": spacing_d,
         "macro_trail_pct": round(trail_pct * 100.0, 1),
-        "targets": ["BTC", "ETH"],
+        "targets": cap_targets_cfg,
         "action_label": action_label,
         "dca_cash_guidance": dca_cash_guidance,
     }
@@ -4940,13 +4945,14 @@ def evaluate_trend_breakout_eligibility(
     if macro_status.get("btc_risk_off"):
         reasons.append("Extreme Risk-Off BTC aktif")
     if not asset.get("donchian_breakout_bull"):
-        reasons.append("Belum menembus Donchian 20D High")
+        _don_d_lbl = int(cfg.get("trend_donchian_days", DEFAULT_CONFIG["trend_donchian_days"]))
+        reasons.append(f"Belum menembus Donchian {_don_d_lbl}D High")
     max_bo_pct = float(cfg.get("trend_max_breakout_pct", DEFAULT_CONFIG["trend_max_breakout_pct"]))
     bo_val = asset.get("donchian_breakout_pct")
     if max_bo_pct > 0.0 and bo_val is not None and float(bo_val) > max_bo_pct:
-        reasons.append(f"Anti-Climax Guard: breakout terlalu jauh (+{float(bo_val):.1f}% > +{max_bo_pct:.0f}% di atas 20D High)")
+        reasons.append(f"Anti-Climax Guard: breakout terlalu jauh (+{float(bo_val):.1f}% > +{max_bo_pct:.0f}% di atas Donchian High)")
     if bool(cfg.get("cap_sniper_no_overlap", DEFAULT_CONFIG["cap_sniper_no_overlap"])) and asset.get("cap_sniper_overlap_blocked"):
-        reasons.append("Cap Sniper No-Overlap: BTC/ETH sedang aktif di Macro Capitulation Sniper")
+        reasons.append("Cap Sniper No-Overlap: aset sedang aktif di Macro Capitulation Sniper")
     min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     er20_val = asset.get("kaufman_er_20")
     if min_er20 > 0.0 and er20_val is not None and float(er20_val) < min_er20:
@@ -8096,7 +8102,7 @@ def write_dashboard(
     if trend_top3:
         lines.extend([
             "",
-            "## 🚀 Peluang Trend-Breakout Hari Ini (Sleeve 1: Donchian 20D + Chandelier Exit)",
+            "## 🚀 Peluang Trend-Breakout Hari Ini (Sleeve 1: Donchian 16D + Chandelier Exit)",
             "",
             "| Rank | Aset | Breakout 20D & CMF20 | Syariah & AR-CHL | Alokasi Trend | Chandelier Trailing Stop (22D / 3×ATR) |",
             "| :---: | :--- | :---: | :--- | :---: | :--- |",
@@ -8110,7 +8116,7 @@ def write_dashboard(
                 t_alloc *= float(DEFAULT_CONFIG.get("drawdown_alloc_multiplier", 0.50))
             t_alloc = round(max(2.0, min(20.0, t_alloc)), 1)
             lines.append(
-                f"| **#{tidx}** | **{tc['symbol']}** ({tc['name']}) | `+{tc.get('donchian_breakout_pct')}%` > 20D High `{fmt_price(tc.get('donchian_high_20d'))}`<br>CMF20 `{tc.get('cmf_20d')}` | "
+                f"| **#{tidx}** | **{tc['symbol']}** ({tc['name']}) | `+{tc.get('donchian_breakout_pct')}%` > 16D High `{fmt_price(tc.get('donchian_high_20d'))}`<br>CMF20 `{tc.get('cmf_20d')}` | "
                 f"`{t_tier}`<br>AR-CHL `{tc.get('ar_spread_21d_bps')} bps` | **`{t_alloc}%`** (`${t_alloc * 100.0:,.0f}`) | "
                 f"**{fmt_price(tc.get('chandelier_stop_price'))}** (No Fixed TP — Trail Naik Otomatis) |"
             )
@@ -8895,7 +8901,7 @@ def auto_register_daily_paper_picks(
         unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
         rel_report = f"reports/{today_str}_{sym}_TREND_AUTO.md"
         thesis = (
-            f"Auto-Sim Dual-Engine v{SCANNER_VERSION} TREND_BREAKOUT: Donchian20D +{cand.get('donchian_breakout_pct')}% | "
+            f"Auto-Sim Dual-Engine v{SCANNER_VERSION} TREND_BREAKOUT: Donchian16D +{cand.get('donchian_breakout_pct')}% | "
             f"Chandelier SL {fmt_price(ch_sl)} | CMF20 {cand.get('cmf_20d')} | AR-CHL {cand.get('ar_spread_21d_bps')}bps | "
             f"{cand.get('shariah_tier')}"
         )
@@ -8935,7 +8941,7 @@ def auto_register_daily_paper_picks(
             f"# Auto-Paper Trend-Breakout Note — {cand.get('name', sym)} ({sym})",
             "",
             f"- **Tanggal:** `{today_str}` | **Sleeve:** `TREND_BREAKOUT` (Quant Science v{SCANNER_VERSION})",
-            f"- **Breakout Signal:** Close `{fmt_price(price)}` > Donchian 20D High `{fmt_price(cand.get('donchian_high_20d'))}` (`+{cand.get('donchian_breakout_pct')}%`) | CMF20 `{cand.get('cmf_20d')}` | AR-CHL `{cand.get('ar_spread_21d_bps')} bps`",
+            f"- **Breakout Signal:** Close `{fmt_price(price)}` > Donchian 16D High `{fmt_price(cand.get('donchian_high_20d'))}` (`+{cand.get('donchian_breakout_pct')}%`) | CMF20 `{cand.get('cmf_20d')}` | AR-CHL `{cand.get('ar_spread_21d_bps')} bps`",
             f"- **Exit Engine:** Chuck LeBeau Chandelier Trailing Stop (`HighestHigh_22 - {ch_mult_lbl:.1f}×ATR`) awal di `{fmt_price(ch_sl)}` (No Fixed TP — biarkan pemenang berlari; keluar hanya saat 1D Close < Chandelier Stop).",
             f"- **Syariah Pre-Screen:** `{cand.get('shariah_tier')}` — {cand.get('shariah_note', '')}",
         ]) + "\n"
@@ -8946,7 +8952,7 @@ def auto_register_daily_paper_picks(
         watchlist["positions"] = positions
         _init_paper_position(today, new_pos, assets_by_sym.get(sym, cand), paper_wallet, radar_alerts, capital_base_usd=base_cap)
         radar_alerts.append(
-            f"[AUTO-PAPER TREND - {sym}] Breakout Donchian 20D dicatat ke Virtual $10,000 Paper Wallet ({alloc_pct:.1f}% budget, Chandelier SL {fmt_price(ch_sl)})."
+            f"[AUTO-PAPER TREND - {sym}] Breakout Donchian 16D dicatat ke Virtual $10,000 Paper Wallet ({alloc_pct:.1f}% budget, Chandelier SL {fmt_price(ch_sl)})."
         )
         open_syms.add(sym)
         if sec != "UNCLASSIFIED":
@@ -9377,7 +9383,7 @@ def _format_telegram_html(
                 cbo = c.get("donchian_breakout_pct")
                 ccmf = c.get("cmf_20d")
                 sl_pct_s = f" ({((float(csl) - float(cpx)) / float(cpx) * 100.0):.1f}%)" if (cpx and csl) else ""
-                bo_s = f"+{float(cbo):.2f}% di atas High 20D" if cbo is not None else "Donchian 20D Breakout"
+                bo_s = f"+{float(cbo):.2f}% di atas High 16D" if cbo is not None else "Donchian 16D Breakout"
                 cmf_s = f" • CMF {float(ccmf):+.2f}" if ccmf is not None else ""
                 u_tag = " ⚠️ <i>(Non-Tokocrypto _USDT)</i>" if is_u else ""
                 tg_lines.append(
@@ -9548,7 +9554,7 @@ def _format_telegram_html(
             for nb in near_breakout_radar[:3]:
                 t_ic = "🔥" if nb.get("tier") == "IMMINENT" else ("⚡" if nb.get("tier") == "HOT" else "👀")
                 nb_items.append(f"{t_ic}<b>{e(str(nb.get('symbol')))}</b> (<code>-{nb.get('dist_to_dc20_pct')}%</code>, ER <code>{nb.get('kaufman_er')}</code>)")
-            tg_lines.append(f"\n🔭 <b>Near-Breakout Radar (≤5% DC20):</b> " + " · ".join(nb_items))
+            tg_lines.append(f"\n🔭 <b>Near-Breakout Radar (≤5% DC16):</b> " + " · ".join(nb_items))
         if macro_countdown:
             mc0 = macro_countdown[0]
             mc_ic = "⛔" if mc0.get("status") == "BLACKOUT" else ("⚠️" if mc0.get("status") == "WARNING" else "📅")
@@ -10255,7 +10261,7 @@ def run_scan(
                     btc_above_ema50=(bool(float(btc["price"]) > float(btc["ema50"])) if (btc and btc.get("price") and btc.get("ema50")) else None),
                 )
                 if _pre_cap.get("triggered"):
-                    cap_sniper_overlap_syms |= {"BTC", "ETH"}
+                    cap_sniper_overlap_syms |= {str(s).upper() for s in (_pre_cap.get("targets") or ["BTC"])}
         except Exception:
             pass
     if cap_sniper_overlap_syms:
@@ -10311,7 +10317,7 @@ def run_scan(
         if dual_on and dip_slots_cfg == 0:
             stand_reason = (
                 f"0 dari {len(non_cooldown)} kandidat siap-beli lolos gerbang TREND_BREAKOUT "
-                f"(Donchian 20D + ER20 >= {float(config.get('trend_min_kaufman_er20', DEFAULT_CONFIG['trend_min_kaufman_er20'])):.2f} + Microstructure Hard Gate) — tahan 100% kas."
+                f"(Donchian 16D + ER20 >= {float(config.get('trend_min_kaufman_er20', DEFAULT_CONFIG['trend_min_kaufman_er20'])):.2f} + Microstructure Hard Gate) — tahan 100% kas."
             )
         else:
             stand_reason = f"0 dari {len(non_cooldown)} kandidat siap-beli (non-cooldown & belum open) lolos Eligibility & Microstructure Hard Gate — tahan 100% kas."
@@ -10779,10 +10785,13 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
             atr[k] = cur_atr
 
     low20: list[float | None] = [None] * n
+    high16_prev: list[float | None] = [None] * n
     high20_prev: list[float | None] = [None] * n
     high22: list[float | None] = [None] * n
     for k in range(19, n):
         low20[k] = min(lows[k - 19 : k + 1])
+    for k in range(16, n):
+        high16_prev[k] = max(highs[k - 16 : k])
     for k in range(20, n):
         high20_prev[k] = max(highs[k - 20 : k])
     for k in range(21, n):
@@ -10944,6 +10953,7 @@ def _precompute_backtest_series(candles: list[dict[str, Any]]) -> dict[str, Any]
         "er20": er20_arr,
         "low20": low20,
         "high10_prev": high10_prev,
+        "high16_prev": high16_prev,
         "high20_prev": high20_prev,
         "high22": high22,
         "ema50": ema50,
@@ -10984,6 +10994,7 @@ def _align_klines_chronologically(
             "low20": pre["low20"][idx],
             "prev_low20": pre["low20"][idx - 1],
             "high10_prev": pre["high10_prev"][idx],
+            "high16_prev": pre["high16_prev"][idx],
             "high20_prev": pre["high20_prev"][idx],
             "high22": pre["high22"][idx],
             "ema50": pre["ema50"][idx],
@@ -11181,11 +11192,13 @@ def run_portfolio_walk_forward_backtest(
     trend_alloc_pct = float(cfg.get("trend_sleeve_alloc_pct", DEFAULT_CONFIG["trend_sleeve_alloc_pct"]))
     ch_atr_mult = float(cfg.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"]))
     trend_max_init_sl_pct = float(cfg.get("trend_max_initial_sl_pct", DEFAULT_CONFIG["trend_max_initial_sl_pct"]))
+    trend_don_days = int(cfg.get("trend_donchian_days", DEFAULT_CONFIG["trend_donchian_days"]))
     trend_min_er20 = float(cfg.get("trend_min_kaufman_er20", DEFAULT_CONFIG["trend_min_kaufman_er20"]))
     trend_be_shield_atr = float(cfg.get("trend_breakeven_shield_atr", DEFAULT_CONFIG["trend_breakeven_shield_atr"]))
     trend_cd_bars = max(0, int(cfg.get("trend_exit_cooldown_days", DEFAULT_CONFIG["trend_exit_cooldown_days"])))
     trend_max_bo_pct = float(cfg.get("trend_max_breakout_pct", DEFAULT_CONFIG["trend_max_breakout_pct"]))
     cap_no_overlap = bool(cfg.get("cap_sniper_no_overlap", DEFAULT_CONFIG["cap_sniper_no_overlap"]))
+    cap_target_syms = [str(s).upper() for s in (cfg.get("cap_sniper_targets") or DEFAULT_CONFIG["cap_sniper_targets"]) if str(s).strip()] or ["BTC"]
     daily_top_n = max(1, int(cfg.get("auto_paper_top_n", DEFAULT_CONFIG["auto_paper_top_n"])))
     cd_bars = 5
     use_time_stop = bool(cfg.get("auto_sell_time_stop_enabled", False))
@@ -11314,7 +11327,7 @@ def run_portfolio_walk_forward_backtest(
         if cap_on and cap_pending_buy:
             cap_pending_buy = False
             tranche_budget = cash * (cap_alloc_pct / float(cap_max_tranches))
-            cap_targets = [s for s in ("BTC", "ETH") if s in aligned]
+            cap_targets = [s for s in cap_target_syms if s in aligned]
             per_sym = tranche_budget / float(max(1, len(cap_targets)))
             filled_any_cap = False
             for csym in cap_targets:
@@ -11784,7 +11797,7 @@ def run_portfolio_walk_forward_backtest(
                 bar = aligned[sym][t]
                 if bar is None:
                     continue
-                h20p = bar.get("high20_prev")
+                h20p = bar.get("high16_prev") if (trend_don_days == 16 and bar.get("high16_prev") is not None) else bar.get("high20_prev")
                 atr_t = bar.get("atr")
                 close_t = float(bar["close"])
                 if h20p is None or atr_t is None or float(atr_t) <= 0.0 or close_t <= 0.0:
@@ -12119,9 +12132,9 @@ def run_portfolio_walk_forward_backtest(
     pyr_tag = " + Winner Pyramid" if pyr_enabled else ""
     vt_tag = f" + VolRisk {vol_target_risk:.1f}%" if vol_target_on else ""
     if dual_engine_on and mom_rot_on and mom_rot_slots > 0:
-        dual_lbl = f" | Tri-Engine ({trend_slots}T+{mom_rot_slots}M+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag} + SharpeMomRot{iso_tag}{ema50_tag})"
+        dual_lbl = f" | Tri-Engine ({trend_slots}T+{mom_rot_slots}M+{dip_slots}D Donchian{trend_don_days}D/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag} + SharpeMomRot{iso_tag}{ema50_tag})"
     elif dual_engine_on:
-        dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag}{iso_tag}{ema50_tag})"
+        dual_lbl = f" | Dual-Engine ({trend_slots}T+{dip_slots}D Donchian{trend_don_days}D/Ch{ch_atr_mult:.1f}x{vt_tag}{pyr_tag}{iso_tag}{ema50_tag})"
     else:
         dual_lbl = ""
     if dyn_comp_on:
@@ -12144,7 +12157,8 @@ def run_portfolio_walk_forward_backtest(
         rob_tags.append(f"CD{trend_cd_bars}d")
     if cap_on:
         ov_tag = "/NoOv" if cap_no_overlap else ""
-        rob_tags.append(f"CapSniper{int(round(cap_alloc_pct * 100))}%({cap_dd_thresh:.0f}%{ov_tag})")
+        tgt_tag = "/" + "+".join(cap_target_syms)
+        rob_tags.append(f"CapSniper{int(round(cap_alloc_pct * 100))}%({cap_dd_thresh:.0f}%{tgt_tag}{ov_tag})")
     rob_lbl = f" | {' + '.join(rob_tags)}" if rob_tags else ""
     return {
         "execution_model": f"Next-Bar Open[t+1] | Entry Slip {entry_slip_bps:.0f}bps / SL Slip {sl_slip_bps:.0f}bps | Pessimistic Intra-Bar | {cb_lbl} | Abdi-Ranaldo CHL <{max_ar_bps:.0f}bps + CGW VolRev{dca_lbl}{dual_lbl}{comp_lbl}{btc_eth_lbl}{rob_lbl}",
@@ -13001,9 +13015,9 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         dc_info = calc_donchian_chandelier(
             closed,
             atr_14=atr_v,
-            donchian_days=int(config.get("trend_donchian_days", 20)),
-            chandelier_days=int(config.get("trend_chandelier_days", 22)),
-            atr_mult=float(config.get("trend_chandelier_atr_mult", 3.0)),
+            donchian_days=int(config.get("trend_donchian_days", DEFAULT_CONFIG["trend_donchian_days"])),
+            chandelier_days=int(config.get("trend_chandelier_days", DEFAULT_CONFIG["trend_chandelier_days"])),
+            atr_mult=float(config.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"])),
         )
         return sym, {
             "symbol": sym,

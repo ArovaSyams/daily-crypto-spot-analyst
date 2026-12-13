@@ -3998,7 +3998,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             {"BTC": _mk(60000.0, 0.0), "SOL": _mk(100.0, 1.0, drift=0.004), "LINK": _mk(15.0, 2.4)},
             config=ms.DEFAULT_CONFIG,
         )
-        self.assertIn("Dual-Engine (6T+0D Donchian/Ch3.5x + VolRisk 2.5% + Winner Pyramid + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
+        self.assertIn("Dual-Engine (6T+0D Donchian16D/Ch3.5x + VolRisk 2.5% + Winner Pyramid + IsoHeat 3.0% + Dip BTC>EMA50)", bt["execution_model"])
         self.assertIsInstance(bt.get("sleeve_breakdown"), dict)
         self.assertIn("TREND_BREAKOUT", bt["sleeve_breakdown"])
 
@@ -5824,6 +5824,24 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         res_ov = ms.evaluate_trend_breakout_eligibility(ov_asset, {}, config=dict(ms.DEFAULT_CONFIG))
         self.assertFalse(res_ov["trend_eligible"])
         self.assertTrue(any("Cap Sniper No-Overlap" in r for r in res_ov["trend_reject_reasons"]))
+
+    def test_v12130_r6_donchian_16d_and_cap_sniper_btc_only(self) -> None:
+        """v12.13.0 R6: Donchian 16D default + Cap Sniper 100% BTC Spot (ETH freed for Trend-Breakout)."""
+        self.assertEqual(ms.DEFAULT_CONFIG["trend_donchian_days"], 16)
+        self.assertEqual(ms.DEFAULT_CONFIG["cap_sniper_targets"], ["BTC"])
+
+        base_ms = 1700000000000
+        crash_kl = [
+            {"open_time": base_ms + i * 86400000, "open": (100000.0 if i < 200 else max(40000.0, 100000.0 - (i - 199) * 1500.0)),
+             "high": (101000.0 if i < 200 else max(40400.0, 101000.0 - (i - 199) * 1500.0)),
+             "low": (99000.0 if i < 200 else max(39600.0, 99000.0 - (i - 199) * 1500.0)),
+             "close": (100000.0 if i < 200 else max(40000.0, 100000.0 - (i - 199) * 1500.0))}
+            for i in range(250)
+        ]
+        st = ms.evaluate_macro_capitulation_sniper(crash_kl, config=dict(ms.DEFAULT_CONFIG), btc_above_ema50=False)
+        self.assertTrue(st["triggered"])
+        self.assertEqual(st["targets"], ["BTC"])
+        self.assertIn("100% BTC Spot", st["action_label"])
 
 
 if __name__ == "__main__":

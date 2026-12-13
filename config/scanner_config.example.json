@@ -1,5 +1,5 @@
 {
-  "version": "12.12.0",
+  "version": "12.13.0",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 2,
   "dca_freeze_on_macro_block": true,
@@ -34,7 +34,7 @@
   "backup_retention_days": 30,
   "weekly_report_weekday": 6,
   "trend_sleeve_alloc_pct": 12.0,
-  "trend_donchian_days": 20,
+  "trend_donchian_days": 16,
   "trend_chandelier_days": 22,
   "trend_chandelier_atr_mult": 3.5,
   "trend_max_initial_sl_pct": 20.0,
@@ -44,6 +44,9 @@
   "trend_max_breakout_pct": 20.0,
   "cap_sniper_enabled": true,
   "cap_sniper_no_overlap": true,
+  "cap_sniper_targets": [
+    "BTC"
+  ],
   "cap_sniper_dd_pct": -55.0,
   "cap_sniper_alloc_pct": 0.2,
   "cap_sniper_trail_pct": 0.22,
