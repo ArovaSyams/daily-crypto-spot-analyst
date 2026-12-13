@@ -142,6 +142,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_universe_min_score": 65.0,
     "auto_universe_max_size": 35,
     "auto_universe_prune_rank": 125,
+    "tokocrypto_only_universe": True,
+    "tokocrypto_excluded_symbols": ["ZEC"],
     "notifications": {
         "enabled": False,
         "telegram_bot_token": "",
@@ -166,7 +168,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 SECTOR_GROUPS: dict[str, set[str]] = {
     "L1_HIGH_PERF": {"SOL", "AVAX", "NEAR", "SUI", "ADA", "TRX", "ETC"},
-    "L1_ENTERPRISE_PAY": {"HBAR", "ALGO", "XLM", "DOT", "ATOM", "XRP", "QNT", "BCH", "LTC", "ZEC", "ZRO"},
+    "L1_ENTERPRISE_PAY": {"HBAR", "ALGO", "XLM", "DOT", "ATOM", "XRP", "QNT", "BCH", "LTC", "ZRO"},
     "L2_MODULAR": {"ARB", "POL", "OP", "TIA"},
     "INFRA_COMPUTE_STORAGE": {"LINK", "RENDER", "TAO", "FIL", "ICP", "UNI"},
 }
@@ -236,19 +238,6 @@ UNIVERSE: list[dict[str, Any]] = [
         "github_repo": "tronprotocol/java-tron",
         "benchmark": False,
         "shariah_note": "CoinGecko #8. Jaringan Layer-1 throughput tinggi; TIER_2 spot check (pantau porsi aktivitas DeFi/stablecoin).",
-    },
-    {
-        "symbol": "ZEC",
-        "name": "Zcash",
-        "coingecko_id": "zcash",
-        "binance_symbol": "ZECUSDT",
-        "category": "PoW Digital Cash",
-        "shariah_tier": "TIER_2_HALAL_INFRA_NEUTRALITY_CAVEAT",
-        "llama_chain_names": [],
-        "llama_fee_slugs": [],
-        "github_repo": "ZcashFoundation/zebra",
-        "benchmark": False,
-        "shariah_note": "CoinGecko #11. Sharlife/ShariaQuant Stage-2 Halal PoW digital cash; spot compliant dengan catatan fitur privasi.",
     },
     {
         "symbol": "LINK",
@@ -10119,6 +10108,20 @@ def run_scan(
         cooldown_symbols,
         portfolio_heat.get("active_symbols") or [],
     )
+    tko_only_live = bool(config.get("tokocrypto_only_universe", DEFAULT_CONFIG["tokocrypto_only_universe"]))
+    tko_excl_live = {str(s).upper() for s in (config.get("tokocrypto_excluded_symbols") or DEFAULT_CONFIG["tokocrypto_excluded_symbols"])}
+    if tko_only_live:
+        if not dry_run:
+            try:
+                import tokocrypto_sync as _ts_gate
+
+                live_unsupp = _ts_gate.compute_tokocrypto_unsupported_symbols([str(a.get("symbol") or "").upper() for a in non_cooldown])
+                if live_unsupp:
+                    tko_excl_live |= {str(s).upper() for s in live_unsupp}
+            except Exception:
+                pass
+        non_cooldown = [a for a in non_cooldown if str(a.get("symbol") or "").upper() not in tko_excl_live]
+        mom_ranked_all = [a for a in mom_ranked_all if str(a.get("symbol") or "").upper() not in tko_excl_live]
     qualified_candidates = [a for a in non_cooldown if a.get("trade_eligible")]
 
     macro_blocked = bool(
@@ -11058,9 +11061,15 @@ def run_portfolio_walk_forward_backtest(
         }
 
     benchmarks = {u["symbol"].upper() for u in UNIVERSE if u.get("benchmark")} | {"BTC", "ETH"}
-    tradable_syms = sorted(s for s in aligned if s not in benchmarks)
+    tko_only_bt = bool(cfg.get("tokocrypto_only_universe", DEFAULT_CONFIG["tokocrypto_only_universe"]))
+    tko_excl_bt = (
+        {str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or DEFAULT_CONFIG["tokocrypto_excluded_symbols"])}
+        if tko_only_bt
+        else set()
+    )
+    tradable_syms = sorted(s for s in aligned if s not in benchmarks and s.upper() not in tko_excl_bt)
     if not tradable_syms:
-        tradable_syms = sorted(aligned.keys())
+        tradable_syms = sorted(s for s in aligned if s.upper() not in tko_excl_bt)
     trend_syms = (
         sorted(set(tradable_syms) | ({"BTC", "ETH"} & set(aligned.keys())))
         if trend_include_btc_eth

@@ -264,16 +264,22 @@ def run_full_stress_suite(
     """Execute complete 8-year extreme stress test suite and persist Markdown + JSON reports."""
     cfg = dict(config or ms.load_scanner_config())
     kl = klines if klines is not None else load_8y_klines(force_refresh=force_refresh)
+    if bool(cfg.get("tokocrypto_only_universe", True)):
+        excl_st = {str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"])}
+        active_u_syms = {str(u["symbol"]).upper() for u in ms.UNIVERSE}
+        kl = {s: v for s, v in kl.items() if s.upper() not in excl_st and (klines is not None or s.upper() in active_u_syms)}
     orig_align = ms._align_klines_chronologically
     try:
         ms._align_klines_chronologically = lambda k: _align_klines_max(k, 3020)
 
-        # 1. Baseline 8Y (active config)
+        # 1. Baseline 8Y (active Indonesia/Tokocrypto-regulated config)
         base_8y = ms.run_portfolio_walk_forward_backtest(kl, config=cfg, initial_capital=10000.0)
 
-        # 2. Leave-ZEC-Out 8Y
-        kl_no_zec = {s: v for s, v in kl.items() if s.upper() != "ZEC"}
-        no_zec_8y = ms.run_portfolio_walk_forward_backtest(kl_no_zec, config=cfg, initial_capital=10000.0)
+        # 2. Leave-Top1-Out 8Y (exclude #1 PnL contributor to test concentration risk)
+        top_c = base_8y.get("top_contributors") or []
+        top1_sym = str(top_c[0].get("symbol") or "XLM").upper() if top_c else "XLM"
+        kl_no_top1 = {s: v for s, v in kl.items() if s.upper() != top1_sym}
+        no_zec_8y = ms.run_portfolio_walk_forward_backtest(kl_no_top1, config=cfg, initial_capital=10000.0)
 
         # 3. Survivorship-Bias / LUNA+FTT+2024 Collapse Injection (-95% / -90% / -85%)
         kl_collapse = inject_luna_ftt_collapses(kl)
@@ -325,6 +331,7 @@ def run_full_stress_suite(
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scanner_version": ms.SCANNER_VERSION,
         "baseline_8y": _slim(base_8y),
+        "leave_top1_symbol": top1_sym,
         "leave_zec_out_8y": _slim(no_zec_8y),
         "luna_ftt_collapse_8y": _slim(collapse_8y),
         "friction_2x_shock_8y": _slim(fric_2x_8y),
@@ -351,7 +358,7 @@ def run_full_stress_suite(
         "| Skenario Stress Test | Ekuitas Akhir | Net ROI | CAGR | MaxDD | Calmar | Sharpe | Bear 2022 |",
         "| :--- | ---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         f"| **Baseline 8Y (`v{ms.SCANNER_VERSION}`)** | **\${base_8y['final_equity_usd']:,.2f}** | **{base_8y['net_roi_pct']:+.1f}%** | **{base_8y['cagr_pct']:+.1f}%** | **{base_8y['max_drawdown_pct']:.2f}%** | **{base_8y['calmar_ratio']}** | **{base_8y['sharpe_ratio']}** | `{base_8y.get('yearly_roi_pct', {}).get('2022', 0):+.1f}%` |",
-        f"| **Leave-ZEC-Out** *(tanpa kontributor #1)* | \${no_zec_8y['final_equity_usd']:,.2f} | {no_zec_8y['net_roi_pct']:+.1f}% | {no_zec_8y['cagr_pct']:+.1f}% | {no_zec_8y['max_drawdown_pct']:.2f}% | {no_zec_8y['calmar_ratio']} | {no_zec_8y['sharpe_ratio']} | `{no_zec_8y.get('yearly_roi_pct', {}).get('2022', 0):+.1f}%` |",
+        f"| **Leave-{top1_sym}-Out** *(tanpa kontributor #1)* | \${no_zec_8y['final_equity_usd']:,.2f} | {no_zec_8y['net_roi_pct']:+.1f}% | {no_zec_8y['cagr_pct']:+.1f}% | {no_zec_8y['max_drawdown_pct']:.2f}% | {no_zec_8y['calmar_ratio']} | {no_zec_8y['sharpe_ratio']} | `{no_zec_8y.get('yearly_roi_pct', {}).get('2022', 0):+.1f}%` |",
         f"| **LUNA/FTT Collapse** *(`SOL -95%`, `AVAX -90%`, `UNI -85%`)* | \${collapse_8y['final_equity_usd']:,.2f} | {collapse_8y['net_roi_pct']:+.1f}% | {collapse_8y['cagr_pct']:+.1f}% | {collapse_8y['max_drawdown_pct']:.2f}% | {collapse_8y['calmar_ratio']} | {collapse_8y['sharpe_ratio']} | `{collapse_8y.get('yearly_roi_pct', {}).get('2022', 0):+.1f}%` |",
         f"| **2× Friction Shock** *(Fee `25 bps`, Slip `20/50 bps`)* | \${fric_2x_8y['final_equity_usd']:,.2f} | {fric_2x_8y['net_roi_pct']:+.1f}% | {fric_2x_8y['cagr_pct']:+.1f}% | {fric_2x_8y['max_drawdown_pct']:.2f}% | {fric_2x_8y['calmar_ratio']} | {fric_2x_8y['sharpe_ratio']} | `{fric_2x_8y.get('yearly_roi_pct', {}).get('2022', 0):+.1f}%` |",
         "",

@@ -85,6 +85,8 @@
   "auto_universe_min_score": 65.0,
   "auto_universe_max_size": 35,
   "auto_universe_prune_rank": 125,
+  "tokocrypto_only_universe": true,
+  "tokocrypto_excluded_symbols": ["ZEC"],
   "notifications": {
     "enabled": false,
     "telegram_bot_token": "",

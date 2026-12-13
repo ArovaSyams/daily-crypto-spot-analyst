@@ -3604,10 +3604,10 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         filtered = ms.filter_new_entry_candidates(pool, cooldown_symbols={"ICP"}, active_symbols=["render", "ICP"])
         self.assertEqual([a["symbol"] for a in filtered], ["LINK", "TAO"])
 
-        # 2. Active GitHub repos for TAO & ZEC (non-archived replacements)
+        # 2. Active GitHub repo for TAO & ZEC excluded under Indonesia/Tokocrypto regulation
         u_map = {c["symbol"]: c["github_repo"] for c in ms.UNIVERSE}
         self.assertEqual(u_map.get("TAO"), "RaoFoundation/subtensor")
-        self.assertEqual(u_map.get("ZEC"), "ZcashFoundation/zebra")
+        self.assertNotIn("ZEC", u_map)
         self.assertEqual(ms.DEFAULT_CONFIG["version"], ms.SCANNER_VERSION)
 
         # 3. DASHBOARD.md polish: single AR badge, slot cap, Rolling-90D CB, 1500D backtest row, dynamic heat_max glossary
@@ -5734,6 +5734,45 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
             self.assertIn("ROBUST_PLATEAU · PBO 73.3%", txt)
             self.assertIn("8Y Baseline MaxDD: -30.7%", txt)
             self.assertIn("50% Neutral", txt)
+
+    def test_v1210_indonesia_tokocrypto_only_universe_and_backtest_exclusion(self):
+        import discover_candidates as dc
+
+        # 1. UNIVERSE excludes ZEC and defaults tokocrypto_only_universe=True
+        self.assertTrue(ms.DEFAULT_CONFIG["tokocrypto_only_universe"])
+        self.assertIn("ZEC", ms.DEFAULT_CONFIG["tokocrypto_excluded_symbols"])
+        self.assertNotIn("ZEC", {u["symbol"] for u in ms.UNIVERSE})
+
+        # 2. Portfolio backtest automatically excludes ZEC even if klines contain ZEC
+        base_ms = 1704067200000
+        kl = {
+            "BTC": [{"open_time": base_ms + i * 86400000, "open": 40000 + i * 80, "high": 40400 + i * 80, "low": 39800 + i * 80, "close": 40100 + i * 80, "quote_volume": 1e8} for i in range(95)],
+            "SOL": [{"open_time": base_ms + i * 86400000, "open": 100 + i * 0.5, "high": 102 + i * 0.5, "low": 99 + i * 0.5, "close": 101 + i * 0.5, "quote_volume": 5e7} for i in range(95)],
+            "ZEC": [{"open_time": base_ms + i * 86400000, "open": 30 + i * 2.0, "high": 33 + i * 2.0, "low": 29 + i * 2.0, "close": 32 + i * 2.0, "quote_volume": 5e7} for i in range(95)],
+        }
+        bt = ms.run_portfolio_walk_forward_backtest(kl, config=dict(ms.DEFAULT_CONFIG))
+        top_syms = {c["symbol"] for c in (bt.get("top_contributors") or [])}
+        self.assertNotIn("ZEC", top_syms)
+        self.assertEqual(bt["assets_tested"], 1)  # Only SOL (BTC benchmark, ZEC excluded)
+
+        # 3. Monthly discovery blocks non-Tokocrypto coin from entering UNIVERSE
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            res = dc.apply_auto_universe_update(
+                current_universe=[{"symbol": "BTC", "coingecko_id": "bitcoin", "benchmark": True}],
+                evaluated_candidates=[
+                    {"symbol": "XMR", "name": "Monero", "coingecko_id": "monero", "binance_symbol": "XMRUSDT", "market_cap_rank": 20, "history_bars_1d": 500, "discovery_score": 85.0, "bt_expectancy_pct": 5.0},
+                    {"symbol": "SOL", "name": "Solana", "coingecko_id": "solana", "binance_symbol": "SOLUSDT", "market_cap_rank": 6, "history_bars_1d": 500, "discovery_score": 85.0, "bt_expectancy_pct": 5.0},
+                ],
+                top125_coins=[],
+                config={"tokocrypto_only_universe": True, "auto_update_universe_enabled": True, "auto_universe_min_score": 65.0},
+                tokocrypto_supported={"BTC", "SOL"},
+                registry_path=td / "universe_registry.json",
+                dry_run=True,
+            )
+            added_syms = {a["symbol"] for a in (res.get("added") or [])}
+            self.assertIn("SOL", added_syms)
+            self.assertNotIn("XMR", added_syms)
 
 
 if __name__ == "__main__":

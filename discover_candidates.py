@@ -592,6 +592,9 @@ def apply_auto_universe_update(
                 continue
 
             tko_ok = bool(sym in tokocrypto_supported) if tokocrypto_supported is not None else (sym != "ZEC")
+            if not tko_ok and bool(cfg.get("tokocrypto_only_universe", True)):
+                skipped_low_score.append({"symbol": sym, "rank": rk, "score": sc, "ev": ev, "reason": "not_listed_tokocrypto_indonesia"})
+                continue
             new_entry = {
                 "symbol": sym,
                 "name": str(cand.get("name") or sym),
