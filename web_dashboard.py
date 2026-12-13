@@ -737,6 +737,8 @@ def generate_web_dashboard(
         "fx_source": fx_source,
         "max_slots": max_slots_cfg,
         "dca_monthly_8y": stress.get("monthly_returns_8y") or bt.get("monthly_returns") or [],
+        "dca_monthly_8y_full": stress.get("monthly_returns_8y_full") or [],
+        "dca_monthly_8y_none": stress.get("monthly_returns_8y_none") or [],
         "comp_bull": float(cfg.get("compounding_bull_fraction", 0.75)),
         "comp_neu": float(cfg.get("compounding_profit_fraction", 0.50)),
         "comp_bear": float(cfg.get("compounding_bear_fraction", 0.35)),
@@ -1845,7 +1847,12 @@ function setDcaYears(yr, btn) {{
 }}
 
 function runDcaSimulation() {{
-  const rawSeries = Array.isArray(DATA.dca_monthly_8y) ? DATA.dca_monthly_8y : [];
+  const mode = (document.getElementById('dcaCompMode') || {{}}).value || 'dynamic';
+  const dynSeries = Array.isArray(DATA.dca_monthly_8y) ? DATA.dca_monthly_8y : [];
+  const fullSeriesRaw = Array.isArray(DATA.dca_monthly_8y_full) && DATA.dca_monthly_8y_full.length ? DATA.dca_monthly_8y_full : null;
+  const noneSeriesRaw = Array.isArray(DATA.dca_monthly_8y_none) && DATA.dca_monthly_8y_none.length ? DATA.dca_monthly_8y_none : null;
+  const rawSeries = (mode === 'full' && fullSeriesRaw) ? fullSeriesRaw : ((mode === 'none' && noneSeriesRaw) ? noneSeriesRaw : dynSeries);
+  const usingRealModeSeries = (mode === 'dynamic') || (mode === 'full' && !!fullSeriesRaw) || (mode === 'none' && !!noneSeriesRaw);
   const tblEl = document.getElementById('dcaYearlyTable');
   if (!tblEl) return;
   if (!rawSeries.length) {{
@@ -1854,10 +1861,6 @@ function runDcaSimulation() {{
   }}
   const depIdr = Math.max(0, parseFloat((document.getElementById('dcaMonthlyIdr') || {{}}).value) || 0);
   const initIdr = Math.max(0, parseFloat((document.getElementById('dcaInitIdr') || {{}}).value) || 0);
-  const mode = (document.getElementById('dcaCompMode') || {{}}).value || 'dynamic';
-  const fx = Math.max(1, Number(DATA.usd_to_idr) || 18000);
-  const stage3ThreshIdr = 500.0 * fx;
-  const nMonths = Math.min(rawSeries.length, dcaYears * 12);
   const fullSeries = rawSeries.filter(m => !m.partial);
   const usePool = fullSeries.length >= 12 ? fullSeries : rawSeries;
   const slice = usePool.slice(-Math.min(usePool.length, dcaYears * 12));
@@ -1885,21 +1888,15 @@ function runDcaSimulation() {{
     }}
     const sRet = Number(m.sys_ret) || 0.0;
     const bRet = Number(m.btc_ret) || 0.0;
-    const reg = String(m.regime || 'NEUTRAL').toUpperCase();
-    const regFrac = reg === 'BULL' ? (DATA.comp_bull || 0.75) : (reg === 'BEAR' ? (DATA.comp_bear || 0.35) : (DATA.comp_neu || 0.50));
 
-    // Note: sRet already reflects Dynamic Compounding (75/50/35%); avoid double-haircut in 'dynamic' mode.
+    // Exact real backtest monthly return stream per compounding mode (zero artificial multiplier bias).
     const calcEffRet = (eqNow, rawR) => {{
       if (eqNow <= 0) return 0;
-      if (mode === 'dynamic') return rawR;
+      if (usingRealModeSeries) return rawR;
       if (mode === 'none') {{
         return eqNow > contrib ? (contrib / eqNow) * rawR : rawR;
       }}
-      // mode === 'full': scale back up from regime-throttled compounding toward 100% profit compounding
-      if (eqNow <= stage3ThreshIdr || eqNow <= contrib) return rawR;
-      const dynBase = contrib + regFrac * (eqNow - contrib);
-      const lift = Math.min(1.65, eqNow / Math.max(1, dynBase));
-      return rawR * lift;
+      return rawR;
     }};
     const effSysR = calcEffRet(sysEq, sRet);
     // Realistic OOS haircut (-37% on positive monthly edge, full drawdown on negative months)

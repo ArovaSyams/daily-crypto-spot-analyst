@@ -293,6 +293,25 @@ def run_full_stress_suite(
             "backtest_sl_slippage_bps": float(cfg.get("backtest_sl_slippage_bps", 25.0)) * 2.0,
         }
         fric_2x_8y = ms.run_portfolio_walk_forward_backtest(kl, config=cfg_2x_fric, initial_capital=10000.0)
+
+        # 5. Real 8Y monthly returns for Full 100% Compounding & No-Compound (0%) — eliminates linear approximation bias in DCA Simulator
+        cfg_full_comp = {
+            **cfg,
+            "dynamic_compounding_enabled": False,
+            "compounding_bull_fraction": 1.0,
+            "compounding_profit_fraction": 1.0,
+            "compounding_bear_fraction": 1.0,
+        }
+        full_comp_8y = ms.run_portfolio_walk_forward_backtest(kl, config=cfg_full_comp, initial_capital=10000.0)
+
+        cfg_no_comp = {
+            **cfg,
+            "dynamic_compounding_enabled": False,
+            "compounding_bull_fraction": 0.0,
+            "compounding_profit_fraction": 0.0,
+            "compounding_bear_fraction": 0.0,
+        }
+        no_comp_8y = ms.run_portfolio_walk_forward_backtest(kl, config=cfg_no_comp, initial_capital=10000.0)
     finally:
         ms._align_klines_chronologically = orig_align
 
@@ -336,6 +355,13 @@ def run_full_stress_suite(
         "luna_ftt_collapse_8y": _slim(collapse_8y),
         "friction_2x_shock_8y": _slim(fric_2x_8y),
         "monthly_returns_8y": base_8y.get("monthly_returns") or [],
+        "monthly_returns_8y_full": full_comp_8y.get("monthly_returns") or [],
+        "monthly_returns_8y_none": no_comp_8y.get("monthly_returns") or [],
+        "compounding_8y_summary": {
+            "dynamic": _slim(base_8y),
+            "full_100": _slim(full_comp_8y),
+            "none_0": _slim(no_comp_8y),
+        },
         "monte_carlo_1000x": mc_1000,
         "survival_verdict": (
             "PASS_INSTITUTIONAL_RESILIENCE"

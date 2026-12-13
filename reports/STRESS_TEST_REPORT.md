@@ -1,6 +1,6 @@
 # 🧪 Quant Science v12.10.0 — Extreme Stress-Test & Survival Audit (8 Tahun)
 
-- **Generated:** `2026-12-13T05:15:46+00:00` | **Verdict:** **`PASS_INSTITUTIONAL_RESILIENCE`**
+- **Generated:** `2026-12-13T05:44:28+00:00` | **Verdict:** **`PASS_INSTITUTIONAL_RESILIENCE`**
 - **Periode Uji:** `2018-10-25` → `2026-12-11` (`2970` hari, Modal Awal `\$10,000`)
 
 ## 1. Tabel Perbandingan Skenario Ekstrem (Net After-Fee & Slippage)
