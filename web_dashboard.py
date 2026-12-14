@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import json
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -799,12 +800,33 @@ def generate_web_dashboard(
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
+    brand_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<defs>'
+        '<linearGradient id="qsBg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#0a2026"/><stop offset="100%" stop-color="#040b0e"/>'
+        '</linearGradient>'
+        '<linearGradient id="qsAcc" x1="0" y1="1" x2="1" y2="0">'
+        '<stop offset="0%" stop-color="#14b8a6"/><stop offset="55%" stop-color="#2dd4bf"/><stop offset="100%" stop-color="#34d399"/>'
+        '</linearGradient>'
+        '</defs>'
+        '<rect x="2" y="2" width="60" height="60" rx="16" fill="url(#qsBg)" stroke="#2dd4bf" stroke-opacity="0.45" stroke-width="2.5"/>'
+        '<circle cx="29" cy="30" r="15.5" fill="none" stroke="url(#qsAcc)" stroke-width="6.2"/>'
+        '<path d="M21 36 L27 29 L33 32 L46 18" fill="none" stroke="#eef6f6" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M39.5 18 H46 V24.5" fill="none" stroke="#34d399" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M37 39 L47.5 49.5" fill="none" stroke="url(#qsAcc)" stroke-width="6.2" stroke-linecap="round"/>'
+        '<circle cx="46" cy="18" r="2.6" fill="#34d399"/>'
+        '</svg>'
+    )
+    favicon_href = "data:image/svg+xml," + urllib.parse.quote(brand_svg, safe="")
+
     page_html = f"""<!DOCTYPE html>
 <html lang="id">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
+<link rel="icon" type="image/svg+xml" href="{favicon_href}" />
 <title>Quant Science v{ver_str} — Glass Spot Terminal</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1147,7 +1169,7 @@ def generate_web_dashboard(
   <aside class="sidebar">
     <div>
       <div class="brand">
-        <div class="brand-mark">Q</div>
+        <div class="brand-mark" style="background:none;box-shadow:none;padding:0">{brand_svg}</div>
         <div class="brand-txt">Quant Science<span>v{ver_str} · Pure Spot Halal</span></div>
       </div>
 
