@@ -5879,6 +5879,60 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertEqual(st["targets"], ["BTC"])
         self.assertIn("100% BTC Spot", st["action_label"])
 
+    def test_v12131_cap_sniper_live_auto_paper_free_cash_and_held_guard(self):
+        import ops_analytics
+
+        cap_trig = {
+            "enabled": True,
+            "triggered": True,
+            "btc_price": 48000.0,
+            "btc_dd_from_ath_pct": -62.0,
+            "alloc_pct": 20.0,
+            "tranches": 3,
+            "spacing_days": 30,
+            "targets": ["BTC"],
+        }
+        # 1. Real-Money Order Ticket emits CAP_SNIPER BTC/IDR + respects free cash cap & ALREADY_HELD guard
+        tks = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[{"symbol": "SOL", "price": 100.0, "chandelier_stop_price": 85.0}],
+            capital_usd=1000.0,
+            usd_to_idr=16000.0,
+            config=dict(ms.DEFAULT_CONFIG),
+            supported_idr_symbols={"BTC", "SOL"},
+            cap_sniper=cap_trig,
+            available_cash_usd=50.0,
+            held_symbols={"SOL"},
+        )
+        by_sym = {t["symbol"]: t for t in tks}
+        self.assertEqual(by_sym["SOL"]["tokocrypto_status"], "ALREADY_HELD")
+        self.assertEqual(by_sym["SOL"]["buy_now_usd"], 0.0)
+        self.assertEqual(by_sym["BTC"]["sleeve"], "CAP_SNIPER")
+        self.assertEqual(by_sym["BTC"]["recommended_pair"], "BTC/IDR")
+        self.assertAlmostEqual(by_sym["BTC"]["buy_now_usd"], 50.0, places=2)
+        self.assertIn("Dibatasi kas bebas", by_sym["BTC"]["tokocrypto_note"])
+
+        # 2. Virtual $10K auto_register_cap_sniper_paper_pick opens Tranche 1/3 and respects 30d spacing
+        wl = {"positions": []}
+        pw = {"initial_balance_usd": 10000.0, "cash_balance_usd": 9000.0, "trades": [], "equity_curve": []}
+        alerts = []
+        n1 = ms.auto_register_cap_sniper_paper_pick(
+            date(2026, 12, 14), cap_trig, wl, pw, {"BTC": {"price": 48000.0}}, dict(ms.DEFAULT_CONFIG), alerts
+        )
+        self.assertEqual(n1, 1)
+        self.assertEqual(wl["positions"][0]["strategy_sleeve"], "CAP_SNIPER")
+        self.assertEqual(wl["positions"][0]["cap_tranches_filled"], 1)
+        # Same day or < 30 days later must NOT add Tranche 2
+        n2_early = ms.auto_register_cap_sniper_paper_pick(
+            date(2026, 12, 20), cap_trig, wl, pw, {"BTC": {"price": 47000.0}}, dict(ms.DEFAULT_CONFIG), alerts
+        )
+        self.assertEqual(n2_early, 0)
+        # 31 days later adds Tranche 2/3 cleanly
+        n2_ok = ms.auto_register_cap_sniper_paper_pick(
+            date(2027, 1, 15), cap_trig, wl, pw, {"BTC": {"price": 46000.0}}, dict(ms.DEFAULT_CONFIG), alerts
+        )
+        self.assertEqual(n2_ok, 1)
+        self.assertEqual(wl["positions"][0]["cap_tranches_filled"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

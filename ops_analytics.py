@@ -341,6 +341,9 @@ def build_real_money_order_tickets(
     adaptive_small_cap: bool = True,
     unsupported_symbols: set[str] | None = None,
     supported_idr_symbols: set[str] | None = None,
+    cap_sniper: dict[str, Any] | None = None,
+    available_cash_usd: float | None = None,
+    held_symbols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate ready-to-execute manual spot order tickets with Tokocrypto non-listing auto-substitution."""
     cfg = config or {}
@@ -348,6 +351,8 @@ def build_real_money_order_tickets(
     fx = max(1.0, float(usd_to_idr))
     unsupp_set = {str(x).upper() for x in unsupported_symbols} if unsupported_symbols is not None else set(TOKOCRYPTO_UNSUPPORTED_USDT)
     idr_set = {str(x).upper() for x in supported_idr_symbols} if supported_idr_symbols is not None else set()
+    held_set = {str(x).upper() for x in held_symbols} if held_symbols is not None else set()
+    avail_cash = max(0.0, float(available_cash_usd)) if available_cash_usd is not None else None
     supported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
     unsupported_specs: list[tuple[dict[str, Any], str, float, float | None, float | None, float | None, float, str | None]] = []
     seen: set[str] = set()
@@ -419,6 +424,21 @@ def build_real_money_order_tickets(
     _collect_sleeve(mom_candidates, "MOM_ROTATION", _extract_mom, max_supported=2)
     _collect_sleeve(dip_candidates, "DIP_REVERSION", _extract_dip, max_supported=2)
 
+    # #6A Macro Capitulation Sniper ticket when triggered (BTC Spot cicilan 1/3 dari 20% kas)
+    if isinstance(cap_sniper, dict) and cap_sniper.get("triggered"):
+        cs_px = float(cap_sniper.get("btc_price") or 0.0)
+        cs_targets = [str(s).upper().strip() for s in (cap_sniper.get("targets") or ["BTC"]) if str(s).strip()]
+        cs_alloc_tot = float(cap_sniper.get("alloc_pct") or 20.0)
+        cs_tranches = max(1, int(cap_sniper.get("tranches") or 3))
+        cs_per_sym_pct = round(cs_alloc_tot / float(cs_tranches) / float(max(1, len(cs_targets))), 1)
+        for cs_sym in cs_targets:
+            if cs_sym in seen or cs_px <= 0.0:
+                continue
+            seen.add(cs_sym)
+            supported_specs.append(
+                ({"symbol": cs_sym, "price": cs_px}, "CAP_SNIPER", cs_per_sym_pct, None, None, None, 1.0, None)
+            )
+
     tickets: list[dict[str, Any]] = []
     for idx, (cand, sleeve, alloc_pct, sl_px, tp1_px, tp2_px, t1_frac, sub_meta) in enumerate(
         supported_specs + unsupported_specs
@@ -440,6 +460,28 @@ def build_real_money_order_tickets(
         )
         eff_alloc = float(adp["effective_alloc_pct"])
         buy_now_usd = float(adp["buy_now_usd"])
+        tko_status = str(adp["tokocrypto_status"])
+        tko_note = str(adp["tokocrypto_note"])
+
+        # Already-held guard (skip duplicate buys for Trend/Dip; Cap Sniper allows cicilan tranches)
+        if (not is_unsupp) and sleeve != "CAP_SNIPER" and sym in held_set:
+            buy_now_usd = 0.0
+            eff_alloc = 0.0
+            tko_status = "ALREADY_HELD"
+            tko_note = f"Sudah di-hold di Tokocrypto ({sym}) — hindari dobel posisi"
+        # Free-cash guard: never recommend spending more than available Tokocrypto free cash
+        elif avail_cash is not None and buy_now_usd > avail_cash:
+            buy_now_usd = round(avail_cash, 2)
+            eff_alloc = round((buy_now_usd / cap) * 100.0, 1) if cap > 0.0 else 0.0
+            if has_idr and (buy_now_usd * fx) < TOKOCRYPTO_MIN_ORDER_IDR:
+                tko_status = "BELOW_MIN_IDR"
+                tko_note = f"Kas bebas Rp {int(round(buy_now_usd * fx)):,} < min Rp {int(TOKOCRYPTO_MIN_ORDER_IDR):,} _IDR"
+            elif (not has_idr) and buy_now_usd < TOKOCRYPTO_MIN_ORDER_USDT:
+                tko_status = "BELOW_MIN_5"
+                tko_note = f"Kas bebas ${buy_now_usd:.2f} < min ${TOKOCRYPTO_MIN_ORDER_USDT:.2f} _USDT"
+            else:
+                tko_note = f"{tko_note} · Dibatasi kas bebas"
+
         budget_usd = round(buy_now_usd / max(0.01, float(t1_frac)), 2) if buy_now_usd > 0 else 0.0
         qty = round(buy_now_usd / px, 6) if (px > 0 and buy_now_usd > 0) else 0.0
         risk_pct = round(((px - float(sl_px)) / px) * 100.0, 2) if (sl_px and float(sl_px) > 0 and float(sl_px) < px) else None
@@ -453,11 +495,16 @@ def build_real_money_order_tickets(
         em_sl = round(sl_f * 0.95, 6) if sl_f else None
         em_sl_idr = int(round(em_sl * fx)) if em_sl else None
         em_risk_pct = round(((px - em_sl) / px) * 100.0, 2) if (em_sl and em_sl < px) else None
-        tko_note = str(adp["tokocrypto_note"])
         if substituted_from:
             tko_note = f"Pengganti {substituted_from} (non-Tokocrypto) · {tko_note}"
         elif replaced_by:
             tko_note = f"Tidak listing di Tokocrypto _USDT ({sym}) — diganti {replaced_by}/USDT"
+        if sleeve == "CAP_SNIPER":
+            tranche_note = "Cap Sniper Cicilan (Macro Trail -22% · No Fixed TP)"
+        elif t1_frac >= 0.99:
+            tranche_note = "100% Entry (Chandelier Trail)"
+        else:
+            tranche_note = "40% T1 Sekarang (DCA T2 35% / T3 25%)"
 
         tickets.append(
             {
@@ -483,10 +530,10 @@ def build_real_money_order_tickets(
                 "emergency_sl_distance_pct": em_risk_pct,
                 "tp1_price": round(float(tp1_px), 6) if tp1_px else None,
                 "tp2_price": round(float(tp2_px), 6) if tp2_px else None,
-                "tranche_note": "100% Entry (Chandelier Trail)" if t1_frac >= 0.99 else "40% T1 Sekarang (DCA T2 35% / T3 25%)",
+                "tranche_note": tranche_note,
                 "adaptive_stage": adp["stage"],
                 "adaptive_stage_label": adp["stage_label"],
-                "tokocrypto_status": adp["tokocrypto_status"],
+                "tokocrypto_status": tko_status,
                 "tokocrypto_note": tko_note,
                 "substituted_from": substituted_from,
                 "replaced_by": replaced_by,

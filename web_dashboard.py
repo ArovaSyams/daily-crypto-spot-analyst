@@ -361,7 +361,8 @@ def generate_web_dashboard(
     else:
         for p in open_positions:
             sym = html.escape(str(p.get("symbol") or "?").upper())
-            sleeve = html.escape(str(p.get("strategy_sleeve") or "TREND_BREAKOUT"))
+            raw_sleeve = str(p.get("strategy_sleeve") or ("DIP_REVERSION" if p.get("tp1") else "TREND_BREAKOUT"))
+            sleeve = html.escape(raw_sleeve)
             avg_p = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
             cur_p = live_prices.get(sym, avg_p)
             sl_p = float(p.get("cut_loss") or 0.0)
@@ -378,7 +379,10 @@ def generate_web_dashboard(
             prog = 50.0
             if hi_ref > sl_p > 0:
                 prog = max(4.0, min(100.0, ((cur_p - sl_p) / (hi_ref - sl_p)) * 100.0))
-            tp_lbl = f"TP1 ${float(tp1_p):.4g}" if tp1_p else "Chandelier 3.5×ATR"
+            if raw_sleeve.upper() == "CAP_SNIPER":
+                tp_lbl = "Macro Trail -22%"
+            else:
+                tp_lbl = f"TP1 ${float(tp1_p):.4g}" if tp1_p else "Chandelier 3.5×ATR"
             pos_cards_html += f"""
             <div class="pos-card">
               <div class="pos-head">
@@ -497,11 +501,11 @@ def generate_web_dashboard(
                 f"<td class=\"mono\">{float(nb.get('kaufman_er') or 0):.2f}</td></tr>"
             )
         near_bo_html = (
-            "<table><thead><tr><th>Koin</th><th>Tier</th><th>Harga Live</th><th>DC20 High</th><th>Jarak BO</th><th>ER</th></tr></thead>"
+            "<table><thead><tr><th>Koin</th><th>Tier</th><th>Harga Live</th><th>DC16 High</th><th>Jarak BO</th><th>ER</th></tr></thead>"
             f"<tbody>{''.join(nb_rows)}</tbody></table>"
         )
     else:
-        near_bo_html = '<div class="empty-glass">Belum ada koin yang mendekati Donchian 20D (≤ 5% &amp; ER ≥ 0.25) pada scan hari ini.</div>'
+        near_bo_html = '<div class="empty-glass">Belum ada koin yang mendekati Donchian 16D (≤ 5% &amp; ER ≥ 0.25) pada scan hari ini.</div>'
 
     # Macro Countdown HTML
     next_macro_lbl = "Aman"
@@ -1576,10 +1580,10 @@ def generate_web_dashboard(
       <div class="grid-2">
         <div class="glass-card">
           <div class="card-head">
-            <h2 class="card-title"><span class="icon-box">🔭</span>Near-Breakout Radar (≤ 5% DC20 · ER ≥ 0.25)</h2>
+            <h2 class="card-title"><span class="icon-box">🔭</span>Near-Breakout Radar (≤ 5% DC16 · ER ≥ 0.25)</h2>
             <span class="chip chip-teal">Watchlist Breakout</span>
           </div>
-          <div class="card-sub" style="margin-bottom:12px">Kandidat dengan jarak ≤ 5% ke Donchian 20D High &amp; Kaufman ER ≥ 0.25 (belum konfirmasi BUY).</div>
+          <div class="card-sub" style="margin-bottom:12px">Kandidat dengan jarak ≤ 5% ke Donchian 16D High &amp; Kaufman ER ≥ 0.25 (belum konfirmasi BUY).</div>
           <div class="tbl-wrap">{near_bo_html}</div>
         </div>
 
@@ -2339,7 +2343,8 @@ function renderTickets() {{
     const pairMain = hasIdr ? `${{symU}}/IDR` : (t.pair || `${{symU}}/USDT`);
     const pairSub = hasIdr ? '<span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span> <span class="card-sub">/USDT</span>' : '<span class="card-sub">USDT only</span>';
     const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, symU, adaptOn, {{ substituted_from: t.substituted_from, replaced_by: t.replaced_by, has_idr: hasIdr, fx }});
-    const buyUsd = adp.buyUsd;
+    const isHeld = String(t.tokocrypto_status || '') === 'ALREADY_HELD';
+    const buyUsd = isHeld ? 0.0 : adp.buyUsd;
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
     const entIdr = t.entry_limit_price > 0 ? Math.round(t.entry_limit_price * fx) : 0;
@@ -2350,12 +2355,13 @@ function renderTickets() {{
     const emSlIdr = emSl ? Math.round(emSl * fx) : null;
     const slCell = sl1d
       ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
-      : '—';
-    const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : ''}} | No Fixed TP`;
+      : (t.sleeve === 'CAP_SNIPER' ? '<span class="chip chip-purple">Macro Trail -22%</span>' : '—');
+    const stChip = isHeld ? '<span class="chip chip-amber">🔒 Sudah Di-Hold</span>' : adp.statusChip;
+    const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : (t.sleeve === 'CAP_SNIPER' ? ' | Macro Trail -22%' : '')}} | No Fixed TP`;
     const actionBtn = buyUsd > 0
       ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
       : `<span class="card-sub">—</span>`;
-    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{adp.statusChip}}</td><td>${{actionBtn}}</td></tr>`;
+    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{isHeld ? '0.0' : adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
   }}).join('');
   box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli (USD / IDR)</th><th>Qty</th><th>Entry ($ / Rp)</th><th>SL 1D-Close &amp; App (-5%)</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>${{guideHtml}}`;
 }}

@@ -6701,6 +6701,33 @@ def evaluate_portfolio(
         sleeve = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
         is_runner_sleeve = sleeve in {"TREND_BREAKOUT", "MOM_ROTATION"}
         if (
+            sleeve == "CAP_SNIPER"
+            and age_days >= 1
+            and not pos.get("closed_at")
+            and status in {"ACTIVE_DCA", "WAITING_DCA", "PAPER_TRACKED", "TP1_HIT"}
+            and closed_1d is not None
+        ):
+            # #6A Macro Capitulation Sniper: activate -22% macro trail once closed > EMA200 and >= +25% above avg
+            avg_cs = float(pos.get("avg_entry_price") or ref_price or 0.0)
+            ema200_cs = live.get("ema200_1d")
+            trail_cs = float(pos.get("macro_trail_pct") or cfg.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))
+            if avg_cs > 0.0 and (ema200_cs is None or float(closed_1d) > float(ema200_cs)) and float(closed_1d) >= avg_cs * 1.25:
+                if not pos.get("cap_recovered"):
+                    pos["cap_recovered"] = True
+                    state_changed = True
+            if pos.get("cap_recovered"):
+                hi_cs = max(float(pos.get("high_since_entry") or avg_cs), float(eff_high or closed_1d))
+                pos["high_since_entry"] = round(hi_cs, 6)
+                cand_cs_sl = round(hi_cs * (1.0 - trail_cs), 6)
+                if cut_loss is None or cand_cs_sl > float(cut_loss):
+                    pos["cut_loss"] = cand_cs_sl
+                    cut_loss = cand_cs_sl
+                    pos["trailing_stop_active"] = True
+                    state_changed = True
+                    pos_alerts.append(
+                        f"[CAP SNIPER TRAIL - {sym}] Macro Trail -{trail_cs * 100:.0f}% dinaikkan ke {fmt_price(cut_loss)}."
+                    )
+        if (
             is_runner_sleeve
             and age_days >= 1
             and not pos.get("closed_at")
@@ -8104,7 +8131,7 @@ def write_dashboard(
             "",
             "## 🚀 Peluang Trend-Breakout Hari Ini (Sleeve 1: Donchian 16D + Chandelier Exit)",
             "",
-            "| Rank | Aset | Breakout 20D & CMF20 | Syariah & AR-CHL | Alokasi Trend | Chandelier Trailing Stop (22D / 3×ATR) |",
+            "| Rank | Aset | Breakout 16D & CMF20 | Syariah & AR-CHL | Alokasi Trend | Chandelier Trailing Stop (22D / 3.5×ATR) |",
             "| :---: | :--- | :---: | :--- | :---: | :--- |",
         ])
         for tidx, tc in enumerate(trend_top3, start=1):
@@ -8261,7 +8288,7 @@ def write_dashboard(
         "- **`FF3 Alpha, CS-Alpha & DSR`:** `FF3 Alpha` dan `CS-Alpha` mengukur kelebihan performa lintas-koin bebas bias korelasi BTC; `DSR` mencegah overfitting; `Politis-Romano Block Bootstrap` & `Bayes 4-Bucket` meredam inflasi sinyal kembar; `Estimasi OU` (`No Auto-TS`) memandu durasi pantulan tanpa jual paksa otomatis.",
         "- **`Fundamental P/F, CMF20, Amihud & Kalman:`** `P/F` menilai kewajaran valuasi terhadap agregat fee nyata (`parentProtocol`); `CMF20` menangkap absorpsi order *limit bid* pasif; `Amihud30D` mengukur dampak harga per `$1M`; `Kalman Slope` melacak kecepatan tren log-harga adaptif + struktur `1W` EMA20.",
         "- **`Abdi-Ranaldo CHL & CGW VolRev`:** `AR-CHL` (Abdi & Ranaldo, *RFS* 2017) mengestimasi spread efektif harian dari harga Close-High-Low untuk memblokir aset berlikuiditas ekstrem (`>=250 bps`); `CGW` (Campbell–Grossman–Wang, *QJE* 1993) mengidentifikasi koreksi bervolume tinggi (kapitulasi likuidasi) yang cenderung memantul lebih kuat.",
-        "- **`Dual-Engine (Donchian 20D + Chandelier Exit)`:** Portofolio dibagi 2 mesin komplementer — **Sleeve 1 (`TREND_BREAKOUT`, maks 5 slot)** menangkap breakout 20D High tanpa batas TP tetap dengan *trailing stop* Chandelier (`HighestHigh_22 - 3×ATR`), dan **Sleeve 2 (`DIP_REVERSION`, maks 3 slot)** menangkap pantulan *oversold* 4-pilar.",
+        "- **`Trend-Breakout (Donchian 16D + Chandelier Exit 3.5×ATR)`:** Menangkap breakout 16D High tanpa batas TP tetap dengan *trailing stop* Chandelier (`HighestHigh_22 - 3.5×ATR`), Breakeven Shield `+1.7×ATR`, dan `#6A Cap Sniper` (`100% BTC Spot` saat crash ≤ `-55%` ATH 2Y).",
         "- **`Turbulence Index & Tail Corr`:** Mengukur guncangan korelasi lintas aset saat pasar panik; jika memuncak, sistem memangkas porsi beli baru otomatis.",
         "",
         "</details>",
@@ -8770,6 +8797,135 @@ def auto_populate_unlock_metadata(asset: dict[str, Any], today: date) -> tuple[s
     if circ is not None:
         return ("", f"Circulating supply {float(circ):.1f}% (>=85%, risiko dilusi unlock rendah)")
     return ("", "Supply beredar tidak terbatas/belum terukur — pantau rilis token berkala")
+
+
+def auto_register_cap_sniper_paper_pick(
+    today: date,
+    cap_sniper: dict[str, Any] | None,
+    watchlist: dict[str, Any],
+    paper_wallet: dict[str, Any],
+    assets_by_sym: dict[str, dict[str, Any]],
+    config: dict[str, Any],
+    radar_alerts: list[str],
+) -> int:
+    """Auto-execute #6A Macro Capitulation Sniper tranche into Virtual $10,000 Paper Wallet when triggered."""
+    if not (isinstance(cap_sniper, dict) and cap_sniper.get("triggered")) or not config.get("auto_paper_enabled", True):
+        return 0
+    targets = [str(s).upper().strip() for s in (cap_sniper.get("targets") or ["BTC"]) if str(s).strip()]
+    max_tranches = max(1, int(cap_sniper.get("tranches") or config.get("cap_sniper_tranches", 3)))
+    spacing_d = max(7, int(cap_sniper.get("spacing_days") or config.get("cap_sniper_spacing_days", 30)))
+    alloc_frac = max(0.0, min(0.50, float(config.get("cap_sniper_alloc_pct", DEFAULT_CONFIG["cap_sniper_alloc_pct"]))))
+    trail_pct = float(config.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))
+    fee_mult = 1.0 + max(0.0, float(config.get("paper_fee_bps", DEFAULT_CONFIG["paper_fee_bps"]))) / 10000.0
+    open_statuses = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    positions = watchlist.setdefault("positions", [])
+    today_str = today.isoformat()
+    added = 0
+
+    for sym in targets:
+        px = float((assets_by_sym.get(sym) or {}).get("price") or (cap_sniper.get("btc_price") if sym == "BTC" else 0.0) or 0.0)
+        if px <= 0.0:
+            continue
+        existing = next(
+            (
+                p for p in positions
+                if str(p.get("symbol") or "").upper() == sym
+                and str(p.get("strategy_sleeve") or "").upper() == "CAP_SNIPER"
+                and p.get("status") in open_statuses
+                and not p.get("closed_at")
+            ),
+            None,
+        )
+        if existing is not None:
+            tr_done = int(existing.get("cap_tranches_filled") or 1)
+            if tr_done >= max_tranches:
+                continue
+            last_dt_s = str(existing.get("cap_last_tranche_date") or existing.get("date_added") or "")[:10]
+            try:
+                if last_dt_s and (today - date.fromisoformat(last_dt_s)).days < spacing_d:
+                    continue
+            except Exception:
+                pass
+            avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
+            req_usd = round(avail_cash * (alloc_frac / float(max_tranches)) / float(max(1, len(targets))), 2)
+            if req_usd < 25.0 or avail_cash < req_usd * fee_mult:
+                continue
+            tr_idx = tr_done + 1
+            exec_res = execute_paper_buy(
+                paper_wallet,
+                today,
+                sym,
+                px,
+                req_usd,
+                f"BUY_CAP_SNIPER_T{tr_idx}",
+                note=f"#6A Cap Sniper Cicilan {tr_idx}/{max_tranches} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH)",
+                config=config,
+                trade_id=f"{existing['id']}:CAP_T{tr_idx}",
+            )
+            if exec_res:
+                new_qty = float(existing.get("remaining_qty") or 0.0) + float(exec_res["qty"])
+                new_cost = float(existing.get("cost_basis_remaining_usd") or existing.get("invested_usd") or 0.0) + req_usd
+                existing["remaining_qty"] = round(new_qty, 8)
+                existing["cost_basis_remaining_usd"] = round(new_cost, 2)
+                existing["invested_usd"] = round(float(existing.get("invested_usd") or 0.0) + req_usd, 2)
+                existing["avg_entry_price"] = round(new_cost / max(1e-12, new_qty), 6)
+                existing["cap_tranches_filled"] = tr_idx
+                existing["cap_last_tranche_date"] = today_str
+                existing["tranches_filled"] = list(range(1, tr_idx + 1))
+                radar_alerts.append(
+                    f"[AUTO-PAPER CAP SNIPER - {sym}] Cicilan {tr_idx}/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} | Avg {fmt_price(existing['avg_entry_price'])}."
+                )
+                added += 1
+        else:
+            avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
+            req_usd = round(avail_cash * (alloc_frac / float(max_tranches)) / float(max(1, len(targets))), 2)
+            if req_usd < 25.0 or avail_cash < req_usd * fee_mult:
+                continue
+            pos_id = f"{today_str}-{sym}-CAP"
+            exec_res = execute_paper_buy(
+                paper_wallet,
+                today,
+                sym,
+                px,
+                req_usd,
+                "BUY_CAP_SNIPER_T1",
+                note=f"#6A Cap Sniper Cicilan 1/{max_tranches} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH)",
+                config=config,
+                trade_id=f"{pos_id}:CAP_T1",
+            )
+            if exec_res:
+                positions.append(
+                    {
+                        "id": pos_id,
+                        "symbol": sym,
+                        "date_added": today_str,
+                        "status": "PAPER_TRACKED",
+                        "strategy_sleeve": "CAP_SNIPER",
+                        "reference_spot_price": round(px, 6),
+                        "avg_entry_price": round(px, 6),
+                        "high_since_entry": round(px, 6),
+                        "remaining_qty": round(float(exec_res["qty"]), 8),
+                        "invested_usd": round(req_usd, 2),
+                        "cost_basis_remaining_usd": round(req_usd, 2),
+                        "sim_budget_usd": round(req_usd * max_tranches, 2),
+                        "sim_alloc_pct": round((alloc_frac / float(max_tranches)) * 100.0, 1),
+                        "cut_loss": None,
+                        "tp1": None,
+                        "tp2": None,
+                        "macro_trail_pct": trail_pct,
+                        "cap_recovered": False,
+                        "cap_tranches_filled": 1,
+                        "cap_last_tranche_date": today_str,
+                        "tranches_filled": [1],
+                        "pyramided": False,
+                        "thesis": f"#6A Macro Capitulation Sniper 1/{max_tranches} @ {fmt_price(px)} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH, Macro Trail -{trail_pct*100:.0f}%).",
+                    }
+                )
+                radar_alerts.append(
+                    f"[AUTO-PAPER CAP SNIPER - {sym}] Terbuka otomatis Cicilan 1/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} (Macro Trail -{trail_pct*100:.0f}%)."
+                )
+                added += 1
+    return added
 
 
 def auto_register_daily_paper_picks(
@@ -10537,7 +10693,59 @@ def run_scan(
                 )
             else:
                 eff_rm_cap = cfg_rm_cap
+            btc_kl_cap = None
+            try:
+                btc_kl_cap = (klines_bt_map or {}).get("BTC")
+            except Exception:
+                btc_kl_cap = None
+            if not btc_kl_cap:
+                try:
+                    btc_kl_cap, _ = fetch_binance_klines("BTCUSDT", "1d", 760, cache_store, warnings)
+                except Exception:
+                    btc_kl_cap = []
+            macro_cap_sniper = evaluate_macro_capitulation_sniper(
+                btc_kl_cap,
+                config=config,
+                btc_above_ema50=(
+                    bool(float(btc["price"]) > float(btc["ema50"]))
+                    if (btc and btc.get("price") and btc.get("ema50"))
+                    else None
+                ),
+            )
+            if auto_paper_enabled and macro_cap_sniper.get("triggered"):
+                cap_added = auto_register_cap_sniper_paper_pick(
+                    today,
+                    macro_cap_sniper,
+                    watchlist,
+                    paper_wallet,
+                    assets_by_sym,
+                    config,
+                    radar_alerts,
+                )
+                if cap_added > 0:
+                    state_changed = True
+                    watchlist["last_updated"] = now_str
+                    save_json(WATCHLIST_PATH, watchlist)
+                    save_json(PAPER_WALLET_PATH, paper_wallet)
+                    audited_positions, _, _, _ = evaluate_portfolio(
+                        today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
+                    )
+                    paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
+
             eff_fx_idr = float(rm_rec.get("usd_to_idr") or config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"]))
+            rm_w_now = (rm_sync_res.get("wallet") if isinstance(rm_sync_res, dict) else None) or {}
+            rm_free_cash_usd: float | None = None
+            rm_held_syms: set[str] | None = None
+            if rm_rec.get("configured") and isinstance(rm_w_now, dict):
+                rm_free_cash_usd = round(
+                    float(rm_w_now.get("usdt_free") or 0.0) + (float(rm_w_now.get("idr_free") or 0.0) / max(1.0, eff_fx_idr)),
+                    2,
+                )
+                rm_held_syms = {
+                    str(h.get("symbol") or "").upper()
+                    for h in (rm_w_now.get("holdings") or [])
+                    if h.get("symbol") and float(h.get("value_usd") or 0.0) >= 1.0
+                }
             real_money_tickets = ops_analytics.build_real_money_order_tickets(
                 trend_candidates=trend_top3,
                 mom_candidates=mom_top2,
@@ -10548,6 +10756,9 @@ def run_scan(
                 adaptive_small_cap=adaptive_sc,
                 unsupported_symbols=tko_unsupp_syms,
                 supported_idr_symbols=tko_supp_idr_syms,
+                cap_sniper=macro_cap_sniper,
+                available_cash_usd=rm_free_cash_usd,
+                held_symbols=rm_held_syms,
             )
             if real_money_tickets and rm_rec.get("configured"):
                 buyable_tks = [t for t in real_money_tickets if t.get("tokocrypto_status") != "UNSUPPORTED_USDT"]
@@ -10571,6 +10782,8 @@ def run_scan(
                             sl_part = f" · SL 1D {fmt_price(tk['stop_loss_1d_close'])} (Rp {int(tk.get('stop_loss_1d_close_idr') or 0):,})"
                             if tk.get("emergency_sl_price"):
                                 sl_part += f" · App SL {fmt_price(tk['emergency_sl_price'])} (Rp {int(tk.get('emergency_sl_price_idr') or 0):,})"
+                        elif tk.get("sleeve") == "CAP_SNIPER":
+                            sl_part = " · Macro Trail -22%"
                         tp_part = " · No Fixed TP" if not tk.get("tp1_price") else f" · TP1 {fmt_price(tk['tp1_price'])}"
                         tko_lines.append(
                             f"• <b>{pair_txt}</b>{sub_tag} {tk['alloc_pct']}%{nom_s} · Entry {ent_s}{sl_part}{tp_part} [{tk['tokocrypto_status']}]"
@@ -10585,25 +10798,6 @@ def run_scan(
                 assets, held_symbols=held_syms, max_dist_pct=5.0, min_er=0.25, top_n=5
             )
             macro_countdown = ops_analytics.get_upcoming_macro_countdown(BASE_DIR, today=today, limit=3)
-            btc_kl_cap = None
-            try:
-                btc_kl_cap = (klines_bt_map or {}).get("BTC")
-            except Exception:
-                btc_kl_cap = None
-            if not btc_kl_cap:
-                try:
-                    btc_kl_cap, _ = fetch_binance_klines("BTCUSDT", "1d", 760, cache_store, warnings)
-                except Exception:
-                    btc_kl_cap = []
-            macro_cap_sniper = evaluate_macro_capitulation_sniper(
-                btc_kl_cap,
-                config=config,
-                btc_above_ema50=(
-                    bool(float(btc["price"]) > float(btc["ema50"]))
-                    if (btc and btc.get("price") and btc.get("ema50"))
-                    else None
-                ),
-            )
             cap_tg_line = f"\n🎯 <b>Cap Sniper (-55% ATH):</b> {macro_cap_sniper['action_label']}\n💼 <b>Panduan Kas DCA:</b> {macro_cap_sniper['dca_cash_guidance']}"
             real_money_tg_line = (real_money_tg_line + cap_tg_line).strip()
         except Exception as exc:
