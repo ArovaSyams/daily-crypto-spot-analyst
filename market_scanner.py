@@ -6399,6 +6399,10 @@ def _record_trade_post_mortem(
     total_realized = round(float(pos.get("realized_pnl_usd") or 0.0), 2)
     if exit_action == "SELL_TP2_FINAL":
         outcome = "FULL_WIN_TP2"
+    elif exit_action == "SELL_CHANDELIER_TRAILING":
+        outcome = "CHANDELIER_PROFIT_WIN"
+    elif exit_action == "SELL_CAP_SNIPER_TRAIL":
+        outcome = "CAP_SNIPER_PROFIT_WIN"
     elif exit_action == "SELL_TRAILING_PROFIT_RUNNER":
         outcome = "TRAILING_PROFIT_LOCK_WIN"
     elif exit_action == "SELL_BREAKEVEN_RUNNER":

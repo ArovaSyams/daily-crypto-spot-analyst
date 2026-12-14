@@ -6124,6 +6124,35 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn('"high10_prev": dc_info.get("high10_prev")', src_ms)
         self.assertIn('("Don16_Ch3.5", 16, 3.5)', src_ms)
 
+    def test_v12131_bug_bounty_round3_three_fixes(self):
+        """Regression test for Round-3 bug bounty fixes:
+        1. web_dashboard JS renderTickets tracks remCash across tickets and suppresses copy button below min.
+        2. _record_trade_post_mortem classifies SELL_CHANDELIER_TRAILING & SELL_CAP_SNIPER_TRAIL as wins (not TIME_STOP_ROTATION).
+        3. discover_candidates enforces tokocrypto_excluded_symbols even when tokocrypto_supported is provided.
+        """
+        import discover_candidates as dc
+        import web_dashboard as wd
+
+        # 1. JS renderTickets remCash & belowMinClamped guard
+        src_wd = Path(wd.__file__).read_text(encoding="utf-8")
+        self.assertIn("let remCash =", src_wd)
+        self.assertIn("remCash = Math.max(0.0, remCash - buyUsd)", src_wd)
+        self.assertIn("buyUsd > 0 && !belowMinClamped", src_wd)
+
+        # 2. _record_trade_post_mortem outcome labels
+        pos_ch = {"id": "p1", "symbol": "SOL", "date_added": "2026-01-01", "avg_entry_price": 100.0, "realized_pnl_usd": 250.0}
+        ms._record_trade_post_mortem(date(2026, 2, 1), pos_ch, "SELL_CHANDELIER_TRAILING", 150.0, 250.0)
+        self.assertEqual(pos_ch["post_mortem"]["outcome_vs_expectation"], "CHANDELIER_PROFIT_WIN")
+
+        pos_cap = {"id": "p2", "symbol": "BTC", "date_added": "2026-12-14", "avg_entry_price": 47000.0, "realized_pnl_usd": 300.0}
+        ms._record_trade_post_mortem(date(2027, 6, 1), pos_cap, "SELL_CAP_SNIPER_TRAIL", 70000.0, 300.0)
+        self.assertEqual(pos_cap["post_mortem"]["outcome_vs_expectation"], "CAP_SNIPER_PROFIT_WIN")
+
+        # 3. discover_candidates respects tokocrypto_excluded_symbols even when symbol is in tokocrypto_supported
+        src_dc = Path(dc.__file__).read_text(encoding="utf-8")
+        self.assertIn('excluded_tko = {str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"])}', src_dc)
+        self.assertIn("(sym not in excluded_tko)", src_dc)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2360,6 +2360,7 @@ function renderTickets() {{
     return;
   }}
 
+  let remCash = (DATA.free_cash_usd !== null && DATA.free_cash_usd !== undefined) ? Math.max(0.0, Number(DATA.free_cash_usd)) : null;
   const rows = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
@@ -2371,10 +2372,32 @@ function renderTickets() {{
     const isHeld = String(t.tokocrypto_status || '') === 'ALREADY_HELD';
     const isLiveCap = Math.abs(cap - DATA.default_capital_usd) < 0.02;
     let buyUsd = isHeld ? 0.0 : adp.buyUsd;
+    let dispPct = isHeld ? 0.0 : adp.effPct;
     let cashClamped = false;
-    if (!isHeld && isLiveCap && DATA.free_cash_usd !== null && DATA.free_cash_usd !== undefined && buyUsd > Number(DATA.free_cash_usd)) {{
-      buyUsd = Math.max(0.0, Number(DATA.free_cash_usd));
+    let belowMinClamped = false;
+    let stChip = isHeld ? '<span class="chip chip-amber">🔒 Sudah Di-Hold</span>' : adp.statusChip;
+    if (!isHeld && isLiveCap && remCash !== null && buyUsd > remCash) {{
+      const cappedUsd = Math.max(0.0, remCash);
+      const cappedIdr = Math.round(cappedUsd * fx);
       cashClamped = true;
+      if (hasIdr && cappedIdr < 20000) {{
+        buyUsd = 0.0;
+        dispPct = 0.0;
+        belowMinClamped = true;
+        stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; Rp 20rb</span>';
+      }} else if (!hasIdr && cappedUsd < 5.0) {{
+        buyUsd = 0.0;
+        dispPct = 0.0;
+        belowMinClamped = true;
+        stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; $5</span>';
+      }} else {{
+        buyUsd = cappedUsd;
+        dispPct = cap > 0 ? ((buyUsd / cap) * 100.0) : 0.0;
+        stChip += ' <span class="chip chip-amber">Kas Bebas</span>';
+      }}
+    }}
+    if (!isHeld && isLiveCap && remCash !== null && buyUsd > 0 && !belowMinClamped) {{
+      remCash = Math.max(0.0, remCash - buyUsd);
     }}
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
@@ -2387,17 +2410,11 @@ function renderTickets() {{
     const slCell = sl1d
       ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
       : (t.sleeve === 'CAP_SNIPER' ? '<span class="chip chip-purple">Macro Trail -22%</span>' : '—');
-    let stChip = isHeld ? '<span class="chip chip-amber">🔒 Sudah Di-Hold</span>' : adp.statusChip;
-    if (cashClamped) {{
-      if (hasIdr && buyIdr < 20000) stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; Rp 20rb</span>';
-      else if (!hasIdr && buyUsd < 5.0) stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; $5</span>';
-      else stChip += ' <span class="chip chip-amber">Kas Bebas</span>';
-    }}
     const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : (t.sleeve === 'CAP_SNIPER' ? ' | Macro Trail -22%' : '')}} | No Fixed TP`;
-    const actionBtn = buyUsd > 0
+    const actionBtn = buyUsd > 0 && !belowMinClamped
       ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
       : `<span class="card-sub">—</span>`;
-    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{isHeld ? '0.0' : adp.effPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
+    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{dispPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
   }}).join('');
   box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli (USD / IDR)</th><th>Qty</th><th>Entry ($ / Rp)</th><th>SL 1D-Close &amp; App (-5%)</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>${{guideHtml}}`;
 }}

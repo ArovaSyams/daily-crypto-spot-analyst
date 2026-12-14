@@ -606,7 +606,8 @@ def apply_auto_universe_update(
                 skipped_low_score.append({"symbol": sym, "rank": rk, "score": sc, "ev": ev, "reason": "max_universe_size"})
                 continue
 
-            tko_ok = bool(sym in tokocrypto_supported) if tokocrypto_supported is not None else (sym != "ZEC")
+            excluded_tko = {str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"])}
+            tko_ok = (sym not in excluded_tko) and (bool(sym in tokocrypto_supported) if tokocrypto_supported is not None else True)
             if not tko_ok and bool(cfg.get("tokocrypto_only_universe", True)):
                 skipped_low_score.append({"symbol": sym, "rank": rk, "score": sc, "ev": ev, "reason": "not_listed_tokocrypto_indonesia"})
                 continue
