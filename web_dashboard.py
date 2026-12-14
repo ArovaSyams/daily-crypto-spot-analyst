@@ -804,7 +804,7 @@ def generate_web_dashboard(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta http-equiv="refresh" content="300" />
+<meta name="color-scheme" content="dark" />
 <title>Quant Science v{ver_str} — Glass Spot Terminal</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -829,6 +829,8 @@ def generate_web_dashboard(
   * {{ box-sizing: border-box; }}
   html, body {{
     margin: 0; padding: 0; min-height: 100vh;
+    color-scheme: dark;
+    background-color: #04080a;
     background:
       radial-gradient(circle at 8% 12%, rgba(20, 184, 166, 0.24), transparent 34%),
       radial-gradient(circle at 82% 18%, rgba(16, 185, 129, 0.14), transparent 38%),
