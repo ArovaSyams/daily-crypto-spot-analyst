@@ -116,6 +116,11 @@ def generate_web_dashboard(
         for a in (latest_scan.get("assets") or [])
         if a.get("price")
     }
+    for _ap in (latest_scan.get("audited_positions") or []):
+        _as = str(_ap.get("symbol") or "").upper()
+        _apx = float(_ap.get("live_price") or 0.0)
+        if _as and _apx > 0.0 and _as not in live_prices:
+            live_prices[_as] = _apx
     if live_price_overrides:
         for k_s, v_p in live_price_overrides.items():
             if v_p and float(v_p) > 0.0:
@@ -123,6 +128,21 @@ def generate_web_dashboard(
     open_positions = [
         p for p in (watchlist.get("positions") or []) if p.get("status") in open_statuses and not p.get("closed_at")
     ]
+    _missing_open_syms = {
+        str(p.get("symbol") or "").upper()
+        for p in open_positions
+        if str(p.get("symbol") or "").upper() and str(p.get("symbol") or "").upper() not in live_prices
+    }
+    if _missing_open_syms and root == BASE_DIR:
+        try:
+            import tokocrypto_sync as _ts_px
+
+            _fetched_px = _ts_px.fetch_live_spot_prices(_missing_open_syms, timeout=5)
+            for _msym, _mpx in (_fetched_px or {}).items():
+                if _mpx and float(_mpx) > 0.0:
+                    live_prices[str(_msym).upper()] = float(_mpx)
+        except Exception:
+            pass
 
     # Portfolio heat estimate
     heat_info = latest_scan.get("portfolio_heat") or {}
@@ -1376,7 +1396,7 @@ def generate_web_dashboard(
               <span class="chip {eh_chip_cls}">{eh_label}</span>
             </div>
             <div class="goal-cols">
-              <div><div class="goal-lbl">MC 1000× Profit</div><div class="goal-num mono pos">{mc_prob}%</div></div>
+              <div><div class="goal-lbl">MC 1000× Profit</div><div class="goal-num mono pos">{mc_prob}</div></div>
               <div style="text-align:right"><div class="goal-lbl">Rolling PF ({eh_win_trades}T)</div><div class="goal-num mono">{eh_pf_txt}</div></div>
             </div>
           </div>

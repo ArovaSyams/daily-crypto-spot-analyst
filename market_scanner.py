@@ -10036,6 +10036,42 @@ def run_scan(
     mom_keep_syms, mom_ranked_all = evaluate_momentum_rotation_candidates(assets, macro_status, config=config)
     mom_rebal_due = bool(today.weekday() == 0 or macro_status.get("btc_above_ema50") is False or macro_status.get("btc_risk_off"))
     has_h0_macro = any(int(ev.get("days_until", 99)) == 0 for ev in (macro_status.get("upcoming_events") or []))
+    # Ensure any legacy open position whose symbol left UNIVERSE (e.g. ZEC) still gets live 1D price/SL/Chandelier evaluation
+    _open_st_chk = {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}
+    for _p_leg in watchlist.get("positions", []):
+        if _p_leg.get("status") not in _open_st_chk or _p_leg.get("closed_at"):
+            continue
+        _s_leg = str(_p_leg.get("symbol") or "").upper().strip()
+        if not _s_leg or _s_leg in assets_by_sym:
+            continue
+        try:
+            _k_leg, _ = fetch_binance_klines(f"{_s_leg}USDT", "1d", 40, cache_store, warnings)
+            if _k_leg:
+                _cl_leg = _k_leg[:-1] if len(_k_leg) > 20 else _k_leg
+                _hi_l = [float(c["high"]) for c in _cl_leg]
+                _lo_l = [float(c["low"]) for c in _cl_leg]
+                _c_l = [float(c["close"]) for c in _cl_leg]
+                _atr_l = calc_atr(_hi_l[-20:], _lo_l[-20:], _c_l[-20:], 14)
+                _dc_l = calc_donchian_chandelier(
+                    _cl_leg,
+                    atr_14=_atr_l,
+                    donchian_days=int(config.get("trend_donchian_days", DEFAULT_CONFIG["trend_donchian_days"])),
+                    chandelier_days=int(config.get("trend_chandelier_days", DEFAULT_CONFIG["trend_chandelier_days"])),
+                    atr_mult=float(config.get("trend_chandelier_atr_mult", DEFAULT_CONFIG["trend_chandelier_atr_mult"])),
+                )
+                assets_by_sym[_s_leg] = {
+                    "symbol": _s_leg,
+                    "price": float(_k_leg[-1]["close"]),
+                    "closed_1d_close": float(_cl_leg[-1]["close"]),
+                    "low_24h": float(_k_leg[-1]["low"]),
+                    "high_24h": float(_k_leg[-1]["high"]),
+                    "atr_14": round(_atr_l, 4) if _atr_l is not None else None,
+                    "chandelier_stop_price": _dc_l.get("chandelier_stop_price"),
+                    "bullish_divergence": False,
+                }
+        except Exception:
+            pass
+
     audited_positions, radar_alerts, cooldown_symbols, state_changed = evaluate_portfolio(
         today,
         watchlist,
