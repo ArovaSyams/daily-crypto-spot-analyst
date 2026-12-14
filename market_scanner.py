@@ -4501,15 +4501,18 @@ def _compute_active_heat_and_sectors(
             alloc_p = (float(p["sim_budget_usd"]) / init_cap) * 100.0
         entry_p = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
         sl_p = float(p.get("cut_loss") or 0.0)
+        slv_h = str(p.get("strategy_sleeve") or "DIP_REVERSION").upper()
         if alloc_p is not None and entry_p > 0.0 and sl_p > 0.0:
             if sl_p >= entry_p:
                 pos_risk = 0.0
             else:
                 pos_risk = min(4.0, max(0.25, ((entry_p - sl_p) / entry_p) * float(alloc_p)))
+        elif slv_h == "CAP_SNIPER":
+            pos_risk = 0.0
         else:
             pos_risk = 1.5
         heat_used += pos_risk
-        if str(p.get("strategy_sleeve") or "DIP_REVERSION").upper() == "TREND_BREAKOUT":
+        if slv_h in {"TREND_BREAKOUT", "MOM_ROTATION", "CAP_SNIPER"}:
             trend_heat_used += pos_risk
         else:
             dip_heat_used += pos_risk
@@ -6711,7 +6714,7 @@ def evaluate_portfolio(
             avg_cs = float(pos.get("avg_entry_price") or ref_price or 0.0)
             ema200_cs = live.get("ema200_1d")
             trail_cs = float(pos.get("macro_trail_pct") or cfg.get("cap_sniper_trail_pct", DEFAULT_CONFIG["cap_sniper_trail_pct"]))
-            if avg_cs > 0.0 and (ema200_cs is None or float(closed_1d) > float(ema200_cs)) and float(closed_1d) >= avg_cs * 1.25:
+            if avg_cs > 0.0 and ema200_cs is not None and float(closed_1d) > float(ema200_cs) and float(closed_1d) >= avg_cs * 1.25:
                 if not pos.get("cap_recovered"):
                     pos["cap_recovered"] = True
                     state_changed = True
@@ -9653,12 +9656,14 @@ def _format_telegram_html(
             fl_ico = "🟢" if round(fl_pct, 2) >= 0.0 else "🔴"
 
             slv_raw = str(pos.get("strategy_sleeve") or "DIP_REVERSION").upper()
-            is_trend_p = slv_raw in {"TREND_BREAKOUT", "MOM_ROTATION"}
+            is_trend_p = slv_raw in {"TREND_BREAKOUT", "MOM_ROTATION", "CAP_SNIPER"}
             tranches = pos.get("tranches_filled") or [1]
             if slv_raw == "TREND_BREAKOUT":
                 tr_tag = "TREND•PYR" if pos.get("pyramided") else "TREND"
             elif slv_raw == "MOM_ROTATION":
                 tr_tag = "MOM-ROT"
+            elif slv_raw == "CAP_SNIPER":
+                tr_tag = f"CAP {len(tranches)}/3"
             else:
                 tr_tag = f"DIP T{len(tranches)}/3"
             if pos.get("tp1_partial_executed") or pos.get("status") == "TP1_HIT":
@@ -9685,9 +9690,11 @@ def _format_telegram_html(
                 detail_parts.append(f"Harga <code>{e(fmt_price(float(avg_p)))}</code>→<b>{e(fmt_price(float(live_p)))}</b>")
             if sl_p:
                 sl_f = float(sl_p)
-                sl_lbl = "Chandelier" if is_trend_p else "SL"
+                sl_lbl = "Macro Trail" if slv_raw == "CAP_SNIPER" else ("Chandelier" if is_trend_p else "SL")
                 sl_d = f" ({((sl_f - float(live_p)) / float(live_p) * 100.0):+.1f}%)" if live_p else ""
                 detail_parts.append(f"{sl_lbl} <code>{e(fmt_price(sl_f))}</code>{e(sl_d)}")
+            elif slv_raw == "CAP_SNIPER":
+                detail_parts.append("Macro Trail <code>-22%</code> (<i>Aktif &gt; EMA200</i>)")
             if is_trend_p:
                 detail_parts.append("Runner <i>Uncapped</i>")
             elif tp1_p and not pos.get("tp1_partial_executed"):
@@ -10732,12 +10739,12 @@ def run_scan(
                 if cap_added > 0:
                     state_changed = True
                     watchlist["last_updated"] = now_str
-                    save_json(WATCHLIST_PATH, watchlist)
-                    save_json(PAPER_WALLET_PATH, paper_wallet)
                     audited_positions, _, _, _ = evaluate_portfolio(
                         today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
                     )
                     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
+                    save_json(WATCHLIST_PATH, watchlist)
+                    save_json(PAPER_WALLET_PATH, paper_wallet)
 
             eff_fx_idr = float(rm_rec.get("usd_to_idr") or config.get("usd_to_idr_rate", DEFAULT_CONFIG["usd_to_idr_rate"]))
             rm_w_now = (rm_sync_res.get("wallet") if isinstance(rm_sync_res, dict) else None) or {}
@@ -13253,17 +13260,25 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     targets = {str(p.get("symbol") or "").upper() for p in open_positions if p.get("symbol")}
     targets.add("BTC")
 
+    cap_syms_mon = {
+        str(p.get("symbol") or "").upper()
+        for p in open_positions
+        if str(p.get("strategy_sleeve") or "").upper() == "CAP_SNIPER"
+    }
+
     def _fetch_mini(sym: str) -> tuple[str, dict[str, Any]]:
         bsym = (univ_by_sym.get(sym) or {}).get("binance_symbol") or f"{sym}USDT"
-        k1d, _ = fetch_binance_klines(bsym, "1d", 40, cache_store, warnings)
+        need_bars = 220 if (sym == "BTC" or sym in cap_syms_mon) else 40
+        k1d, _ = fetch_binance_klines(bsym, "1d", need_bars, cache_store, warnings)
         ob = fetch_orderbook_metrics(bsym) if sym != "BTC" else {}
         if not k1d:
-            return sym, {"symbol": sym, "price": None, "closed_1d_close": None, "low_24h": None, "atr_14": None, "orderbook": ob}
+            return sym, {"symbol": sym, "price": None, "closed_1d_close": None, "low_24h": None, "atr_14": None, "ema200_1d": None, "orderbook": ob}
         closed = k1d[:-1] if len(k1d) > 20 else k1d
         highs = [float(c["high"]) for c in closed]
         lows = [float(c["low"]) for c in closed]
         closes = [float(c["close"]) for c in closed]
         atr_v = calc_atr(highs[-20:], lows[-20:], closes[-20:], 14)
+        ema200_v = calc_ema(closes, 200) if len(closes) >= 200 else None
         prev_low20 = min(lows[-21:-1]) if len(lows) >= 21 else (min(lows) if lows else None)
         ret1d = ((closes[-1] - closes[-2]) / closes[-2]) if len(closes) >= 2 and closes[-2] > 0 else 0.0
         dc_info = calc_donchian_chandelier(
@@ -13285,6 +13300,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
             if float(closed[-1]["close"]) > 0.0
             else 0.0,
             "atr_14": round(atr_v, 4) if atr_v is not None else None,
+            "ema200_1d": round(ema200_v, 4) if ema200_v is not None else None,
             "chandelier_stop_price": dc_info.get("chandelier_stop_price"),
             "orderbook": ob,
             "bullish_divergence": False,

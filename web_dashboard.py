@@ -827,6 +827,7 @@ def generate_web_dashboard(
         "supported_idr_symbols": latest_scan.get("tokocrypto_supported_idr_symbols") or [],
         "near_radar": (near_bo or [])[:3],
         "default_capital_usd": round(rm_ticket_cap, 2),
+        "free_cash_usd": round(float(real_wallet.get("usdt_free") or 0.0) + (float(real_wallet.get("idr_free") or 0.0) / max(1.0, fx_idr)), 2) if rm_configured else None,
         "usd_to_idr": round(fx_idr, 2),
         "fx_source": fx_source,
         "max_slots": max_slots_cfg,
@@ -2361,7 +2362,13 @@ function renderTickets() {{
     const pairSub = hasIdr ? '<span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span> <span class="card-sub">/USDT</span>' : '<span class="card-sub">USDT only</span>';
     const adp = calcAdaptiveAlloc(cap, basePct, frac, idx, symU, adaptOn, {{ substituted_from: t.substituted_from, replaced_by: t.replaced_by, has_idr: hasIdr, fx }});
     const isHeld = String(t.tokocrypto_status || '') === 'ALREADY_HELD';
-    const buyUsd = isHeld ? 0.0 : adp.buyUsd;
+    const isLiveCap = Math.abs(cap - DATA.default_capital_usd) < 0.02;
+    let buyUsd = isHeld ? 0.0 : adp.buyUsd;
+    let cashClamped = false;
+    if (!isHeld && isLiveCap && DATA.free_cash_usd !== null && DATA.free_cash_usd !== undefined && buyUsd > Number(DATA.free_cash_usd)) {{
+      buyUsd = Math.max(0.0, Number(DATA.free_cash_usd));
+      cashClamped = true;
+    }}
     const buyIdr = Math.round(buyUsd * fx);
     const qty = buyUsd > 0 && t.entry_limit_price > 0 ? (buyUsd / t.entry_limit_price).toFixed(5) : '0.00000';
     const entIdr = t.entry_limit_price > 0 ? Math.round(t.entry_limit_price * fx) : 0;
@@ -2373,7 +2380,12 @@ function renderTickets() {{
     const slCell = sl1d
       ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
       : (t.sleeve === 'CAP_SNIPER' ? '<span class="chip chip-purple">Macro Trail -22%</span>' : '—');
-    const stChip = isHeld ? '<span class="chip chip-amber">🔒 Sudah Di-Hold</span>' : adp.statusChip;
+    let stChip = isHeld ? '<span class="chip chip-amber">🔒 Sudah Di-Hold</span>' : adp.statusChip;
+    if (cashClamped) {{
+      if (hasIdr && buyIdr < 20000) stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; Rp 20rb</span>';
+      else if (!hasIdr && buyUsd < 5.0) stChip = '<span class="chip chip-red">⚠️ Kas Bebas &lt; $5</span>';
+      else stChip += ' <span class="chip chip-amber">Kas Bebas</span>';
+    }}
     const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : (t.sleeve === 'CAP_SNIPER' ? ' | Macro Trail -22%' : '')}} | No Fixed TP`;
     const actionBtn = buyUsd > 0
       ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`

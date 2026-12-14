@@ -280,7 +280,7 @@ def render_dashboard_png(
         for pos in shown:
             sym = str(pos.get("symbol") or "?")
             slv_u = str(pos.get("strategy_sleeve") or "").upper()
-            slv = "TREND" if slv_u == "TREND_BREAKOUT" else ("MOM" if slv_u == "MOM_ROTATION" else "DIP")
+            slv = "TREND" if slv_u == "TREND_BREAKOUT" else ("MOM" if slv_u == "MOM_ROTATION" else ("CAP" if slv_u == "CAP_SNIPER" else "DIP"))
             p_cost = float(pos.get("cost_basis_remaining_usd") or pos.get("invested_usd") or 0.0)
             p_pnl = float(pos.get("unrealized_pnl_usd") or 0.0)
             p_val = float(pos.get("unrealized_value_usd") if pos.get("unrealized_value_usd") is not None else (p_cost + p_pnl))
@@ -304,8 +304,8 @@ def render_dashboard_png(
             fill_x = bx0 + int((bx1 - bx0) * ratio)
             draw.rounded_rectangle((bx0, by0, fill_x, by1), radius=6, fill=p_col)
             draw.ellipse((fill_x - 7, by0 - 2, fill_x + 7, by1 + 2), fill=TEXT_PRI, outline=p_col, width=2)
-            draw.text((bx0, by1 + 4), "SL", font=f_xs, fill=RED)
-            draw.text((bx1 - 56, by1 + 4), "RUNNER" if slv == "TREND" else "TP1", font=f_xs, fill=GREEN)
+            draw.text((bx0, by1 + 4), "TRAIL" if slv == "CAP" else "SL", font=f_xs, fill=RED)
+            draw.text((bx1 - 56, by1 + 4), "RUNNER" if slv in {"TREND", "CAP"} else "TP1", font=f_xs, fill=GREEN)
             row_y += row_h
 
     # ── 5. BOTTOM BANNER: MARKET COMPASS & DAILY DECISION (y: 1204 .. 1416) ──
