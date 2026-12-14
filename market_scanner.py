@@ -10719,7 +10719,7 @@ def run_scan(
                     else None
                 ),
             )
-            if auto_paper_enabled and macro_cap_sniper.get("triggered"):
+            if (not dry_run) and use_auto_paper and macro_cap_sniper.get("triggered"):
                 cap_added = auto_register_cap_sniper_paper_pick(
                     today,
                     macro_cap_sniper,
