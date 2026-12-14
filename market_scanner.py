@@ -9960,6 +9960,8 @@ def dispatch_notifications(
         for a in radar_alerts
         if "[STATE TRANSITION" in a
         or "[CHANDELIER TRAIL" in a
+        or "[CAP SNIPER TRAIL" in a
+        or "[AUTO-PAPER CAP SNIPER" in a
         or "[TRAILING STOP LOCK" in a
         or "[AUTO-PAPER REGISTER" in a
         or "[PAPER SIM DCA" in a
@@ -13386,7 +13388,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
         for a in radar_alerts
         if any(
             tag in a
-            for tag in ("[STATE TRANSITION", "[TRAILING STOP LOCK", "[PAPER SIM DCA", "[WICK WARNING", "[TIME-STOP", "[TIME-STAGNATION INFO")
+            for tag in ("[STATE TRANSITION", "[CHANDELIER TRAIL", "[CAP SNIPER TRAIL", "[AUTO-PAPER CAP SNIPER", "[TRAILING STOP LOCK", "[PAPER SIM DCA", "[WICK WARNING", "[TIME-STOP", "[TIME-STAGNATION INFO")
         )
     ]
 
