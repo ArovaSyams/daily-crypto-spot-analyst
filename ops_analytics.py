@@ -265,7 +265,7 @@ def compute_adaptive_small_cap_allocation(
     elif stage == 2:
         stage_label = "Smart 6-Slot Hybrid ($100–$500 · _IDR + _USDT ≤ 26%)"
     else:
-        stage_label = "Full 6-Slot v12.13.0 (> $500 · Vol-Target 6%–26%)"
+        stage_label = "Full 6-Slot v12.13.1 (> $500 · Vol-Target 6%–26%)"
 
     raw_eff = max(0.0, float(base_alloc_pct))
     raw_buy_usd = cap * (raw_eff / 100.0) * float(t1_frac)

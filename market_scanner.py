@@ -4787,6 +4787,11 @@ def apply_portfolio_correlation_and_heat(
     for a in assets:
         a["hrp_weight_pct"] = hrp_weights.get(a["symbol"])
 
+    eff_max_slots = (
+        int(cfg.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"]))
+        + (int(cfg.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"])) if cfg.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"]) else 0)
+        + int(cfg.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"]))
+    )
     return {
         "current_heat_pct": round(heat_used, 2),
         "trend_heat_pct": heat_snap["trend_heat_pct"],
@@ -4799,7 +4804,7 @@ def apply_portfolio_correlation_and_heat(
         "heat_capped": heat_snap["heat_capped"],
         "dip_heat_capped": heat_snap["dip_heat_capped"],
         "active_symbols": active_syms,
-        "max_active_positions": int(cfg.get("max_active_paper_positions", DEFAULT_CONFIG["max_active_paper_positions"])),
+        "max_active_positions": max(1, eff_max_slots),
         "systemic_absorption_r2": systemic_r2,
         "high_systemic_coupling": high_systemic_coupling,
         "sector_counts": sector_counts,
@@ -9107,7 +9112,7 @@ def auto_register_daily_paper_picks(
         unlock_date, unlock_note = auto_populate_unlock_metadata(cand, today)
         rel_report = f"reports/{today_str}_{sym}_TREND_AUTO.md"
         thesis = (
-            f"Auto-Sim Dual-Engine v{SCANNER_VERSION} TREND_BREAKOUT: Donchian16D +{cand.get('donchian_breakout_pct')}% | "
+            f"Auto-Sim Quant Science v{SCANNER_VERSION} TREND_BREAKOUT: Donchian16D +{cand.get('donchian_breakout_pct')}% | "
             f"Chandelier SL {fmt_price(ch_sl)} | CMF20 {cand.get('cmf_20d')} | AR-CHL {cand.get('ar_spread_21d_bps')}bps | "
             f"{cand.get('shariah_tier')}"
         )
@@ -9417,6 +9422,7 @@ def _format_telegram_html(
     macro_countdown: list[dict[str, Any]] | None = None,
     real_money_line: str = "",
     unsupported_symbols: set[str] | None = None,
+    macro_cap_sniper: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Build visual Rich-Card HTML (blockquotes, sparkline, gauges, SL->TP1 bars) & plain-text Telegram briefing."""
     e = html.escape
@@ -9509,11 +9515,11 @@ def _format_telegram_html(
         h_cur = float(heat.get("current_heat_pct") or 0.0)
         h_max = float(heat.get("max_heat_pct") or 10.0)
         h_ratio = (h_cur / h_max * 100.0) if h_max > 0.0 else 0.0
-        max_slots = int(heat.get("max_active_positions") or 8)
+        max_slots = int(heat.get("max_active_positions") or 6)
         iso_str = ""
-        if heat.get("isolated_sleeve_heat") and heat.get("dip_heat_pct") is not None:
+        if heat.get("isolated_sleeve_heat") and float(heat.get("dip_heat_pct") or 0.0) > 0.0:
             iso_str = f" (Dip Iso <code>{float(heat['dip_heat_pct']):.2f}%/{float(heat.get('dip_max_heat_pct') or 3.0):.1f}%</code>)"
-        cb_str = " • ⚠️ <b>DD Breaker 0.5x</b>" if heat.get("circuit_breaker_active") else ""
+        cb_str = " • ⚠️ <b>EqCurve EMA20 0.65×</b>" if heat.get("circuit_breaker_active") else ""
         wallet_card.append(
             f"🛡️ <b>Risiko:</b> Heat <code>{_tg_gauge_bar(h_ratio, 6)}</code> <code>{h_cur:.2f}%/{h_max:.1f}%</code>{iso_str} • Slot <code>{len(active_pos)}/{max_slots}</code>{cb_str}"
         )
@@ -9536,7 +9542,7 @@ def _format_telegram_html(
         if (macro_status or {}).get("btc_above_ema50") is True:
             b_ema_s = " • <code>BTC &gt; EMA50</code> ✅"
         elif (macro_status or {}).get("btc_above_ema50") is False:
-            b_ema_s = " • <code>BTC &lt; EMA50</code> ⚠️ (Dip Pause)"
+            b_ema_s = " • <code>BTC &lt; EMA50</code> ⚠️ (War-Chest Bear)"
         fng_s = ""
         if isinstance(fng, dict) and fng.get("value") is not None:
             fng_s = f" • F&amp;G <code>{e(str(fng['value']))}</code> (<i>{e(str(fng.get('classification') or ''))}</i>)"
@@ -9545,9 +9551,9 @@ def _format_telegram_html(
 
     if not is_intraday_monitor:
         reg_labels = {
-            "NORMAL_SPOT_SCAN": "🟢 NORMAL SPOT — Pasar sehat, kedua mesin seleksi aktif",
+            "NORMAL_SPOT_SCAN": "🟢 NORMAL SPOT — Pasar sehat, Trend Breakout 6-Slot aktif",
             "CAUTIOUS_MACRO_WATCH": "🟡 WASPADA MAKRO — Rilis FOMC/CPI dekat, entry selektif",
-            "OVERHEATED_BULL_PEAK": "🟠 PUNCAK EUFORIA — Dip ditahan, hanya Trend Breakout valid",
+            "OVERHEATED_BULL_PEAK": "🟠 PUNCAK EUFORIA — Seleksi ketat Trend Breakout valid",
             "EXTREME_RISK_OFF": "🔴 EXTREME RISK-OFF — Proteksi modal, tahan entry baru",
             "MACRO_EVENT_BLACKOUT": "🔴 BLACKOUT FOMC/CPI (H-2) — Parkir kas, tunggu volatilitas reda",
         }
@@ -9572,10 +9578,22 @@ def _format_telegram_html(
         sa_active = bool((stand_aside_info or {}).get("active", not (tr_picks or dp_picks)))
         sa_reason = str((stand_aside_info or {}).get("reason") or "").strip()
 
+        cap_trig_tg = bool((macro_cap_sniper or {}).get("triggered"))
+        cap_tgts_tg = [str(s).upper() for s in ((macro_cap_sniper or {}).get("targets") or ["BTC"]) if s]
         tg_lines.append("")
-        if not sa_active and (tr_picks or dp_picks):
-            tg_lines.append("🎯 <b>KEPUTUSAN TRADE HARIAN: SINYAL ENTRY LOLOS GATE</b>")
-            plain_lines.append("KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE")
+        if cap_trig_tg or (not sa_active and (tr_picks or dp_picks)):
+            hdr_dec = "🎯 <b>KEPUTUSAN TRADE HARIAN: #6A CAP SNIPER AKTIF</b>" if (cap_trig_tg and not (tr_picks or dp_picks)) else "🎯 <b>KEPUTUSAN TRADE HARIAN: SINYAL ENTRY LOLOS GATE</b>"
+            tg_lines.append(hdr_dec)
+            plain_lines.append("KEPUTUSAN HARIAN: #6A CAP SNIPER AKTIF" if (cap_trig_tg and not (tr_picks or dp_picks)) else "KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE")
+            if cap_trig_tg:
+                c_dd = (macro_cap_sniper or {}).get("btc_dd_from_ath_pct")
+                c_px = (macro_cap_sniper or {}).get("btc_price")
+                c_dd_s = f" (BTC {float(c_dd):+.1f}% dari ATH 2Y)" if c_dd is not None else ""
+                tg_lines.append(
+                    f"• 🎯 <b>{'+'.join(cap_tgts_tg)}</b> <code>[CAP SNIPER #6A]</code> @ <b>{e(fmt_price(c_px))}</b>\n"
+                    f"  └ Alasan: Kapitulasi Makro{e(c_dd_s)} | Cicilan 1/3 dari 20% kas · Macro Trail <code>-22%</code> (aktif &gt; EMA200 &amp; ≥+25%)"
+                )
+                plain_lines.append(f"- [CAP SNIPER] {'+'.join(cap_tgts_tg)} @ {fmt_price(c_px)}{c_dd_s} | Macro Trail -22%")
             displayed_tr_syms: set[str] = set()
             tr_has_unsupp = False
             for c in tr_picks[:2]:
@@ -9997,6 +10015,7 @@ def dispatch_notifications(
         macro_countdown=macro_countdown,
         real_money_line=real_money_line,
         unsupported_symbols=unsupported_symbols,
+        macro_cap_sniper=macro_cap_sniper,
     )
 
     if tg_token and tg_chat:
@@ -12969,7 +12988,7 @@ def format_portfolio_backtest_markdown(res: dict[str, Any], config: dict[str, An
     if slv_map:
         md_lines.extend([
             "",
-            "### 🚀 Breakdown Dual-Engine Portfolio (`TREND_BREAKOUT` vs `DIP_REVERSION`)",
+            "### 🚀 Breakdown Sleeve Portfolio (`TREND_BREAKOUT` & `#6A CAP_SNIPER`)",
             "| Strategy Sleeve | Trades | Win Rate | Avg Return/Trade | Profit Factor | Total Net PnL |",
             "| :--- | :---: | :---: | :---: | :---: | ---: |",
         ])
@@ -13237,6 +13256,12 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     max_sec_cfg = int(config.get("max_positions_per_sector", 2))
     heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat_cfg)
     heat_info["max_per_sector"] = max_sec_cfg
+    heat_info["max_active_positions"] = max(
+        1,
+        int(config.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"]))
+        + (int(config.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"])) if config.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"]) else 0)
+        + int(config.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"])),
+    )
     if not open_positions:
         empty_summary = summarize_paper_wallet(today, paper_wallet, [])
         guard_res: dict[str, Any] = {"status": "SAFE", "alerts": []}
@@ -13382,6 +13407,12 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
     paper_summary = summarize_paper_wallet(today, paper_wallet, audited_positions)
     heat_info = _compute_active_heat_and_sectors(watchlist, init_cap=init_cap, max_heat=max_heat_cfg)
     heat_info["max_per_sector"] = max_sec_cfg
+    heat_info["max_active_positions"] = max(
+        1,
+        int(config.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"]))
+        + (int(config.get("mom_rotation_max_slots", DEFAULT_CONFIG["mom_rotation_max_slots"])) if config.get("mom_rotation_enabled", DEFAULT_CONFIG["mom_rotation_enabled"]) else 0)
+        + int(config.get("dip_sleeve_max_slots", DEFAULT_CONFIG["dip_sleeve_max_slots"])),
+    )
 
     important = [
         a
