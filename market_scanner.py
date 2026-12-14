@@ -9940,6 +9940,7 @@ def dispatch_notifications(
     macro_countdown: list[dict[str, Any]] | None = None,
     real_money_line: str = "",
     unsupported_symbols: set[str] | None = None,
+    macro_cap_sniper: dict[str, Any] | None = None,
 ) -> None:
     """Optionally push cleanly formatted daily scan summary & virtual allocation alerts to Telegram/Discord."""
     notif = config.get("notifications") or {}
@@ -10011,6 +10012,9 @@ def dispatch_notifications(
                     equity_curve=equity_curve,
                     top3=top3,
                     trend_top3=trend_top3,
+                    macro_cap_sniper=macro_cap_sniper,
+                    ema_span=int(config.get("equity_curve_ema_days", DEFAULT_CONFIG["equity_curve_ema_days"])),
+                    max_slots=int(config.get("trend_sleeve_max_slots", DEFAULT_CONFIG["trend_sleeve_max_slots"])),
                 )
                 if png_bytes:
                     try:
@@ -10997,6 +11001,7 @@ def run_scan(
             macro_countdown=macro_countdown,
             real_money_line=real_money_tg_line,
             unsupported_symbols=tko_unsupp_syms,
+            macro_cap_sniper=macro_cap_sniper,
         )
         paper_wallet["last_notified_net_equity_usd"] = float(
             paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
@@ -12566,19 +12571,19 @@ def run_cpcv_pbo_audit(
     engine_audited = "TREND_BREAKOUT_DONCHIAN_CHANDELIER" if dual_engine_on else "DIP_REVERSION_RSI_TP"
 
     if dual_engine_on:
-        # 8 surrounding Donchian x Chandelier Trend-Breakout parameterizations (plateau & PBO audit)
+        # 8 surrounding Donchian x Chandelier Trend-Breakout parameterizations centered on active Don16_Ch3.5
         strategy_grid: list[tuple[Any, ...]] = [
-            ("Don20_Ch3.0", 20, 3.0),
-            ("Don20_Ch2.5", 20, 2.5),
+            ("Don16_Ch3.5", 16, 3.5),
+            ("Don16_Ch3.0", 16, 3.0),
+            ("Don16_Ch4.0", 16, 4.0),
+            ("Don10_Ch3.5", 10, 3.5),
+            ("Don14_Ch3.5", 14, 3.5),
             ("Don20_Ch3.5", 20, 3.5),
-            ("Don10_Ch3.0", 10, 3.0),
-            ("Don14_Ch3.0", 14, 3.0),
-            ("Don26_Ch3.0", 26, 3.0),
-            ("Don30_Ch3.0", 30, 3.0),
-            ("Don40_Ch3.0", 40, 3.0),
+            ("Don26_Ch3.5", 26, 3.5),
+            ("Don30_Ch3.5", 30, 3.5),
         ]
         hi_cache: dict[int, dict[str, list[float | None]]] = {}
-        for d_len in (10, 14, 20, 26, 30, 40):
+        for d_len in (10, 14, 16, 20, 26, 30):
             m_sym: dict[str, list[float | None]] = {}
             for s, bs in aligned.items():
                 hs = precomp[s]["highs"]
@@ -13338,6 +13343,7 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
             "atr_14": round(atr_v, 4) if atr_v is not None else None,
             "ema200_1d": round(ema200_v, 4) if ema200_v is not None else None,
             "chandelier_stop_price": dc_info.get("chandelier_stop_price"),
+            "high10_prev": dc_info.get("high10_prev"),
             "orderbook": ob,
             "bullish_divergence": False,
         }

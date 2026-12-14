@@ -144,17 +144,24 @@ def generate_web_dashboard(
         except Exception:
             pass
 
-    # Portfolio heat estimate
+    # Portfolio heat estimate (read scanner's current_heat_pct first; fallback includes CAP_SNIPER 22% trail risk)
     heat_info = latest_scan.get("portfolio_heat") or {}
-    cur_heat_pct = float(heat_info.get("active_heat_pct") or 0.0)
+    cur_heat_pct = float(
+        heat_info["current_heat_pct"]
+        if heat_info.get("current_heat_pct") is not None
+        else (heat_info.get("active_heat_pct") or 0.0)
+    )
     max_heat_pct = float(cfg.get("max_portfolio_heat_pct", 10.0))
     if cur_heat_pct <= 0.0 and open_positions and init_bal > 0:
         for p in open_positions:
             ae = float(p.get("avg_entry_price") or 0.0)
             sl = float(p.get("cut_loss") or 0.0)
             c_rem = float(p.get("cost_basis_remaining_usd") or 0.0)
+            slv_h = str(p.get("strategy_sleeve") or "").upper()
             if ae > sl > 0 and c_rem > 0:
                 cur_heat_pct += ((ae - sl) / ae) * (c_rem / init_bal) * 100.0
+            elif slv_h == "CAP_SNIPER" and c_rem > 0:
+                cur_heat_pct += float(cfg.get("cap_sniper_trail_pct", 0.22)) * (c_rem / init_bal) * 100.0
 
     # Real-money config, drift, backup, tickets
     rm_cap = float(cfg.get("real_money_capital_usd", 1000.0))

@@ -6064,6 +6064,66 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertEqual(bt_blocked["bt_signals"], 0)
         self.assertGreaterEqual(bt_unblocked["bt_signals"], 1)
 
+    def test_v12131_bug_bounty_round2_five_fixes(self):
+        """Regression test for Round-2 bug bounty fixes:
+        1. Order Ticket free-cash guard decrements remaining cash across multiple tickets.
+        2. telegram_visuals uses EMA20 (not 2/31), Slot/6 (not /8), and handles macro_cap_sniper trigger.
+        3. web_dashboard reads current_heat_pct (not nonexistent active_heat_pct) + CAP_SNIPER fallback.
+        4. monitor_positions _fetch_mini includes high10_prev for 3H Winner Pyramiding.
+        5. CPCV/PBO grid centers on active Don16_Ch3.5.
+        """
+        import ops_analytics
+        import telegram_visuals as tv
+        import web_dashboard as wd
+
+        # 1. Multi-ticket free-cash guard never overspends available_cash_usd
+        cands = [
+            {"symbol": "ETH", "price": 3000.0, "chandelier_stop_price": 2700.0, "composite_score": 85.0},
+            {"symbol": "SOL", "price": 150.0, "chandelier_stop_price": 135.0, "composite_score": 80.0},
+        ]
+        tks = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=cands,
+            capital_usd=100.0,
+            available_cash_usd=20.0,
+            usd_to_idr=18000.0,
+            config=dict(ms.DEFAULT_CONFIG),
+            supported_idr_symbols={"ETH", "SOL"},
+        )
+        self.assertEqual(len(tks), 2)
+        total_rec = sum(float(t["buy_now_usd"]) for t in tks)
+        self.assertLessEqual(total_rec, 20.0 + 1e-6)
+        self.assertEqual(tks[1]["tokocrypto_status"], "BELOW_MIN_IDR")
+        self.assertEqual(tks[1]["buy_now_usd"], 0.0)
+
+        # 2. telegram_visuals EMA20 + Slot/6 + Cap Sniper trigger support
+        src_tv = Path(tv.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("2.0 / 31.0", src_tv)
+        self.assertNotIn("EqCurve EMA30", src_tv)
+        self.assertNotIn("Slot {len(active_pos)}/8", src_tv)
+        png = tv.render_dashboard_png(
+            now_str="2026-12-14T08:00:00+07:00",
+            version=ms.SCANNER_VERSION,
+            macro_status={"regime": "EXTREME_RISK_OFF"},
+            stand_aside_info={"active": True, "reason": "Bear"},
+            paper_summary={"initial_balance_usd": 10000.0, "total_equity_usd": 9900.0, "cash_balance_usd": 9400.0},
+            macro_cap_sniper={"triggered": True, "targets": ["BTC"]},
+            ema_span=20,
+            max_slots=6,
+        )
+        if tv.PIL_AVAILABLE:
+            self.assertIsInstance(png, bytes)
+            self.assertGreater(len(png), 1000)
+
+        # 3. web_dashboard reads current_heat_pct + CAP_SNIPER fallback
+        src_wd = Path(wd.__file__).read_text(encoding="utf-8")
+        self.assertIn('heat_info["current_heat_pct"]', src_wd)
+        self.assertIn('slv_h == "CAP_SNIPER"', src_wd)
+
+        # 4 & 5. market_scanner _fetch_mini includes high10_prev & CPCV grid includes Don16_Ch3.5
+        src_ms = Path(ms.__file__).read_text(encoding="utf-8")
+        self.assertIn('"high10_prev": dc_info.get("high10_prev")', src_ms)
+        self.assertIn('("Don16_Ch3.5", 16, 3.5)', src_ms)
+
 
 if __name__ == "__main__":
     unittest.main()

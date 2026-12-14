@@ -93,6 +93,9 @@ def render_dashboard_png(
     equity_curve: list[dict[str, Any]] | None = None,
     top3: list[dict[str, Any]] | None = None,
     trend_top3: list[dict[str, Any]] | None = None,
+    macro_cap_sniper: dict[str, Any] | None = None,
+    ema_span: int = 20,
+    max_slots: int = 6,
 ) -> bytes | None:
     """Render a 900x1440 mobile-first portrait dark-mode Quant Dashboard PNG and return raw PNG bytes."""
     if not PIL_AVAILABLE:
@@ -119,8 +122,10 @@ def render_dashboard_png(
     title_txt = f"QUANT SCIENCE v{version}"
     mode_txt = "MONITOR POSISI 3H" if is_monitor else "DAILY SPOT BRIEF"
     draw.text((44, 34), f"{title_txt}  •  {mode_txt}", font=f_title, fill=TEXT_PRI)
-    draw.text((44, 72), f"Updated: {short_ts}  •  Pure Spot Halal Tri-Engine + BTC/ETH", font=f_xs, fill=TEXT_SEC)
-    draw.text((44, 94), "EqCurve EMA30 (0.65×)  •  DynComp 75/50/35%", font=f_xs, fill=BLUE)
+    ema_n = max(1, int(ema_span or 20))
+    slot_cap = max(1, int(max_slots or 6))
+    draw.text((44, 72), f"Updated: {short_ts}  •  Pure Spot Halal Trend + #6A Cap Sniper", font=f_xs, fill=TEXT_SEC)
+    draw.text((44, 94), f"EqCurve EMA{ema_n} (0.65×)  •  DynComp 75/50/35%", font=f_xs, fill=BLUE)
 
     if regime == "NORMAL_SPOT_SCAN":
         reg_color, reg_bg = GREEN, GREEN_SOFT
@@ -181,7 +186,7 @@ def render_dashboard_png(
         (
             "CASH & RISIKO AKTIF",
             f"${cash_bal:,.2f}",
-            f"Cash {cash_pct:.1f}%  •  Heat {h_cur:.2f}%/{h_max:.0f}%  •  Slot {len(active_pos)}/8",
+            f"Cash {cash_pct:.1f}%  •  Heat {h_cur:.2f}%/{h_max:.0f}%  •  Slot {len(active_pos)}/{slot_cap}",
             BLUE,
         ),
     ]
@@ -199,11 +204,11 @@ def render_dashboard_png(
         draw.text((x0 + 20, y0 + 42), big_v, font=f_big, fill=TEXT_PRI)
         draw.text((x0 + 20, y0 + 86), _trunc(sub_v, 44), font=f_xs, fill=col)
 
-    # ── 3. FULL-WIDTH EQUITY CURVE vs EMA_30 CHART (y: 412 .. 742) ──
+    # ── 3. FULL-WIDTH EQUITY CURVE vs EMA CHART (y: 412 .. 742) ──
     cx0, cy0, cx1, cy1 = PAD, 412, W - PAD, 742
     draw.rounded_rectangle((cx0, cy0, cx1, cy1), radius=14, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((cx0 + 22, cy0 + 16), "KURVA EKUITAS VIRTUAL ($10,000)  vs  EMA 30", font=f_lbl, fill=TEXT_PRI)
-    draw.text((cx1 - 210, cy0 + 18), "— Equity   --- EMA30", font=f_xs, fill=BLUE)
+    draw.text((cx0 + 22, cy0 + 16), f"KURVA EKUITAS VIRTUAL ($10,000)  vs  EMA {ema_n}", font=f_lbl, fill=TEXT_PRI)
+    draw.text((cx1 - 210, cy0 + 18), f"— Equity   --- EMA{ema_n}", font=f_xs, fill=BLUE)
 
     pts = list(equity_curve or [])[-45:]
     if not pts:
@@ -214,7 +219,7 @@ def render_dashboard_png(
         pts = pts[:-1] + [{"date": pts[-1].get("date", short_ts[:10]), "equity_usd": eq_net}]
 
     vals = [float(p.get("equity_usd", init_bal)) for p in pts]
-    alpha_e = 2.0 / 31.0
+    alpha_e = 2.0 / (float(ema_n) + 1.0)
     ema_vals: list[float] = []
     ecur = vals[0]
     for v in vals:
@@ -323,14 +328,19 @@ def render_dashboard_png(
 
     tr_picks = list(trend_top3 or [])
     dp_picks = list(top3 or [])
+    cap_trig = bool((macro_cap_sniper or {}).get("triggered"))
+    cap_tgts = [str(s).upper() for s in ((macro_cap_sniper or {}).get("targets") or ["BTC"]) if s]
     sa_active = bool((stand_aside_info or {}).get("active", not (tr_picks or dp_picks)))
     if is_monitor:
         dec_lbl = "STATUS MONITOR 3H"
         dec_txt = f"Memantau {len(active_pos)} posisi aktif secara real-time (SL 1D-Close / TP1 / TP2 / Chandelier Trail)."
         dec_col = BLUE
-    elif not sa_active and (tr_picks or dp_picks):
-        syms = ", ".join([f"{c.get('symbol')}[T]" for c in tr_picks[:2]] + [f"{c.get('symbol')}[D]" for c in dp_picks[:2]])
-        dec_lbl = "KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE"
+    elif cap_trig or (not sa_active and (tr_picks or dp_picks)):
+        parts = [f"{c.get('symbol')}[T]" for c in tr_picks[:2]] + [f"{c.get('symbol')}[D]" for c in dp_picks[:2]]
+        if cap_trig:
+            parts += [f"{s}[CAP]" for s in cap_tgts[:2]]
+        syms = ", ".join(parts)
+        dec_lbl = "KEPUTUSAN HARIAN: #6A CAP SNIPER AKTIF" if (cap_trig and not (tr_picks or dp_picks)) else "KEPUTUSAN HARIAN: SINYAL ENTRY LOLOS GATE"
         dec_txt = f"Kandidat siap-beli: {syms}"
         dec_col = GREEN
     else:

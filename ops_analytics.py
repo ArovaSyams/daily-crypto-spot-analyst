@@ -452,6 +452,7 @@ def build_real_money_order_tickets(
             )
 
     tickets: list[dict[str, Any]] = []
+    rem_cash = avail_cash
     for idx, (cand, sleeve, alloc_pct, sl_px, tp1_px, tp2_px, t1_frac, sub_meta) in enumerate(
         supported_specs + unsupported_specs
     ):
@@ -481,18 +482,26 @@ def build_real_money_order_tickets(
             eff_alloc = 0.0
             tko_status = "ALREADY_HELD"
             tko_note = f"Sudah di-hold di Tokocrypto ({sym}) — hindari dobel posisi"
-        # Free-cash guard: never recommend spending more than available Tokocrypto free cash
-        elif avail_cash is not None and buy_now_usd > avail_cash:
-            buy_now_usd = round(avail_cash, 2)
-            eff_alloc = round((buy_now_usd / cap) * 100.0, 1) if cap > 0.0 else 0.0
-            if has_idr and (buy_now_usd * fx) < TOKOCRYPTO_MIN_ORDER_IDR:
+        # Free-cash guard: never recommend spending more than remaining Tokocrypto free cash across tickets
+        elif rem_cash is not None and buy_now_usd > rem_cash:
+            capped_usd = round(max(0.0, rem_cash), 2)
+            if has_idr and (capped_usd * fx) < TOKOCRYPTO_MIN_ORDER_IDR:
+                buy_now_usd = 0.0
+                eff_alloc = 0.0
                 tko_status = "BELOW_MIN_IDR"
-                tko_note = f"Kas bebas Rp {int(round(buy_now_usd * fx)):,} < min Rp {int(TOKOCRYPTO_MIN_ORDER_IDR):,} _IDR"
-            elif (not has_idr) and buy_now_usd < TOKOCRYPTO_MIN_ORDER_USDT:
+                tko_note = f"Sisa kas bebas Rp {int(round(capped_usd * fx)):,} < min Rp {int(TOKOCRYPTO_MIN_ORDER_IDR):,} _IDR"
+            elif (not has_idr) and capped_usd < TOKOCRYPTO_MIN_ORDER_USDT:
+                buy_now_usd = 0.0
+                eff_alloc = 0.0
                 tko_status = "BELOW_MIN_5"
-                tko_note = f"Kas bebas ${buy_now_usd:.2f} < min ${TOKOCRYPTO_MIN_ORDER_USDT:.2f} _USDT"
+                tko_note = f"Sisa kas bebas ${capped_usd:.2f} < min ${TOKOCRYPTO_MIN_ORDER_USDT:.2f} _USDT"
             else:
+                buy_now_usd = capped_usd
+                eff_alloc = round((buy_now_usd / cap) * 100.0, 1) if cap > 0.0 else 0.0
                 tko_note = f"{tko_note} · Dibatasi kas bebas"
+
+        if rem_cash is not None and buy_now_usd > 0.0 and tko_status in {"READY", "READY_IDR"}:
+            rem_cash = max(0.0, round(rem_cash - buy_now_usd, 2))
 
         budget_usd = round(buy_now_usd / max(0.01, float(t1_frac)), 2) if buy_now_usd > 0 else 0.0
         qty = round(buy_now_usd / px, 6) if (px > 0 and buy_now_usd > 0) else 0.0
