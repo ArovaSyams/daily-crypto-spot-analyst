@@ -13570,7 +13570,7 @@ def main() -> int:
         )
         ent = res_log["entry"]
         print(
-            f"[LOG REAL TRADE] {ent['side']} {ent['qty']} {ent['symbol']} @ ${ent['price']:.4g} "
+            f"[LOG REAL TRADE] {ent['side']} {ent['qty']} {ent['symbol']} @ {fmt_price(ent['price'])} "
             f"(${ent['usd_amount']:,.2f} | Fee ${ent['est_fee_usd']:.2f} | PPh22 ${ent['est_pph22_tax_usd']:.2f} | "
             f"Slip: {ent['slippage_bps'] if ent['slippage_bps'] is not None else 'N/A'} bps)"
         )

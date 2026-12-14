@@ -349,6 +349,24 @@ def generate_web_dashboard(
         sw_items = "".join(f"<div>🚨 {html.escape(str(w))}</div>" for w in rm_rec["security_warnings"])
         rm_sec_html = f'<div class="alert-banner danger"><b>PERINGATAN KEAMANAN API KEY</b>{sw_items}</div>'
 
+    def _fmt_px(val: float) -> str:
+        v = float(val or 0.0)
+        if v >= 1000.0:
+            return f"${v:,.2f}"
+        if v >= 10.0:
+            return f"${v:,.2f}"
+        if v >= 1.0:
+            return f"${v:.4f}".rstrip("0").rstrip(".")
+        if v > 0.0:
+            return f"${v:.6f}".rstrip("0").rstrip(".")
+        return "$0"
+
+    def _fmt_qty(val: float) -> str:
+        v = float(val or 0.0)
+        if v == 0.0:
+            return "0"
+        return f"{v:.8f}".rstrip("0").rstrip(".")
+
     # Active virtual position cards
     pos_cards_html = ""
     total_active_cost = 0.0
@@ -381,8 +399,10 @@ def generate_web_dashboard(
                 prog = max(4.0, min(100.0, ((cur_p - sl_p) / (hi_ref - sl_p)) * 100.0))
             if raw_sleeve.upper() == "CAP_SNIPER":
                 tp_lbl = "Macro Trail -22%"
+                sl_lbl = f"Macro Trail <code>{_fmt_px(sl_p)}</code>" if sl_p > 0 else "SL: <code>Aktif &gt; EMA200 (+25%)</code>"
             else:
-                tp_lbl = f"TP1 ${float(tp1_p):.4g}" if tp1_p else "Chandelier 3.5×ATR"
+                tp_lbl = f"TP1 {_fmt_px(float(tp1_p))}" if tp1_p else "Chandelier 3.5×ATR"
+                sl_lbl = f"SL 1D-Close <code>{_fmt_px(sl_p)}</code>" if sl_p > 0 else "SL 1D-Close <code>—</code>"
             pos_cards_html += f"""
             <div class="pos-card">
               <div class="pos-head">
@@ -390,21 +410,21 @@ def generate_web_dashboard(
                 <div class="{pnl_cls} mono"><b>{pnl_usd:+,.2f}$ ({pnl_pct:+.2f}%)</b></div>
               </div>
               <div class="pos-meta">
-                <span>Entry <code>${avg_p:.4g}</code></span>
-                <span>Live <code>${cur_p:.4g}</code></span>
+                <span>Entry <code>{_fmt_px(avg_p)}</code></span>
+                <span>Live <code>{_fmt_px(cur_p)}</code></span>
                 <span>Value <code>${mtm:,.2f}</code></span>
               </div>
               <div class="bar-track"><div class="bar-fill" style="width:{prog:.1f}%"></div></div>
-              <div class="pos-foot"><span>SL 1D-Close <code>${sl_p:.4g}</code></span><span>{tp_lbl}</span></div>
+              <div class="pos-foot"><span>{sl_lbl}</span><span>{tp_lbl}</span></div>
             </div>"""
 
     # Real-Money Holdings & Fills HTML
     h_rows = []
     for h in rm_rec.get("holdings") or []:
-        h_px = f"${float(h['live_price_usd']):.4g}" if h.get("live_price_usd") else "—"
+        h_px = _fmt_px(float(h["live_price_usd"])) if h.get("live_price_usd") else "—"
         h_rows.append(
             f"<tr><td><b>{html.escape(str(h.get('symbol')))}</b></td>"
-            f"<td class=\"mono\">{float(h.get('qty') or 0):.6g}</td>"
+            f"<td class=\"mono\">{_fmt_qty(float(h.get('qty') or 0))}</td>"
             f"<td class=\"mono\">{h_px}</td>"
             f"<td class=\"mono\"><span class=\"rm-secret\">${float(h.get('value_usd') or 0):,.2f}</span></td>"
             f"<td class=\"mono\"><span class=\"rm-secret\">Rp {int(h.get('value_idr') or 0):,}</span></td></tr>"
@@ -415,9 +435,6 @@ def generate_web_dashboard(
         if h_rows
         else '<div class="empty-glass">Belum ada posisi koin di akun Tokocrypto (100% kas fiat/USDT).</div>'
     )
-
-    def _fmt_px(val: float) -> str:
-        return f"${val:,.2f}" if val >= 1000.0 else f"${val:.4g}"
 
     rm_fills = rm_rec.get("recent_fills") or []
     rf_rows = []
@@ -479,7 +496,7 @@ def generate_web_dashboard(
             f"<td class=\"mono\">{html.escape(str(t.get('date', ''))[:10])}</td>"
             f"<td><b>{html.escape(str(t.get('symbol', '')))}</b></td>"
             f"<td><span class=\"chip {act_cls}\">{html.escape(act_str)}</span></td>"
-            f"<td class=\"mono\">${float(t.get('price') or 0):.4g}</td>"
+            f"<td class=\"mono\">{_fmt_px(float(t.get('price') or 0))}</td>"
             f"<td class=\"mono\">${usd_amt:,.2f}</td>"
             f"<td class=\"mono {rp_cls}\"><b>{rp_txt}</b></td></tr>"
         )
@@ -495,8 +512,8 @@ def generate_web_dashboard(
             nb_rows.append(
                 f"<tr><td><b>{html.escape(str(nb.get('symbol')))}</b>{held_tag}</td>"
                 f"<td><span class=\"chip {t_cls}\">{html.escape(tier)}</span></td>"
-                f"<td class=\"mono\">${float(nb.get('price') or 0):.4g}</td>"
-                f"<td class=\"mono\">${float(nb.get('donchian_high_20d') or 0):.4g}</td>"
+                f"<td class=\"mono\">{_fmt_px(float(nb.get('price') or 0))}</td>"
+                f"<td class=\"mono\">{_fmt_px(float(nb.get('donchian_high_20d') or 0))}</td>"
                 f"<td class=\"mono pos\"><b>-{float(nb.get('dist_to_dc20_pct') or 0):.2f}%</b></td>"
                 f"<td class=\"mono\">{float(nb.get('kaufman_er') or 0):.2f}</td></tr>"
             )
