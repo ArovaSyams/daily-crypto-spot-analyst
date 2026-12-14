@@ -8851,80 +8851,87 @@ def auto_register_cap_sniper_paper_pick(
             if req_usd < 25.0 or avail_cash < req_usd * fee_mult:
                 continue
             tr_idx = tr_done + 1
-            exec_res = execute_paper_buy(
+            qty_add = req_usd / px
+            _debit_virtual_cash(paper_wallet, req_usd)
+            _log_paper_trade(
                 paper_wallet,
-                today,
+                f"{existing['id']}:CAP_T{tr_idx}",
+                today_str,
                 sym,
-                px,
-                req_usd,
                 f"BUY_CAP_SNIPER_T{tr_idx}",
+                px,
+                qty_add,
+                req_usd,
                 note=f"#6A Cap Sniper Cicilan {tr_idx}/{max_tranches} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH)",
-                config=config,
-                trade_id=f"{existing['id']}:CAP_T{tr_idx}",
             )
-            if exec_res:
-                new_qty = float(existing.get("remaining_qty") or 0.0) + float(exec_res["qty"])
-                new_cost = float(existing.get("cost_basis_remaining_usd") or existing.get("invested_usd") or 0.0) + req_usd
-                existing["remaining_qty"] = round(new_qty, 8)
-                existing["cost_basis_remaining_usd"] = round(new_cost, 2)
-                existing["invested_usd"] = round(float(existing.get("invested_usd") or 0.0) + req_usd, 2)
-                existing["avg_entry_price"] = round(new_cost / max(1e-12, new_qty), 6)
-                existing["cap_tranches_filled"] = tr_idx
-                existing["cap_last_tranche_date"] = today_str
-                existing["tranches_filled"] = list(range(1, tr_idx + 1))
-                radar_alerts.append(
-                    f"[AUTO-PAPER CAP SNIPER - {sym}] Cicilan {tr_idx}/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} | Avg {fmt_price(existing['avg_entry_price'])}."
-                )
-                added += 1
+            new_qty = float(existing.get("remaining_qty") or 0.0) + qty_add
+            new_cost = float(existing.get("cost_basis_remaining_usd") or existing.get("invested_usd") or 0.0) + req_usd
+            existing["remaining_qty"] = round(new_qty, 8)
+            existing["total_qty_bought"] = round(float(existing.get("total_qty_bought") or 0.0) + qty_add, 8)
+            existing["cost_basis_remaining_usd"] = round(new_cost, 2)
+            existing["invested_usd"] = round(float(existing.get("invested_usd") or 0.0) + req_usd, 2)
+            existing["avg_entry_price"] = round(new_cost / max(1e-12, new_qty), 6)
+            existing["cap_tranches_filled"] = tr_idx
+            existing["cap_last_tranche_date"] = today_str
+            existing["tranches_filled"] = list(range(1, tr_idx + 1))
+            radar_alerts.append(
+                f"[AUTO-PAPER CAP SNIPER - {sym}] Cicilan {tr_idx}/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} | Avg {fmt_price(existing['avg_entry_price'])}."
+            )
+            added += 1
         else:
             avail_cash = max(0.0, float(paper_wallet.get("cash_balance_usd") or 0.0))
             req_usd = round(avail_cash * (alloc_frac / float(max_tranches)) / float(max(1, len(targets))), 2)
             if req_usd < 25.0 or avail_cash < req_usd * fee_mult:
                 continue
             pos_id = f"{today_str}-{sym}-CAP"
-            exec_res = execute_paper_buy(
+            qty_t1 = req_usd / px
+            _debit_virtual_cash(paper_wallet, req_usd)
+            _log_paper_trade(
                 paper_wallet,
-                today,
+                f"{pos_id}:CAP_T1",
+                today_str,
                 sym,
-                px,
-                req_usd,
                 "BUY_CAP_SNIPER_T1",
+                px,
+                qty_t1,
+                req_usd,
                 note=f"#6A Cap Sniper Cicilan 1/{max_tranches} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH)",
-                config=config,
-                trade_id=f"{pos_id}:CAP_T1",
             )
-            if exec_res:
-                positions.append(
-                    {
-                        "id": pos_id,
-                        "symbol": sym,
-                        "date_added": today_str,
-                        "status": "PAPER_TRACKED",
-                        "strategy_sleeve": "CAP_SNIPER",
-                        "reference_spot_price": round(px, 6),
-                        "avg_entry_price": round(px, 6),
-                        "high_since_entry": round(px, 6),
-                        "remaining_qty": round(float(exec_res["qty"]), 8),
-                        "invested_usd": round(req_usd, 2),
-                        "cost_basis_remaining_usd": round(req_usd, 2),
-                        "sim_budget_usd": round(req_usd * max_tranches, 2),
-                        "sim_alloc_pct": round((alloc_frac / float(max_tranches)) * 100.0, 1),
-                        "cut_loss": None,
-                        "tp1": None,
-                        "tp2": None,
-                        "macro_trail_pct": trail_pct,
-                        "cap_recovered": False,
-                        "cap_tranches_filled": 1,
-                        "cap_last_tranche_date": today_str,
-                        "tranches_filled": [1],
-                        "pyramided": False,
-                        "thesis": f"#6A Macro Capitulation Sniper 1/{max_tranches} @ {fmt_price(px)} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH, Macro Trail -{trail_pct*100:.0f}%).",
-                    }
-                )
-                radar_alerts.append(
-                    f"[AUTO-PAPER CAP SNIPER - {sym}] Terbuka otomatis Cicilan 1/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} (Macro Trail -{trail_pct*100:.0f}%)."
-                )
-                added += 1
+            positions.append(
+                {
+                    "id": pos_id,
+                    "symbol": sym,
+                    "date_added": today_str,
+                    "status": "PAPER_TRACKED",
+                    "sim_initialized": True,
+                    "strategy_sleeve": "CAP_SNIPER",
+                    "reference_spot_price": round(px, 6),
+                    "avg_entry_price": round(px, 6),
+                    "high_since_entry": round(px, 6),
+                    "total_qty_bought": round(qty_t1, 8),
+                    "remaining_qty": round(qty_t1, 8),
+                    "invested_usd": round(req_usd, 2),
+                    "cost_basis_remaining_usd": round(req_usd, 2),
+                    "sim_budget_usd": round(req_usd * max_tranches, 2),
+                    "sim_alloc_pct": round((alloc_frac / float(max_tranches)) * 100.0, 1),
+                    "cut_loss": None,
+                    "tp1": None,
+                    "tp2": None,
+                    "realized_pnl_usd": 0.0,
+                    "runner_status": "OPEN",
+                    "macro_trail_pct": trail_pct,
+                    "cap_recovered": False,
+                    "cap_tranches_filled": 1,
+                    "cap_last_tranche_date": today_str,
+                    "tranches_filled": [1],
+                    "pyramided": False,
+                    "thesis": f"#6A Macro Capitulation Sniper 1/{max_tranches} @ {fmt_price(px)} (BTC {cap_sniper.get('btc_dd_from_ath_pct')}% ATH, Macro Trail -{trail_pct*100:.0f}%).",
+                }
+            )
+            radar_alerts.append(
+                f"[AUTO-PAPER CAP SNIPER - {sym}] Terbuka otomatis Cicilan 1/{max_tranches} (${req_usd:,.2f}) @ {fmt_price(px)} (Macro Trail -{trail_pct*100:.0f}%)."
+            )
+            added += 1
     return added
 
 
