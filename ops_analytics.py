@@ -403,11 +403,23 @@ def build_real_money_order_tickets(
             sl_cap = round(px * (1.0 - max_sl_pct / 100.0), 6)
             if float(sl) < sl_cap:
                 sl = sl_cap
+        max_vt = float(cfg.get("vol_target_max_alloc_pct", 26.0))
+        min_vt = float(cfg.get("vol_target_min_alloc_pct", 6.0))
         alloc = float(c.get("vol_target_alloc_pct") or cfg.get("trend_sleeve_alloc_pct", 12.0))
         if px > 0 and sl and float(sl) < px:
             dist = max(3.0, ((px - float(sl)) / px) * 100.0)
             target_r = float(cfg.get("vol_target_risk_pct", 2.5))
-            alloc = round(min(float(cfg.get("vol_target_max_alloc_pct", 26.0)), max(float(cfg.get("vol_target_min_alloc_pct", 6.0)), (target_r / dist) * 100.0)), 1)
+            alloc = min(max_vt, max(min_vt, (target_r / dist) * 100.0))
+        if c.get("gk_stress_haircut_applied"):
+            alloc *= float(cfg.get("gk_isr_alloc_multiplier", 0.80))
+        if c.get("circuit_breaker_applied"):
+            cb_mult = (
+                float(cfg.get("equity_curve_below_ema_mult", 0.65))
+                if int(cfg.get("equity_curve_ema_days", 20)) > 0
+                else float(cfg.get("drawdown_alloc_multiplier", 0.50))
+            )
+            alloc *= cb_mult
+        alloc = round(min(max_vt, max(2.0, alloc)), 1)
         return alloc, sl, None, None, 1.0
 
     def _extract_mom(c: dict[str, Any], px: float) -> tuple[float, float | None, float | None, float | None, float]:

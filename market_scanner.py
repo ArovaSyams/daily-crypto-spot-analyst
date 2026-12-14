@@ -1593,19 +1593,39 @@ def calc_data_completeness_mult(
     return 1.0
 
 
+def _resolve_telegram_credentials(cfg: dict[str, Any] | None) -> tuple[bool, str, str]:
+    """Resolve Telegram enabled flag, bot_token, and chat_id across flat config, env vars, and legacy nested dict."""
+    notif = ((cfg or {}).get("notifications") or {}) if isinstance(cfg, dict) else {}
+    legacy_tg = notif.get("telegram") if isinstance(notif.get("telegram"), dict) else {}
+    enabled = bool(notif.get("enabled") or legacy_tg.get("enabled"))
+    token = str(
+        os.environ.get("TELEGRAM_BOT_TOKEN")
+        or notif.get("telegram_bot_token")
+        or legacy_tg.get("bot_token")
+        or ""
+    ).strip()
+    chat_id = str(
+        os.environ.get("TELEGRAM_CHAT_ID")
+        or notif.get("telegram_chat_id")
+        or legacy_tg.get("chat_id")
+        or ""
+    ).strip()
+    return enabled, token, chat_id
+
+
 def _dispatch_error_heartbeat(context_lbl: str, exc: Exception) -> None:
     """Send emergency failure heartbeat to Telegram when scheduled scan/monitor crashes unexpectedly (v12.9.0)."""
     try:
         cfg = load_scanner_config()
-        tg = (cfg.get("notifications") or {}).get("telegram") or {}
-        if tg.get("enabled") and tg.get("bot_token") and tg.get("chat_id"):
+        tg_enabled, tg_token, tg_chat = _resolve_telegram_credentials(cfg)
+        if tg_enabled and tg_token and tg_chat:
             msg = (
                 f"🚨 <b>EMERGENCY HEARTBEAT — Quant Science v{SCANNER_VERSION}</b>\n"
                 f"<i>{context_lbl} gagal dijalankan!</i>\n\n"
                 f"<code>{type(exc).__name__}: {str(exc)[:260]}</code>\n"
                 f"Periksa koneksi internet / log lokal segera."
             )
-            _send_telegram_message(str(tg["bot_token"]), str(tg["chat_id"]), msg)
+            _send_telegram_message(tg_token, tg_chat, msg)
     except Exception:
         pass
 
@@ -6969,19 +6989,30 @@ def evaluate_portfolio(
                             )
                     else:
                         avg_ep_sl = float(pos.get("avg_entry_price") or 0.0)
+                        is_cap_sniper_sleeve = (sleeve == "CAP_SNIPER")
                         is_chandelier_profit = bool(
-                            is_runner_sleeve
+                            (is_runner_sleeve or is_cap_sniper_sleeve)
                             and float(closed_1d) > avg_ep_sl > 0.0
                         )
                         if float(pos.get("remaining_qty") or 0.0) > 0.0:
+                            exit_action = (
+                                ("SELL_CAP_SNIPER_TRAIL" if is_cap_sniper_sleeve else "SELL_CHANDELIER_TRAILING")
+                                if is_chandelier_profit
+                                else "SELL_STOP_LOSS"
+                            )
+                            exit_runner_status = (
+                                ("CLOSED_CAP_SNIPER_PROFIT" if is_cap_sniper_sleeve else "CLOSED_CHANDELIER_PROFIT")
+                                if is_chandelier_profit
+                                else "STOPPED_OUT"
+                            )
                             _execute_paper_exit(
                                 today,
                                 pos,
                                 paper_wallet,
-                                action=("SELL_CHANDELIER_TRAILING" if is_chandelier_profit else "SELL_STOP_LOSS"),
+                                action=exit_action,
                                 exec_price=float(closed_1d),
                                 new_status=("TP2_HIT" if is_chandelier_profit else "STOPPED_OUT"),
-                                runner_status=("CLOSED_CHANDELIER_PROFIT" if is_chandelier_profit else "STOPPED_OUT"),
+                                runner_status=exit_runner_status,
                             )
                             if is_chandelier_profit:
                                 paper_wallet["trailing_profit_exits_count"] = int(
@@ -6994,9 +7025,14 @@ def evaluate_portfolio(
                             pos["closed_at"] = today.isoformat()
                         status = pos["status"]
                         if is_chandelier_profit:
-                            pos_alerts.append(
-                                f"[STATE TRANSITION - {sym}] CHANDELIER PROFIT EXIT — 1D Close ({fmt_price(closed_1d)}) menutup tren breakout dalam profit di atas avg ({fmt_price(avg_ep_sl)})!"
-                            )
+                            if is_cap_sniper_sleeve:
+                                pos_alerts.append(
+                                    f"[STATE TRANSITION - {sym}] CAP SNIPER PROFIT EXIT — 1D Close ({fmt_price(closed_1d)}) menutup Macro Trail #6A dalam profit di atas avg ({fmt_price(avg_ep_sl)})!"
+                                )
+                            else:
+                                pos_alerts.append(
+                                    f"[STATE TRANSITION - {sym}] CHANDELIER PROFIT EXIT — 1D Close ({fmt_price(closed_1d)}) menutup tren breakout dalam profit di atas avg ({fmt_price(avg_ep_sl)})!"
+                                )
                         else:
                             pos_alerts.append(
                                 f"[STATE TRANSITION - {sym}] STOPPED_OUT — Confirmed 1D Close ({fmt_price(closed_1d)}) ditutup di bawah Cut-Loss ({fmt_price(cut_loss)})!"
@@ -10457,7 +10493,7 @@ def run_scan(
             for _p_cs in (watchlist.get("positions") or []):
                 if str(_p_cs.get("strategy_sleeve") or "").upper() == "CAP_SNIPER" and str(_p_cs.get("status") or "").upper() in {"PAPER_TRACKED", "ACTIVE_DCA", "WAITING_DCA", "TP1_HIT"}:
                     cap_sniper_overlap_syms.add(str(_p_cs.get("symbol") or "").upper())
-            _btc_kl_pre = (klines_bt_map or {}).get("BTC") if "klines_bt_map" in locals() else None
+            _btc_kl_pre = (klines_map_bt or {}).get("BTC") if "klines_map_bt" in locals() else None
             if not _btc_kl_pre and btc and btc.get("price") and btc.get("ema200_1d"):
                 pass
             elif _btc_kl_pre:
@@ -10709,7 +10745,7 @@ def run_scan(
                 eff_rm_cap = cfg_rm_cap
             btc_kl_cap = None
             try:
-                btc_kl_cap = (klines_bt_map or {}).get("BTC")
+                btc_kl_cap = (klines_map_bt or {}).get("BTC")
             except Exception:
                 btc_kl_cap = None
             if not btc_kl_cap:
@@ -10890,9 +10926,9 @@ def run_scan(
                     version=SCANNER_VERSION,
                     universe_health=universe_health,
                 )
-                tg_cfg = (config.get("notifications") or {}).get("telegram") or {}
-                if tg_cfg.get("enabled") and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):
-                    _send_telegram_message(str(tg_cfg["bot_token"]), str(tg_cfg["chat_id"]), wk_msg)
+                tg_en_w, tg_tok_w, tg_cid_w = _resolve_telegram_credentials(config)
+                if tg_en_w and tg_tok_w and tg_cid_w:
+                    _send_telegram_message(tg_tok_w, tg_cid_w, wk_msg)
             except Exception as exc:
                 warnings.append(f"[WEEKLY REPORT WARNING] {exc}")
 
@@ -13608,9 +13644,9 @@ def main() -> int:
         st_w = load_json(DATA_DIR / "stress_test_latest.json", {})
         msg_w = ops_analytics.format_weekly_telegram_summary(today_w, dr_w, bkp_w, st_w, active_count=open_cnt_w, version=SCANNER_VERSION)
         print(msg_w)
-        tg_w = (cfg_w.get("notifications") or {}).get("telegram") or {}
-        if (not args.dry_run) and tg_w.get("enabled") and tg_w.get("bot_token") and tg_w.get("chat_id"):
-            _send_telegram_message(str(tg_w["bot_token"]), str(tg_w["chat_id"]), msg_w)
+        tg_en_cli, tg_tok_cli, tg_cid_cli = _resolve_telegram_credentials(cfg_w)
+        if (not args.dry_run) and tg_en_cli and tg_tok_cli and tg_cid_cli:
+            _send_telegram_message(tg_tok_cli, tg_cid_cli, msg_w)
             print("Weekly report dispatched to Telegram.")
         return 0
     try:

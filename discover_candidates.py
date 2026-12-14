@@ -181,17 +181,21 @@ def run_trend_breakout_asset_backtest(
     entry_slip_bps: float = 10.0,
     sl_slip_bps: float = 25.0,
     fee_bps: float = 12.5,
-    donchian_days: int = 20,
+    donchian_days: int = 16,
     chandelier_days: int = 22,
     chandelier_atr_mult: float = 3.5,
     min_er20: float = 0.25,
-    be_shield_atr: float = 1.8,
+    be_shield_atr: float = 1.7,
+    max_initial_sl_pct: float = 20.0,
+    max_breakout_pct: float = 20.0,
+    cooldown_days: int = 1,
 ) -> dict[str, Any]:
-    """Run causal single-asset TREND_BREAKOUT (Donchian 20D + Chandelier 3.5xATR + ER20 + BE1.8x) walk-forward backtest."""
+    """Run causal single-asset TREND_BREAKOUT (Donchian + Chandelier + ER20 + BE + MaxSL/Anti-Climax) walk-forward backtest."""
+    bt_engine_lbl = f"TREND_BREAKOUT_DONCHIAN{int(donchian_days)}_CH{float(chandelier_atr_mult):g}"
     n = len(closes)
     if n < 60 or len(highs) != n or len(lows) != n:
         return {
-            "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+            "bt_engine": bt_engine_lbl,
             "bt_signals": 0,
             "bt_win_rate_pct": None,
             "bt_expectancy_pct": None,
@@ -239,6 +243,10 @@ def run_trend_breakout_asset_backtest(
                 entry_px = raw_o * (1.0 + e_slip)
                 atr_entry = float(atr_prev)
                 active_sl = max(0.0001, entry_px - chandelier_atr_mult * atr_entry)
+                if max_initial_sl_pct > 0.0:
+                    sl_floor = entry_px * (1.0 - float(max_initial_sl_pct) / 100.0)
+                    if active_sl < sl_floor:
+                        active_sl = sl_floor
                 high_since = entry_px
                 entry_bar = t
                 in_pos = True
@@ -265,7 +273,7 @@ def run_trend_breakout_asset_backtest(
                 else:
                     second_half_rets.append(ret_pct)
                 in_pos = False
-                cooldown_until = t + 3
+                cooldown_until = t + max(0, int(cooldown_days))
             continue
 
         if t >= n - 1 or t < cooldown_until:
@@ -276,6 +284,10 @@ def run_trend_breakout_asset_backtest(
         h20_prev = max(highs[t - donchian_days : t])
         if closes[t] <= h20_prev:
             continue
+        if max_breakout_pct > 0.0 and h20_prev > 0.0:
+            bo_ext_pct = ((closes[t] - h20_prev) / h20_prev) * 100.0
+            if bo_ext_pct > float(max_breakout_pct):
+                continue
         if min_er20 > 0.0:
             net20 = abs(closes[t] - closes[t - 20])
             path20 = sum(abs(closes[k] - closes[k - 1]) for k in range(t - 19, t + 1))
@@ -287,7 +299,7 @@ def run_trend_breakout_asset_backtest(
     sigs = len(rets)
     if sigs == 0:
         return {
-            "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+            "bt_engine": bt_engine_lbl,
             "bt_signals": 0,
             "bt_win_rate_pct": None,
             "bt_expectancy_pct": None,
@@ -312,7 +324,7 @@ def run_trend_breakout_asset_backtest(
         and statistics.mean(second_half_rets) > 0.0
     )
     return {
-        "bt_engine": "TREND_BREAKOUT_DONCHIAN20_CH3.5",
+        "bt_engine": bt_engine_lbl,
         "bt_signals": sigs,
         "bt_win_rate_pct": wr,
         "bt_expectancy_pct": ev,
@@ -374,11 +386,14 @@ def evaluate_external_candidate(
             entry_slip_bps=float(cfg.get("backtest_entry_slippage_bps", 10.0)),
             sl_slip_bps=float(cfg.get("backtest_sl_slippage_bps", 25.0)),
             fee_bps=float(cfg.get("paper_fee_bps", 12.5)),
-            donchian_days=int(cfg.get("trend_donchian_days", 20)),
+            donchian_days=int(cfg.get("trend_donchian_days", 16)),
             chandelier_days=int(cfg.get("trend_chandelier_days", 22)),
             chandelier_atr_mult=float(cfg.get("trend_chandelier_atr_mult", 3.5)),
             min_er20=float(cfg.get("trend_min_kaufman_er20", 0.25)),
-            be_shield_atr=float(cfg.get("trend_breakeven_shield_atr", 1.8)),
+            be_shield_atr=float(cfg.get("trend_breakeven_shield_atr", 1.7)),
+            max_initial_sl_pct=float(cfg.get("trend_max_initial_sl_pct", 20.0)),
+            max_breakout_pct=float(cfg.get("trend_max_breakout_pct", 20.0)),
+            cooldown_days=int(cfg.get("trend_exit_cooldown_days", 1)),
         )
     else:
         bt = ms.run_walk_forward_backtest(

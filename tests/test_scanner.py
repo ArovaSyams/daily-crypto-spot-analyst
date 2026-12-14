@@ -5465,12 +5465,12 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         bt_tr = dc.run_trend_breakout_asset_backtest(
             highs, lows, closes, opens=opens, entry_slip_bps=10.0, sl_slip_bps=25.0, fee_bps=12.5
         )
-        self.assertEqual(bt_tr["bt_engine"], "TREND_BREAKOUT_DONCHIAN20_CH3.5")
+        self.assertEqual(bt_tr["bt_engine"], "TREND_BREAKOUT_DONCHIAN16_CH3.5")
         self.assertGreaterEqual(bt_tr["bt_signals"], 2)
         self.assertIsNotNone(bt_tr["bt_profit_factor"])
         self.assertGreater(bt_tr["bt_profit_factor"], 1.0)
 
-        # 2. evaluate_external_candidate uses TREND_BREAKOUT_DONCHIAN20_CH3.5 by default in v12.10.0
+        # 2. evaluate_external_candidate uses TREND_BREAKOUT_DONCHIAN16_CH3.5 by default in v12.13.1
         orig_fetch = ms.fetch_binance_klines
         try:
             bars = [
@@ -5484,7 +5484,7 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 config=ms.DEFAULT_CONFIG,
             )
             self.assertIsNotNone(res)
-            self.assertEqual(res["bt_engine"], "TREND_BREAKOUT_DONCHIAN20_CH3.5")
+            self.assertEqual(res["bt_engine"], "TREND_BREAKOUT_DONCHIAN16_CH3.5")
             self.assertIn("bt_profit_factor", res)
             self.assertIn("kaufman_er_20", res)
         finally:
@@ -5932,6 +5932,137 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         )
         self.assertEqual(n2_ok, 1)
         self.assertEqual(wl["positions"][0]["cap_tranches_filled"], 2)
+
+    def test_v12131_bug_bounty_five_fixes(self):
+        """Regression test for the 5 v12.13.1 bug bounty fixes:
+        1. _resolve_telegram_credentials reads flat notifications keys (not dead nested .telegram).
+        2. CAP_SNIPER profitable exit via Macro Trail logs TP2_HIT / SELL_CAP_SNIPER_TRAIL (not STOPPED_OUT).
+        3. No klines_bt_map typo left in market_scanner.py.
+        4. Real-money order ticket _extract_trend applies GK ISR (0.80x) & EqEMA20 (0.65x) haircuts.
+        5. discover_candidates.run_trend_breakout_asset_backtest enforces max_breakout_pct, max_initial_sl_pct, cooldown_days, and dynamic bt_engine.
+        """
+        import ops_analytics
+        import discover_candidates as dc
+
+        # 1. Flat Telegram config resolution (and legacy nested fallback)
+        en_f, tok_f, cid_f = ms._resolve_telegram_credentials(
+            {"notifications": {"enabled": True, "telegram_bot_token": "tok_flat", "telegram_chat_id": "cid_flat"}}
+        )
+        self.assertTrue(en_f)
+        self.assertEqual(tok_f, "tok_flat")
+        self.assertEqual(cid_f, "cid_flat")
+        en_l, tok_l, cid_l = ms._resolve_telegram_credentials(
+            {"notifications": {"telegram": {"enabled": True, "bot_token": "tok_leg", "chat_id": "cid_leg"}}}
+        )
+        self.assertTrue(en_l)
+        self.assertEqual(tok_l, "tok_leg")
+        self.assertEqual(cid_l, "cid_leg")
+
+        # 2. CAP_SNIPER profitable Macro Trail exit -> TP2_HIT & SELL_CAP_SNIPER_TRAIL
+        wl_cap = {
+            "positions": [
+                {
+                    "id": "2026-12-14-BTC-CAP",
+                    "symbol": "BTC",
+                    "strategy_sleeve": "CAP_SNIPER",
+                    "status": "ACTIVE_DCA",
+                    "date_added": "2026-12-14",
+                    "sim_initialized": True,
+                    "avg_entry_price": 47000.0,
+                    "reference_spot_price": 47000.0,
+                    "remaining_qty": 0.01,
+                    "cost_basis_remaining_usd": 470.0,
+                    "cut_loss": 68000.0,
+                    "highest_price_since_entry": 85000.0,
+                    "cap_macro_trail_active": True,
+                    "tranches": [{"id": "T1", "status": "FILLED", "price": 47000.0, "qty": 0.01, "usd": 470.0}],
+                }
+            ]
+        }
+        pw_cap = {
+            "initial_balance_usd": 10000.0,
+            "cash_balance_usd": 9530.0,
+            "trades": [],
+            "equity_curve": [],
+            "trailing_profit_exits_count": 0,
+            "stopped_out_count": 0,
+        }
+        assets_cap = {
+            "BTC": {
+                "symbol": "BTC",
+                "price": 67000.0,
+                "closed_1d_close": 67000.0,
+                "ema200_1d": 60000.0,
+                "atr_14": 2000.0,
+            }
+        }
+        _, alerts_cap, *_ = ms.evaluate_portfolio(
+            date(2027, 6, 1), wl_cap, assets_cap, pw_cap, dict(ms.DEFAULT_CONFIG)
+        )
+        self.assertEqual(wl_cap["positions"][0]["status"], "TP2_HIT")
+        self.assertEqual(wl_cap["positions"][0].get("runner_status"), "CLOSED_CAP_SNIPER_PROFIT")
+        self.assertEqual(pw_cap["trailing_profit_exits_count"], 1)
+        self.assertEqual(pw_cap["stopped_out_count"], 0)
+        self.assertEqual(pw_cap["trade_history"][-1]["action"], "SELL_CAP_SNIPER_TRAIL")
+        self.assertTrue(any("CAP SNIPER PROFIT EXIT" in a for a in alerts_cap))
+
+        # 3. Typo klines_bt_map completely removed from market_scanner.py
+        src_ms = Path(ms.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("klines_bt_map", src_ms)
+
+        # 4. Real-money Order Ticket applies GK ISR (0.80x) & EqEMA20 (0.65x) haircuts
+        base_cand = {
+            "symbol": "ETH",
+            "price": 3000.0,
+            "chandelier_stop_price": 2700.0,  # 10% SL dist -> 2.5 / 10 * 100 = 25.0% raw alloc
+            "composite_score": 80.0,
+        }
+        stressed_cand = dict(base_cand, gk_stress_haircut_applied=True, circuit_breaker_applied=True)
+        tk_base = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[base_cand],
+            mom_candidates=[],
+            dip_candidates=[],
+            capital_usd=1000.0,
+            config=dict(ms.DEFAULT_CONFIG),
+        )
+        tk_stress = ops_analytics.build_real_money_order_tickets(
+            trend_candidates=[stressed_cand],
+            mom_candidates=[],
+            dip_candidates=[],
+            capital_usd=1000.0,
+            config=dict(ms.DEFAULT_CONFIG),
+        )
+        self.assertEqual(tk_base[0]["alloc_pct"], 25.0)
+        # 25.0 * 0.80 * 0.65 = 13.0%
+        self.assertEqual(tk_stress[0]["alloc_pct"], 13.0)
+
+        # 5. discover_candidates single-asset backtest supports dynamic label & Anti-Climax max_breakout_pct
+        n_dc = 120
+        opens_dc = [100.0] * n_dc
+        highs_dc = [101.0] * n_dc
+        lows_dc = [99.0] * n_dc
+        closes_dc = [100.0] * n_dc
+        # Single huge +35% climax breakout bar at t=50 then crash at t=60
+        for t_i in range(50, 60):
+            opens_dc[t_i] = 135.0
+            highs_dc[t_i] = 138.0
+            lows_dc[t_i] = 134.0
+            closes_dc[t_i] = 136.0
+        for t_i in range(60, n_dc):
+            opens_dc[t_i] = 90.0
+            highs_dc[t_i] = 92.0
+            lows_dc[t_i] = 88.0
+            closes_dc[t_i] = 90.0
+        bt_blocked = dc.run_trend_breakout_asset_backtest(
+            highs_dc, lows_dc, closes_dc, opens=opens_dc, max_breakout_pct=20.0, min_er20=0.0
+        )
+        bt_unblocked = dc.run_trend_breakout_asset_backtest(
+            highs_dc, lows_dc, closes_dc, opens=opens_dc, max_breakout_pct=0.0, min_er20=0.0, donchian_days=20
+        )
+        self.assertEqual(bt_blocked["bt_engine"], "TREND_BREAKOUT_DONCHIAN16_CH3.5")
+        self.assertEqual(bt_unblocked["bt_engine"], "TREND_BREAKOUT_DONCHIAN20_CH3.5")
+        self.assertEqual(bt_blocked["bt_signals"], 0)
+        self.assertGreaterEqual(bt_unblocked["bt_signals"], 1)
 
 
 if __name__ == "__main__":
