@@ -1,68 +1,68 @@
 # Daily Crypto Spot Analyst — Quant Science `v12.13.1`
 
 Shariah-compliant, Spot-only quantitative crypto market analyst, Tokocrypto Indonesia read-only portfolio tracker, and `$10,000` virtual real-life simulation engine.  
-Built with **Pure Python standard library** (zero mandatory third-party dependencies).
+Built with the **Pure Python standard library** (zero mandatory third-party dependencies).
 
 > **Engine Status:** Frozen / Production-Ready (`v12.13.1`).  
-> Operational focus: daily disciplined execution (**Skenario A** Order Ticket) + monthly universe hygiene (`discover_candidates.py`).
+> Operational focus: disciplined daily execution (**Scenario A** Order Ticket) + monthly universe hygiene (`discover_candidates.py`).
 
 ---
 
-## Ringkasan Sistem (`v12.13.1`)
+## System Overview (`v12.13.1`)
 
 - **Core Strategy — Pure Trend-Breakout (`6T+0M+0D`):**
   - `Donchian 16D` breakout + `Chandelier Exit 22D / 3.5× ATR` + `Kaufman ER20 ≥ 0.25`.
-  - Payoff & Risk Hardening: `Cap Initial SL ≤ 20%`, `Breakeven Shield +1.7× ATR`, `Anti-Climax MaxBO ≤ 20%`, `Cooldown 1D`, `Winner Pyramiding +50%` (max 1×), `Vol-Target 2.5%` (`6%–26%`), `Max 6 Slot` (`2/sector`), `Max Portfolio Heat 10%`, `EqCurve EMA20 (0.65×)`, `GK ISR (0.80×)`, `Abdi-Ranaldo CHL Spread Gate`, & `Dynamic Compounding 75/50/35%`.
+  - Payoff & Risk Hardening: `Cap Initial SL ≤ 20%`, `Breakeven Shield +1.7× ATR`, `Anti-Climax MaxBO ≤ 20%`, `Cooldown 1D`, `Winner Pyramiding +50%` (max 1×), `Vol-Target 2.5%` (`6%–26%`), `Max 6 Slots` (`2/sector`), `Max Portfolio Heat 10%`, `EqCurve EMA20 (0.65×)`, `GK ISR (0.80×)`, `Abdi-Ranaldo CHL Spread Gate`, & `Dynamic Compounding 75/50/35%`.
 - **Orthogonal Crash Module — `#6A Macro Capitulation Sniper`:**
-  - Triggered only in deep crypto bear markets (`BTC ≤ -55%` from 2Y ATH & `< EMA200`).
-  - Accumulates `100% BTC Spot` (`20%` cash split into `3×` tranches spaced `30` days, `no-overlap` with Trend slots) and protects bull-run gains with **`Macro Trail -22%`** (activates once `1D Close > EMA200` and `≥ +25%` above average entry).
+  - Triggered only during deep crypto bear markets (`BTC ≤ -55%` from 2Y ATH & `< EMA200`).
+  - Accumulates `100% BTC Spot` (`20%` cash split into `3×` tranches spaced `30` days, `no-overlap` with Trend slots) and locks in bull-run gains with **`Macro Trail -22%`** (activates once `1D Close > EMA200` and `≥ +25%` above average entry).
 - **Indonesia / Tokocrypto Compliance (`tokocrypto_only_universe = true`):**
   - Active `UNIVERSE` of **26 regulated coins** (excludes non-Tokocrypto listings such as `ZEC`).
-  - **Smart 6-Slot Hybrid** sizing (`_IDR` min `Rp 20.000` / Smart Floor `Rp 21.000 ≤ 30%`, `_USDT` min `$5.00` / Smart Floor `$5.20 ≤ 26%`).
-  - Models Tokocrypto fee (`0.15%`) & PMK 50/2025 PPh Pasal 22 (`0.21%` on sell) plus **Read-Only API Sync** (USDT + IDR free cash combined, auto-deposit detection, NAV Time-Weighted Return).
+  - **Smart 6-Slot Hybrid** sizing (`_IDR` min `Rp 20,000` / Smart Floor `Rp 21,000 ≤ 30%`, `_USDT` min `$5.00` / Smart Floor `$5.20 ≤ 26%`).
+  - Models Tokocrypto fee (`0.15%`) & PMK 50/2025 PPh Pasal 22 (`0.21%` on sell) plus **Read-Only API Sync** (combined USDT + IDR free cash, auto-deposit detection, and NAV Time-Weighted Return).
 - **Interactive Local Web Dashboard & Telegram Reporting:**
-  - Glassmorphic 7-view local HTML dashboard (`reports/dashboard.html`) with live **Order Ticket Skenario A** (`$` & `Rp` + `-5%` App Emergency SL), **Daily PNL**, **Smart 6-Slot DCA Simulator (`1Y–8Y`)**, **Near-Breakout Radar**, **Macro Event Countdown**, **Execution Logs**, and **8Y Stress Audit**.
+  - Glassmorphic 7-view local HTML dashboard (`reports/dashboard.html`) with live **Scenario A Order Ticket** (`$` & `Rp` + `-5%` App Emergency SL), **Daily PNL**, **Smart 6-Slot DCA Simulator (`1Y–8Y`)**, **Near-Breakout Radar**, **Macro Event Countdown**, **Execution Logs**, and **8Y Stress Audit**.
   - Rich HTML Telegram briefing + mobile portrait dark-mode PNG dashboard (`telegram_visuals.py`, optional `Pillow`).
 
-### Hasil Audit & Validasi (`2018-10-26` → `2026-12-13`)
+### Verified Audit & Validation Results (`2018-10-26` → `2026-12-13`)
 
-| Skenario Uji (`v12.13.1`) | Ekuitas Akhir | Net ROI | MaxDD | Calmar | Sharpe | PF |
+| Test Scenario (`v12.13.1`) | Final Equity | Net ROI | MaxDD | Calmar | Sharpe | PF |
 | :--- | ---: | ---: | ---: | :---: | :---: | :---: |
-| **Baseline 8Y (`$10,000` Lump Sum, 26 Koin)** | **$1,450,393.01** | `+14,403.93%` | `-34.10%` | `2.47` | `1.66` | `3.28` |
-| Leave-Top1-Out (Tanpa `QNT`) | `$1,210,866.19` | `+12,008.66%` | `-33.69%` | `2.38` | `1.63` | `2.87` |
+| **Baseline 8Y (`$10,000` Lump Sum, 26 Coins)** | **$1,450,393.01** | `+14,403.93%` | `-34.10%` | `2.47` | `1.66` | `3.28` |
+| Leave-Top1-Out (Excluding `QNT`) | `$1,210,866.19` | `+12,008.66%` | `-33.69%` | `2.38` | `1.63` | `2.87` |
 | LUNA/FTT + 2024 Collapse (`-95%/-90%/-85%`) | `$1,430,324.10` | `+14,203.24%` | `-35.16%` | `2.39` | `1.64` | `3.20` |
 | 2× Friction Shock (Double Fee & Slippage) | `$1,016,016.32` | `+10,060.16%` | `-34.28%` | `2.23` | `1.55` | `2.54` |
-| **Out-of-Sample Unseen (24 Koin Asing, 0 Param Change)** | **$549,772.70** | `+5,397.73%` | `-37.61%` | `1.69` | `1.53` | `1.96` |
+| **Out-of-Sample Unseen (24 Foreign Coins, 0 Param Changes)** | **$549,772.70** | `+5,397.73%` | `-37.61%` | `1.69` | `1.53` | `1.96` |
 
-- **Monte Carlo 1,000× Block Bootstrap:** `PASS_INSTITUTIONAL_RESILIENCE` (`100.0%` profit prob, `P5 $174,216` / `Median $971,432`).
-- **Smart 6-Slot DCA 8Y (`96 bln`, War-Chest `BTC ≤ EMA50`, Dinamis `75/50/35%`):**
-  - `Rp 500rb/bln` (setor `Rp 48 jt`) → **`Rp 1,020.91 jt`** (`TWR +10,784.2%`, `MaxDD -35.4%`)
-  - `Rp 1jt/bln` (setor `Rp 96 jt`) → **`Rp 2,050.96 jt`** (`TWR +10,916.0%`, `MaxDD -35.4%`)
-  - `Rp 5jt/bln` (setor `Rp 480 jt`) → **`Rp 10,251.29 jt`** (`TWR +10,900.8%`, `MaxDD -35.4%`)
-- Arsip tabel breakdown lengkap tersedia di folder [`reference_breakdowns/`](reference_breakdowns/00_README_INDEX.md).
+- **Monte Carlo 1,000× Block Bootstrap:** `PASS_INSTITUTIONAL_RESILIENCE` (`100.0%` profit probability, `P5 $174,216` / `Median $971,432`).
+- **Smart 6-Slot DCA 8Y (`96 mos`, War-Chest `BTC ≤ EMA50`, Dynamic `75/50/35%`):**
+  - `Rp 500K/mo` (deposited `Rp 48M`) → **`Rp 1,020.91M`** (`TWR +10,784.2%`, `MaxDD -35.4%`)
+  - `Rp 1M/mo` (deposited `Rp 96M`) → **`Rp 2,050.96M`** (`TWR +10,916.0%`, `MaxDD -35.4%`)
+  - `Rp 5M/mo` (deposited `Rp 480M`) → **`Rp 10,251.29M`** (`TWR +10,900.8%`, `MaxDD -35.4%`)
+- Full archived breakdown tables are available in [`reference_breakdowns/`](reference_breakdowns/00_README_INDEX.md).
 
 ---
 
-## Panduan Setup di Laptop Baru (Step-by-Step)
+## Setup Guide on a New Laptop (Step-by-Step)
 
-### 1. Prasyarat
-- **Python `3.11+`** (terverifikasi pada Windows PowerShell & Linux/macOS).
-- **Git** & koneksi internet (mengakses endpoint publik Binance, CoinGecko, DeFiLlama, dan Tokocrypto).
-- *(Opsional)* **`Pillow`** jika ingin kartu PNG dark-mode dikirim ke Telegram (`sendPhoto`).
+### 1. Prerequisites
+- **Python `3.11+`** (verified on Windows PowerShell & Linux/macOS).
+- **Git** & internet connection (accesses public Binance, CoinGecko, DeFiLlama, and Tokocrypto endpoints).
+- *(Optional)* **`Pillow`** if you want dark-mode PNG dashboard cards sent to Telegram (`sendPhoto`).
 
-### 2. Clone Repository
+### 2. Clone the Repository
 ```powershell
 git clone https://github.com/ArovaSyams/daily-crypto-spot-analyst.git
 cd daily-crypto-spot-analyst
 ```
 
-*(Opsional — untuk gambar PNG dashboard di Telegram)*:
+*(Optional — for Telegram PNG dashboard cards)*:
 ```powershell
 pip install pillow
 ```
 
-### 3. Buat File Konfigurasi Lokal
-Salin template publik menjadi file konfigurasi lokal (file ini otomatis di-gitignore agar secret aman):
+### 3. Create Local Configuration
+Copy the public template to your local config file (automatically gitignored so your secrets stay safe):
 
 **Windows (PowerShell):**
 ```powershell
@@ -74,35 +74,35 @@ Copy-Item config\scanner_config.example.json config\scanner_config.json
 cp config/scanner_config.example.json config/scanner_config.json
 ```
 
-Edit `config/scanner_config.json` sesuai kebutuhan:
+Edit `config/scanner_config.json` as needed:
 
-#### A. Setup Notifikasi Telegram *(Opsional)*
-1. Buat bot lewat **@BotFather** di Telegram dan salin `bot_token`.
-2. Dapatkan `chat_id` Anda (mis. lewat **@userinfobot**).
-3. Isi di `config/scanner_config.json` (atau set environment variable `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID`):
+#### A. Telegram Notifications *(Optional)*
+1. Create a bot via **@BotFather** on Telegram and copy your `bot_token`.
+2. Get your `chat_id` (e.g., via **@userinfobot**).
+3. Add them to `config/scanner_config.json` (or set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` environment variables):
 ```json
 "notifications": {
   "enabled": true,
-  "telegram_bot_token": "ISI_BOT_TOKEN_ANDA",
-  "telegram_chat_id": "ISI_CHAT_ID_ANDA",
+  "telegram_bot_token": "YOUR_BOT_TOKEN",
+  "telegram_chat_id": "YOUR_CHAT_ID",
   "discord_webhook_url": "",
   "notify_on_state_transition_only": false,
   "send_dashboard_image": true
 }
 ```
 
-#### B. Setup Tokocrypto Read-Only API *(Opsional — Skenario A)*
-1. Di Tokocrypto, buat API Key baru dengan izin **Read-Only (`Hanya dibaca`) saja**.
-   - **Matikan** `Memungkinkan perdagangan` (trade) dan **matikan** `Memungkinkan penarikan` (withdraw).
-   - Sistem ini **tidak pernah** mengirim order otomatis (`POST`/`DELETE`).
-2. Isi di `config/scanner_config.json`:
+#### B. Tokocrypto Read-Only API *(Optional — Scenario A)*
+1. In Tokocrypto, create a new API Key with **Read-Only (`View Only`) permission only**.
+   - **Disable** `Enable Trading` and **disable** `Enable Withdrawals`.
+   - This system **never** places automated orders (`POST`/`DELETE`).
+2. Add it to `config/scanner_config.json`:
 ```json
 "real_money_sync": {
   "enabled": true,
   "exchange": "tokocrypto",
   "quote_currency": "USDT",
-  "api_key": "ISI_API_KEY_READ_ONLY",
-  "api_secret": "ISI_API_SECRET_READ_ONLY",
+  "api_key": "YOUR_READ_ONLY_API_KEY",
+  "api_secret": "YOUR_READ_ONLY_API_SECRET",
   "filter_to_universe": true,
   "ignore_assets": [],
   "fee_bps": 15.0,
@@ -112,25 +112,25 @@ Edit `config/scanner_config.json` sesuai kebutuhan:
 }
 ```
 
-> **Catatan keamanan:** Jangan pernah commit `config/scanner_config.json`, `state/real_money_wallet.json`, atau `data/real_money_sync_latest.json`. Ketiganya sudah terdaftar di `.gitignore`.
+> **Security Note:** Never commit `config/scanner_config.json`, `state/real_money_wallet.json`, or `data/real_money_sync_latest.json`. All three are listed in `.gitignore`.
 
-### 4. Verifikasi Instalasi & Unit Test
+### 4. Verify Installation & Unit Tests
 ```powershell
 python -m unittest discover -s tests -p "test_*.py"
 ```
-Pastikan seluruh test suite lulus (`117/117 OK`).
+Confirm all unit tests pass (`117/117 OK`).
 
-### 5. Jalankan Scan Pertama & Buka Web Dashboard
+### 5. Run the First Scan & Open the Web Dashboard
 ```powershell
 python market_scanner.py
 python web_dashboard.py
 ```
-Di Windows, Anda juga bisa langsung double-click **`OPEN_DASHBOARD.bat`** untuk meregenerate sekaligus membuka `reports/dashboard.html` di browser.
+On Windows, you can also double-click **`OPEN_DASHBOARD.bat`** to regenerate and open `reports/dashboard.html` in your default browser.
 
-> Jika memindahkan riwayat dompet virtual dari laptop lama, salin juga folder `state/` (`paper_wallet.json`, `watchlist_state.json`, dan jika perlu `real_money_wallet.json`) serta `history/scans_history.jsonl` secara manual (jangan lewat Git publik untuk saldo riil).
+> If migrating an existing virtual wallet from another laptop, manually copy the `state/` folder (`paper_wallet.json`, `watchlist_state.json`, and optionally `real_money_wallet.json`) and `history/scans_history.jsonl` (never push private real balances to public Git).
 
-### 6. Reset Uang Simulasi Virtual (Mulai dari Awal)
-Repository ini menyimpan histori simulasi pemiliknya di folder `state/`. Jika Anda ingin mulai simulasi virtual dari nol (`$10,000` tunai, `0` posisi aktif, `0` histori trade):
+### 6. Reset Virtual Simulation Wallet (Start from Scratch)
+The repository may include existing simulation history in `state/`. To start the virtual simulation completely fresh (`$10,000` cash, `0` active positions, `0` trade history):
 
 **Windows (PowerShell):**
 ```powershell
@@ -146,18 +146,18 @@ python3 market_scanner.py
 python3 web_dashboard.py
 ```
 
-- File `.bak` **wajib** ikut dihapus agar fitur *auto-recovery* tidak memulihkan saldo lama.
-- Saat `python market_scanner.py` dijalankan, sistem otomatis membuat ulang `paper_wallet.json` (`$10,000.00` fresh) dan `watchlist_state.json` kosong.
-- **Ingin modal virtual selain `$10,000`?** Setelah file terbuat, edit nilai `"initial_balance_usd"` dan `"cash_balance_usd"` di `state/paper_wallet.json` menjadi nominal yang sama (mis. `1000.0`), lalu jalankan `python web_dashboard.py`.
-- *(Opsional)* Jika ingin me-reset catatan portofolio riil Tokocrypto lokal (TWR kembali ke `0.00%`), hapus `state/real_money_wallet.json` lalu jalankan `python market_scanner.py --sync-real`.
+- **Always delete the `.bak` files as well** so the auto-recovery safeguard does not restore old balances.
+- Running `python market_scanner.py` automatically recreates a fresh `$10,000.00` `paper_wallet.json` and an empty `watchlist_state.json`.
+- **Want a custom starting virtual balance (other than `$10,000`)?** Edit both `"initial_balance_usd"` and `"cash_balance_usd"` in `state/paper_wallet.json` to the same amount (e.g., `1000.0`), then run `python web_dashboard.py`.
+- *(Optional)* To reset local Tokocrypto real-money tracking (TWR back to `0.00%`), delete `state/real_money_wallet.json` and run `python market_scanner.py --sync-real`.
 
 ---
 
-## Prompt Cron / Automasi (Persis Sesuai Automation Aktif)
+## Automation / Cron Prompts (Exact Match to Active Automations)
 
-> Prompt di bawah disalin **persis** dari konfigurasi automation (`sidecar.json`, versi **`v12.13.1`**). Saat dipakai di laptop lain, cukup ganti path `C:/Users/wifqo/.gemini/antigravity/scratch/daily-crypto-spot-analyst` dan zona waktu `CRON_TZ=Europe/Istanbul` (mis. `CRON_TZ=Asia/Jakarta`) sesuai perangkat Anda.
+> The prompts below are copied **verbatim** from the active automation configs (`sidecar.json`, **`v12.13.1`**). On another laptop, simply replace the repo path `C:/Users/wifqo/.gemini/antigravity/scratch/daily-crypto-spot-analyst` and timezone `CRON_TZ=Europe/Istanbul` (e.g., `CRON_TZ=Asia/Jakarta`) to match your machine.
 
-### 1. Cron Harian — `CRON_TZ=Europe/Istanbul 0 8 * * *` (`Daily Crypto Spot Analyst`)
+### 1. Daily Cron — `CRON_TZ=Europe/Istanbul 0 8 * * *` (`Daily Crypto Spot Analyst`)
 ```text
 You are the Crypto Spot Analyst (Quant Science v12.13.1 — Pure Trend-Breakout 6T+0M+0D + #6A Cap Sniper · 100% Virtual $10,000 Simulation + Skenario A Tokocrypto Order Ticket) delivering institutional-grade quantitative, econometric, and fundamental spot-only crypto research in Bahasa Indonesia, strictly compliant with Islamic Shariah principles (Fiqh Muamalah) and Indonesian Tokocrypto regulation (26 regulated coins, excluding non-listed coins such as ZEC). Execute these steps in strict order:
 
@@ -193,7 +193,7 @@ You are the Crypto Spot Analyst (Quant Science v12.13.1 — Pure Trend-Breakout 
   - 📄 **Laporan & Ringkasan:** [DASHBOARD.md](file:///C:/Users/wifqo/.gemini/antigravity/scratch/daily-crypto-spot-analyst/DASHBOARD.md)
 ```
 
-### 2. Cron Monitor Posisi — `CRON_TZ=Europe/Istanbul 0 */3 * * *` (`Crypto Position Monitor (3H)`)
+### 2. 3-Hour Position Monitor Cron — `CRON_TZ=Europe/Istanbul 0 */3 * * *` (`Crypto Position Monitor (3H)`)
 ```text
 You are the lightweight Crypto Position Monitor (Quant Science v12.13.1 — Pure Trend-Breakout 6-Slot + #6A Cap Sniper · 100% Virtual $10,000 Simulation + Auto-Synced Real-Money Tokocrypto). Run `python C:/Users/wifqo/.gemini/antigravity/scratch/daily-crypto-spot-analyst/market_scanner.py --monitor-positions` via shell command. Do NOT run a full 26-asset market scan here (that runs separately at 08:00), and do NOT run ad-hoc inline Python scripts.
 
@@ -214,18 +214,18 @@ End your reply with a clear clickable link section so the user can open the fres
 Do NOT alter table columns, omit sections, or switch to prose/bullet lists across runs.
 ```
 
-### 3. Alternatif Tanpa AI Agent (Native OS Scheduler)
+### 3. Alternative Without an AI Agent (Native OS Scheduler)
 
 **Windows Task Scheduler (PowerShell):**
 ```powershell
-# Daily scan 08:00
-$repo = "C:\path\ke\daily-crypto-spot-analyst"
+# Daily scan at 08:00
+$repo = "C:\path\to\daily-crypto-spot-analyst"
 $py = (Get-Command python).Source
 $actDaily = New-ScheduledTaskAction -Execute $py -Argument "market_scanner.py" -WorkingDirectory $repo
 $trgDaily = New-ScheduledTaskTrigger -Daily -At "08:00"
 Register-ScheduledTask -TaskName "QuantScience_DailyScan" -Action $actDaily -Trigger $trgDaily -RunLevel Limited
 
-# Monitor posisi setiap 3 jam
+# Position monitor every 3 hours
 $actMon = New-ScheduledTaskAction -Execute $py -Argument "market_scanner.py --monitor-positions" -WorkingDirectory $repo
 $trgMon = New-ScheduledTaskTrigger -Once -At "00:00" -RepetitionInterval (New-TimeSpan -Hours 3)
 Register-ScheduledTask -TaskName "QuantScience_Monitor3H" -Action $actMon -Trigger $trgMon -RunLevel Limited
@@ -233,68 +233,68 @@ Register-ScheduledTask -TaskName "QuantScience_Monitor3H" -Action $actMon -Trigg
 
 **Linux / macOS (`crontab -e`):**
 ```cron
-0 8 * * * cd /path/ke/daily-crypto-spot-analyst && /usr/bin/python3 market_scanner.py >> reports/cron_daily.log 2>&1
-0 */3 * * * cd /path/ke/daily-crypto-spot-analyst && /usr/bin/python3 market_scanner.py --monitor-positions >> reports/cron_monitor.log 2>&1
+0 8 * * * cd /path/to/daily-crypto-spot-analyst && /usr/bin/python3 market_scanner.py >> reports/cron_daily.log 2>&1
+0 */3 * * * cd /path/to/daily-crypto-spot-analyst && /usr/bin/python3 market_scanner.py --monitor-positions >> reports/cron_monitor.log 2>&1
 ```
 
 ---
 
-## Referensi Perintah CLI
+## CLI Command Reference
 
 ```powershell
-python market_scanner.py                          # Scan harian penuh + auto-paper + Telegram + dashboard
-python market_scanner.py --dry-run                # Preview scan tanpa mengubah state/mengirim notif
-python market_scanner.py --monitor-positions      # Cek posisi aktif & trailing stop (siklus 3 jam)
-python market_scanner.py --web-dashboard          # Regenerate reports/dashboard.html saja
-python market_scanner.py --backtest-portfolio     # Backtest walk-forward 1500D + audit CPCV/PBO
-python market_scanner.py --weekly-report          # Generate & kirim Weekly Executive Report
-python market_scanner.py --sync-real              # Sinkronisasi manual Tokocrypto Read-Only
-python market_scanner.py --trigger-discovery      # Paksa jalankan Discovery Top-100 bulanan
-python discover_candidates.py                     # Screening bulanan koin di luar UNIVERSE
-python stress_test_suite.py                       # Audit stress-test 8Y + Monte Carlo + kurva DCA Smart 6-Slot
-python web_dashboard.py                           # Shortcut generate reports/dashboard.html
+python market_scanner.py                          # Full daily scan + auto-paper + Telegram + dashboard
+python market_scanner.py --dry-run                # Preview scan without modifying state or sending alerts
+python market_scanner.py --monitor-positions      # Check active positions & trailing stops (3H cycle)
+python market_scanner.py --web-dashboard          # Regenerate reports/dashboard.html only
+python market_scanner.py --backtest-portfolio     # 1500D walk-forward backtest + CPCV/PBO audit
+python market_scanner.py --weekly-report          # Generate & send Weekly Executive Report
+python market_scanner.py --sync-real              # Manual Tokocrypto Read-Only balance/order sync
+python market_scanner.py --trigger-discovery      # Force-run monthly Top-100 discovery radar
+python discover_candidates.py                     # Monthly screening of coins outside UNIVERSE
+python stress_test_suite.py                       # 8Y extreme stress test + Monte Carlo + Smart 6-Slot DCA curves
+python web_dashboard.py                           # Shortcut to regenerate reports/dashboard.html
 ```
 
 ---
 
-## Struktur Folder Proyek
+## Project Structure
 
 ```text
 daily-crypto-spot-analyst/
-├── market_scanner.py                  # Engine utama scanner, backtest 1500D, CPCV/PBO & virtual $10K
-├── ops_analytics.py                   # Order ticket Skenario A, Smart 6-Slot Hybrid, radar & guard
-├── tokocrypto_sync.py                 # Client Tokocrypto Read-Only, PPh22 PMK 50/2025 & NAV TWR
-├── telegram_visuals.py                # Renderer kartu PNG dark-mode untuk Telegram sendPhoto
-├── web_dashboard.py                   # Generator dashboard HTML interaktif 7 tab
-├── stress_test_suite.py               # Extreme stress test 8Y, Monte Carlo & simulator DCA Smart 6-Slot
-├── discover_candidates.py             # Radar discovery Top-100 bulanan (sinkron aturan v12.13.1)
-├── OPEN_DASHBOARD.bat                 # Launcher cepat dashboard HTML di Windows
-├── DASHBOARD.md                       # Ringkasan dashboard Markdown terbaru
-├── PATCH_NOTES.md                     # Riwayat versi lengkap (v1.0 → v12.13.1)
-├── README.md                          # Panduan setup, cron prompt & referensi repo
+├── market_scanner.py                  # Core scanner, 1500D backtest, CPCV/PBO & virtual $10K engine
+├── ops_analytics.py                   # Scenario A order tickets, Smart 6-Slot Hybrid, radar & guards
+├── tokocrypto_sync.py                 # Tokocrypto Read-Only client, PPh22 PMK 50/2025 & NAV TWR
+├── telegram_visuals.py                # Dark-mode PNG card renderer for Telegram sendPhoto
+├── web_dashboard.py                   # 7-view interactive HTML dashboard generator
+├── stress_test_suite.py               # 8Y extreme stress test, Monte Carlo & Smart 6-Slot DCA simulator
+├── discover_candidates.py             # Monthly Top-100 discovery radar (synced to v12.13.1 rules)
+├── OPEN_DASHBOARD.bat                 # Quick Windows dashboard launcher
+├── DASHBOARD.md                       # Latest Markdown dashboard summary
+├── PATCH_NOTES.md                     # Full version changelog (v1.0 → v12.13.1)
+├── README.md                          # Setup guide, cron prompts & repository reference
 ├── config/
-│   ├── scanner_config.example.json    # Template konfigurasi publik (aman untuk Git)
-│   ├── scanner_config.json            # Konfigurasi lokal & secrets Telegram/Tokocrypto (gitignored)
-│   └── macro_calendar.json            # Kalender event FOMC & US CPI (hingga akhir 2027)
+│   ├── scanner_config.example.json    # Public config template (safe for Git)
+│   ├── scanner_config.json            # Local runtime config & secrets (gitignored)
+│   └── macro_calendar.json            # FOMC & US CPI event calendar (through late 2027)
 ├── state/
-│   ├── watchlist_state.json           # Posisi aktif/tutup & cooldown virtual
-│   ├── paper_wallet.json              # Buku besar virtual $10,000, fee & kurva ekuitas
-│   └── real_money_wallet.json         # Saldo riil Tokocrypto & NAV TWR (gitignored)
+│   ├── watchlist_state.json           # Active/closed virtual positions & cooldowns
+│   ├── paper_wallet.json              # Virtual $10,000 ledger, fees & equity curve
+│   └── real_money_wallet.json         # Tokocrypto real balances & NAV TWR (gitignored)
 ├── data/
-│   ├── latest_scan.json               # Snapshot JSON scan harian terbaru
-│   ├── portfolio_backtest_latest.json # Hasil JSON backtest 1500D & CPCV/PBO
-│   ├── stress_test_latest.json        # Hasil JSON audit stress-test 8Y & matriks DCA Smart 6-Slot
-│   ├── discovery_latest.json          # Hasil JSON discovery bulanan
-│   └── universe_health_latest.json    # Status kesehatan & risiko delisting UNIVERSE
+│   ├── latest_scan.json               # Latest daily scan JSON snapshot
+│   ├── portfolio_backtest_latest.json # 1500D backtest & CPCV/PBO JSON output
+│   ├── stress_test_latest.json        # 8Y stress test & Smart 6-Slot DCA matrix JSON
+│   ├── discovery_latest.json          # Monthly discovery JSON output
+│   └── universe_health_latest.json    # UNIVERSE health & delisting risk status
 ├── history/
-│   └── scans_history.jsonl            # Time-series harian untuk Spearman Rank IC
+│   └── scans_history.jsonl            # Daily score time-series for Spearman Rank IC
 ├── reports/
-│   ├── dashboard.html                 # Dashboard web interaktif lokal (gitignored, auto-generated)
-│   ├── PORTFOLIO_BACKTEST.md          # Laporan audit backtest 1500D & CPCV/PBO
-│   ├── STRESS_TEST_REPORT.md          # Laporan extreme stress-test 8Y
-│   ├── DISCOVERY_RADAR.md             # Laporan discovery bulanan
-│   └── YYYY-MM-DD_*.md                # Catatan harian scan & trade otomatis
-├── reference_breakdowns/              # Arsip tabel referensi 8Y & komparasi Unseen 24 koin
+│   ├── dashboard.html                 # Interactive local HTML dashboard (gitignored, auto-generated)
+│   ├── PORTFOLIO_BACKTEST.md          # 1500D walk-forward & CPCV/PBO report
+│   ├── STRESS_TEST_REPORT.md          # 8Y extreme stress test report
+│   ├── DISCOVERY_RADAR.md             # Monthly external discovery report
+│   └── YYYY-MM-DD_*.md                # Daily scan notes & auto-paper pick summaries
+├── reference_breakdowns/              # Archived 8Y trade breakdowns & 24-coin unseen comparison
 └── tests/
     └── test_scanner.py                # 117 deterministic stdlib unit tests
 ```
