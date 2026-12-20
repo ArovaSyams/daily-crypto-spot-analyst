@@ -1,5 +1,5 @@
 {
-  "version": "12.13.0",
+  "version": "12.13.1",
   "auto_paper_enabled": true,
   "auto_paper_top_n": 2,
   "dca_freeze_on_macro_block": true,
@@ -91,7 +91,7 @@
   "hrp_enabled": true,
   "auto_sell_time_stop_enabled": false,
   "stagnation_alert_days": 45,
-  "daily_schedule_time_local": "07:05",
+  "daily_schedule_time_local": "08:00",
   "run_monthly_discovery_on_day": 1,
   "auto_update_universe_enabled": true,
   "auto_universe_min_score": 65.0,
