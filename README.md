@@ -129,6 +129,28 @@ Di Windows, Anda juga bisa langsung double-click **`OPEN_DASHBOARD.bat`** untuk 
 
 > Jika memindahkan riwayat dompet virtual dari laptop lama, salin juga folder `state/` (`paper_wallet.json`, `watchlist_state.json`, dan jika perlu `real_money_wallet.json`) serta `history/scans_history.jsonl` secara manual (jangan lewat Git publik untuk saldo riil).
 
+### 6. Reset Uang Simulasi Virtual (Mulai dari Awal)
+Repository ini menyimpan histori simulasi pemiliknya di folder `state/`. Jika Anda ingin mulai simulasi virtual dari nol (`$10,000` tunai, `0` posisi aktif, `0` histori trade):
+
+**Windows (PowerShell):**
+```powershell
+Remove-Item state\paper_wallet.json, state\paper_wallet.json.bak, state\watchlist_state.json, state\watchlist_state.json.bak -ErrorAction SilentlyContinue
+python market_scanner.py
+python web_dashboard.py
+```
+
+**Linux / macOS:**
+```bash
+rm -f state/paper_wallet.json state/paper_wallet.json.bak state/watchlist_state.json state/watchlist_state.json.bak
+python3 market_scanner.py
+python3 web_dashboard.py
+```
+
+- File `.bak` **wajib** ikut dihapus agar fitur *auto-recovery* tidak memulihkan saldo lama.
+- Saat `python market_scanner.py` dijalankan, sistem otomatis membuat ulang `paper_wallet.json` (`$10,000.00` fresh) dan `watchlist_state.json` kosong.
+- **Ingin modal virtual selain `$10,000`?** Setelah file terbuat, edit nilai `"initial_balance_usd"` dan `"cash_balance_usd"` di `state/paper_wallet.json` menjadi nominal yang sama (mis. `1000.0`), lalu jalankan `python web_dashboard.py`.
+- *(Opsional)* Jika ingin me-reset catatan portofolio riil Tokocrypto lokal (TWR kembali ke `0.00%`), hapus `state/real_money_wallet.json` lalu jalankan `python market_scanner.py --sync-real`.
+
 ---
 
 ## Prompt Cron / Automasi (Siap Copy-Paste)
