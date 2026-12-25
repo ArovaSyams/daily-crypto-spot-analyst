@@ -50,7 +50,7 @@ CACHE_PATH = BASE_DIR / "cache" / "api_cache.json"
 SCANS_HISTORY_PATH = HISTORY_DIR / "scans_history.jsonl"
 TRADE_JOURNAL_PATH = HISTORY_DIR / "trade_journal.jsonl"
 
-SCANNER_VERSION = "12.13.0"
+SCANNER_VERSION = "12.13.1"
 USER_AGENT = f"DailyCryptoSpotAnalyst/{SCANNER_VERSION}"
 _CACHE_LOCK = threading.Lock()
 _CRITICAL_STATE_FILES = {"watchlist_state.json", "paper_wallet.json"}
@@ -10640,9 +10640,13 @@ def run_scan(
             )
             portfolio_heat["sector_counts"] = post_heat["sector_counts"]
             portfolio_heat["current_heat_pct"] = post_heat["current_heat_pct"]
+            portfolio_heat["trend_heat_pct"] = post_heat["trend_heat_pct"]
+            portfolio_heat["dip_heat_pct"] = post_heat["dip_heat_pct"]
             portfolio_heat["remaining_heat_pct"] = post_heat["remaining_heat_pct"]
+            portfolio_heat["dip_remaining_heat_pct"] = post_heat["dip_remaining_heat_pct"]
             portfolio_heat["active_symbols"] = post_heat["active_symbols"]
             portfolio_heat["heat_capped"] = post_heat["heat_capped"]
+            portfolio_heat["dip_heat_capped"] = post_heat["dip_heat_capped"]
             audited_positions, post_alerts, cooldown_symbols, _ = evaluate_portfolio(
                 today, watchlist, assets_by_sym, paper_wallet=paper_wallet, config=config
             )

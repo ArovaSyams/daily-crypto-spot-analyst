@@ -712,6 +712,7 @@ def generate_web_dashboard(
     # Header/meta values
     ver_str = html.escape(str(cfg.get("version") or "12.10.0"))
     gen_ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    gen_ts_short = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     drift_status = html.escape(str(drift.get("status") or "EARLY_SAMPLE"))
     drift_notes = html.escape(" ".join(drift.get("notes") or ["Memantau keselarasan eksekusi live vs backtest."]))
     eh = drift.get("edge_health") or {}
@@ -873,7 +874,10 @@ def generate_web_dashboard(
 <html lang="id">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#04080a" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="color-scheme" content="dark" />
 <link rel="icon" type="image/svg+xml" href="{favicon_href}" />
 <title>Quant Science v{ver_str} — Glass Spot Terminal</title>
@@ -1151,6 +1155,7 @@ def generate_web_dashboard(
 
   /* Grids & Positions */
   .grid-2 {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }}
+  .grid-2 > *, .hero-grid > *, .goal-3 > * {{ min-width: 0; }}
   .pos-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }}
   .pos-card {{
     background: rgba(255,255,255,0.028); border: 1px solid var(--border);
@@ -1173,7 +1178,9 @@ def generate_web_dashboard(
   .chip-amber {{ background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(251,191,36,0.35); }}
   .chip-purple {{ background: rgba(139, 92, 246, 0.18); color: #c4b5fd; border: 1px solid rgba(167,139,250,0.35); }}
 
-  .tbl-wrap {{ overflow-x: auto; }}
+  .tbl-wrap {{ overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: rgba(45,212,191,0.35) transparent; }}
+  .tbl-wrap::-webkit-scrollbar {{ height: 6px; }}
+  .tbl-wrap::-webkit-scrollbar-thumb {{ background: rgba(45,212,191,0.32); border-radius: 999px; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 0.83rem; }}
   th, td {{ padding: 10px 11px; border-bottom: 1px solid rgba(255,255,255,0.06); text-align: left; }}
   th {{ color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }}
@@ -1201,18 +1208,163 @@ def generate_web_dashboard(
   .rm-secret.masked {{ filter: blur(7px); user-select: none; }}
   code {{ background: rgba(255,255,255,0.06); padding: 2px 5px; border-radius: 5px; font-size: 0.82em; }}
 
+  /* Mobile Sticky Header & Bottom App Dock (hidden on desktop) */
+  .mobile-header, .mobile-nav {{ display: none; }}
+
   /* Responsive */
   @media (max-width: 1100px) {{
     .hero-grid, .grid-2, .goal-3 {{ grid-template-columns: 1fr; }}
     .kpi-4 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
   }}
   @media (max-width: 820px) {{
-    .app-frame {{ grid-template-columns: 1fr; margin: 0; border-radius: 0; }}
-    .sidebar {{ border-right: none; border-bottom: 1px solid var(--border); }}
+    html, body {{ overflow-x: clip; }}
+    .app-frame {{
+      grid-template-columns: 1fr; margin: 0; border-radius: 0; border: none;
+      min-height: 100vh; box-shadow: none; overflow: visible;
+    }}
+    .sidebar {{ display: none; }}
+    .mobile-header {{
+      display: flex; flex-direction: column; gap: 10px;
+      position: sticky; top: 0; z-index: 40;
+      padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+      background: rgba(7, 13, 16, 0.92);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--border);
+    }}
+    .mhead-top {{
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }}
+    .mhead-brand {{ display: flex; align-items: center; gap: 9px; min-width: 0; overflow: hidden; }}
+    .mhead-brand > div {{ min-width: 0; overflow: hidden; }}
+    .mhead-brand .brand-mark {{ width: 30px; height: 30px; flex-shrink: 0; }}
+    .mhead-title {{ font-size: 0.92rem; font-weight: 700; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .mhead-sub {{ font-size: 0.68rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .mhead-btns {{ display: flex; align-items: center; gap: 6px; flex-shrink: 0; }}
+    .mhead-icon-btn {{
+      min-width: 36px; min-height: 36px; padding: 6px 9px; border-radius: 10px;
+      border: 1px solid var(--border); background: rgba(255,255,255,0.05);
+      color: var(--text); font-size: 0.82rem; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    }}
+    .mhead-icon-btn:active {{ background: rgba(45,212,191,0.18); border-color: var(--border-hi); }}
+    .mhead-pills {{
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    }}
+    .mhead-pill {{
+      display: flex; align-items: center; gap: 7px; padding: 7px 10px;
+      border-radius: 11px; background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+      font-size: 0.74rem; min-width: 0; cursor: pointer;
+    }}
+    .mhead-pill-txt {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .topbar {{ gap: 8px; }}
+    .topbar .top-actions {{ display: none; }}
+    .search-box {{ max-width: none; min-width: 0; width: 100%; padding: 9px 12px; }}
+    .search-box input {{ font-size: 16px; }}
+    .main {{
+      padding: 12px 12px calc(88px + env(safe-area-inset-bottom));
+      gap: 14px;
+    }}
+    .glass-card {{ padding: 14px; border-radius: 16px; }}
+    .card-head {{ gap: 8px; margin-bottom: 12px; }}
+    .card-title {{ font-size: 0.92rem; }}
+    .hero-bal {{ font-size: 1.48rem; }}
+    .chart-wrap {{ height: 210px; touch-action: pan-y; }}
+    .kpi-4 {{ gap: 10px; }}
+    .kpi-card {{ padding: 13px 12px; border-radius: 14px; }}
+    .kpi-head {{ font-size: 0.75rem; margin-bottom: 8px; gap: 6px; }}
+    .kpi-val {{ font-size: 1.18rem; }}
+    .kpi-sub {{ font-size: 0.71rem; line-height: 1.38; }}
+    .icon-box {{ width: 26px; height: 26px; font-size: 0.82rem; border-radius: 8px; flex-shrink: 0; }}
+    .pos-grid {{ grid-template-columns: 1fr; gap: 10px; }}
+    .pos-card {{ padding: 13px; }}
+    .pos-meta, .pos-foot {{ flex-wrap: wrap; gap: 4px 10px; font-size: 0.74rem; }}
+    .goal-card {{ padding: 14px; }}
+    .goal-num {{ font-size: 0.96rem; }}
+    .seg-tabs {{ width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .seg-btn {{ padding: 8px 10px; min-height: 38px; font-size: 0.78rem; text-align: center; }}
+    .tf-btn {{ padding: 7px 11px; min-height: 34px; font-size: 0.76rem; }}
+    .calc-bar {{ flex-direction: column; align-items: stretch; gap: 10px; }}
+    .calc-bar label {{
+      display: flex; flex-direction: column; gap: 5px; width: 100%; font-size: 0.78rem;
+    }}
+    .calc-bar input[type=number], .calc-bar select {{
+      width: 100% !important; margin-left: 0 !important; min-height: 40px; font-size: 16px !important;
+      padding: 8px 10px !important;
+    }}
+    .calc-bar > div {{ margin-left: 0 !important; width: 100%; }}
+    .tbl-wrap {{
+      margin: 0 -4px; padding: 0 4px 4px;
+      background:
+        linear-gradient(to right, rgba(9,15,18,0), rgba(9,15,18,0)),
+        linear-gradient(to left, rgba(45,212,191,0.06), rgba(9,15,18,0) 18px);
+    }}
+    table {{ font-size: 0.78rem; }}
+    th, td {{ padding: 8px 9px; white-space: nowrap; }}
+    .mobile-nav {{
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px;
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+      padding: 6px 4px calc(7px + env(safe-area-inset-bottom));
+      background: rgba(7, 13, 16, 0.95);
+      backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+      border-top: 1px solid rgba(45, 212, 191, 0.22);
+      box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.55);
+    }}
+    .mnav-btn {{
+      position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 2px; min-height: 48px; padding: 4px 2px; border: 1px solid transparent;
+      border-radius: 11px; background: transparent; color: var(--muted); cursor: pointer;
+      font-size: 0.62rem; font-weight: 600; line-height: 1.1; transition: all 0.15s ease;
+    }}
+    .mnav-ico {{ font-size: 1.08rem; line-height: 1; }}
+    .mnav-btn.active {{
+      color: #fff;
+      background: rgba(20, 184, 166, 0.22);
+      border-color: rgba(45, 212, 191, 0.42);
+      box-shadow: 0 0 14px rgba(20, 184, 166, 0.22);
+    }}
+    .mnav-badge {{
+      position: absolute; top: 3px; right: 5px;
+      min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px;
+      background: rgba(45, 212, 191, 0.92); color: #041214;
+      font-size: 0.58rem; font-weight: 800; display: grid; place-items: center;
+    }}
+  }}
+  @media (max-width: 360px) {{
+    .kpi-4 {{ grid-template-columns: 1fr; }}
+    .mhead-pills {{ grid-template-columns: 1fr; }}
+    .mnav-btn {{ font-size: 0.56rem; }}
   }}
 </style>
 </head>
 <body>
+<!-- MOBILE STICKY HEADER (<= 820px) -->
+<header class="mobile-header">
+  <div class="mhead-top">
+    <div class="mhead-brand" onclick="switchView('overview')" style="cursor:pointer">
+      <div class="brand-mark" style="background:none;box-shadow:none;padding:0">{brand_svg}</div>
+      <div>
+        <div class="mhead-title">Quant Science <span style="color:var(--teal)">v{ver_str}</span></div>
+        <div class="mhead-sub">Pure Spot Halal · {gen_ts_short}</div>
+      </div>
+    </div>
+    <div class="mhead-btns">
+      <span class="chip {'chip-red' if guard_is_alert else 'chip-teal'}" style="padding:4px 7px">{'🚨' if guard_is_alert else '🛡️'} {'ALERT' if guard_is_alert else 'SAFE'}</span>
+      <button id="mobileMaskBtn" type="button" class="mhead-icon-btn" onclick="toggleMaskSaldo()" title="Mask / Tampilkan Saldo">👁️</button>
+      <button type="button" class="mhead-icon-btn" onclick="location.reload()" title="Refresh">🔄</button>
+    </div>
+  </div>
+  <div class="mhead-pills">
+    <div class="mhead-pill" onclick="switchView('virtual')">
+      <span class="dot-live" style="flex-shrink:0"></span>
+      <span class="mhead-pill-txt">Virtual <b class="mono">${live_eq:,.2f}</b></span>
+    </div>
+    <div class="mhead-pill" onclick="switchView('real')">
+      <span class="{'dot-live' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'dot-warn'}" style="flex-shrink:0"></span>
+      <span class="mhead-pill-txt">TKO <b class="rm-secret mono">Rp {rm_eq_i:,}</b></span>
+    </div>
+  </div>
+</header>
+
 <div class="app-frame">
   <!-- LEFT GLASS SIDEBAR -->
   <aside class="sidebar">
@@ -1766,6 +1918,34 @@ def generate_web_dashboard(
   </main>
 </div>
 
+<!-- MOBILE FIXED BOTTOM NAVIGATION DOCK (<= 820px) -->
+<nav class="mobile-nav" aria-label="Navigasi Mobile">
+  <button type="button" class="mnav-btn active" data-view="overview" onclick="switchView('overview')">
+    <span class="mnav-ico">📊</span><span>Home</span>
+  </button>
+  <button type="button" class="mnav-btn" data-view="virtual" onclick="switchView('virtual')">
+    <span class="mnav-ico">🧪</span><span>Virtual</span>
+    {'<span class="mnav-badge">' + str(len(open_positions)) + '</span>' if len(open_positions) > 0 else ''}
+  </button>
+  <button type="button" class="mnav-btn" data-view="real" onclick="switchView('real')">
+    <span class="mnav-ico">💳</span><span>Real</span>
+    {'<span class="mnav-badge">' + str(len(tickets)) + '</span>' if len(tickets) > 0 else ''}
+  </button>
+  <button type="button" class="mnav-btn" data-view="dca" onclick="switchView('dca')">
+    <span class="mnav-ico">🧮</span><span>DCA</span>
+  </button>
+  <button type="button" class="mnav-btn" data-view="radar" onclick="switchView('radar')">
+    <span class="mnav-ico">🔭</span><span>Radar</span>
+    {'<span class="mnav-badge">' + str(len(near_bo or [])) + '</span>' if len(near_bo or []) > 0 else ''}
+  </button>
+  <button type="button" class="mnav-btn" data-view="history" onclick="switchView('history')">
+    <span class="mnav-ico">📒</span><span>Log</span>
+  </button>
+  <button type="button" class="mnav-btn" data-view="audit" onclick="switchView('audit')">
+    <span class="mnav-ico">🛡️</span><span>8Y</span>
+  </button>
+</nav>
+
 <script>
 const DATA = {payload_json};
 let heroSource = 'virtual';
@@ -1773,12 +1953,14 @@ let heroRange = 0;
 
 function switchView(name) {{
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.nav-btn, .mnav-btn').forEach(b => b.classList.remove('active'));
   const target = document.getElementById('view-' + name);
   if (target) target.classList.add('active');
-  const btn = document.querySelector(`.nav-btn[data-view="${{name}}"]`);
-  if (btn) btn.classList.add('active');
+  document.querySelectorAll(`.nav-btn[data-view="${{name}}"], .mnav-btn[data-view="${{name}}"]`).forEach(b => b.classList.add('active'));
   try {{ localStorage.setItem('qs_active_view', name); }} catch (e) {{}}
+  if (window.innerWidth <= 820) {{
+    try {{ window.scrollTo({{ top: 0, behavior: 'smooth' }}); }} catch (e) {{ window.scrollTo(0, 0); }}
+  }}
   requestAnimationFrame(drawAllCharts);
 }}
 
@@ -1835,7 +2017,7 @@ function setHeroSource(src) {{
 
 function setHeroRange(days, btnEl) {{
   heroRange = days;
-  document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('#view-overview .tf-btn').forEach(b => b.classList.remove('active'));
   if (btnEl) btnEl.classList.add('active');
   drawHeroChart();
 }}
@@ -1929,9 +2111,9 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
 
   if (tooltipId) {{
     const tip = document.getElementById(tooltipId);
-    c.onmousemove = evt => {{
+    const showTipAt = clientX => {{
       const rect = c.getBoundingClientRect();
-      const mxPos = evt.clientX - rect.left;
+      const mxPos = clientX - rect.left;
       const ratio = Math.max(0, Math.min(1, (mxPos - pad.l) / Math.max(1, w - pad.l - pad.r)));
       const idx = Math.round(ratio * (n - 1));
       const v0 = seriesList[0].data[idx];
@@ -1939,13 +2121,20 @@ function drawGlowChart(canvasId, datesArr, seriesList, ySuffix, tooltipId) {{
       if (tip && v0 !== undefined) {{
         tip.style.display = 'block';
         tip.innerHTML = `<div class="mono" style="font-weight:700;color:#5eead4">${{ySuffix === '$' ? formatUsd(v0) : (ySuffix === 'jt' ? 'Rp ' + Math.round(v0 * 1e6).toLocaleString('id-ID') : v0.toFixed(2) + '%')}}</div><div style="color:#849ca0;font-size:0.72rem">${{dt}}</div>`;
-        const left = Math.min(w - 135, Math.max(pad.l, xPos(idx) + 12));
+        const tipW = tip.offsetWidth || 135;
+        let left = xPos(idx) + 12;
+        if (left + tipW > w - 8) left = xPos(idx) - tipW - 12;
+        left = Math.max(8, Math.min(w - tipW - 8, left));
         const top = Math.max(8, yPos(v0) - 44);
         tip.style.left = left + 'px';
         tip.style.top = top + 'px';
       }}
     }};
+    c.onmousemove = evt => showTipAt(evt.clientX);
     c.onmouseleave = () => {{ if (tip) tip.style.display = 'none'; }};
+    c.ontouchstart = evt => {{ if (evt.touches && evt.touches[0]) showTipAt(evt.touches[0].clientX); }};
+    c.ontouchmove = evt => {{ if (evt.touches && evt.touches[0]) showTipAt(evt.touches[0].clientX); }};
+    c.ontouchend = () => {{ setTimeout(() => {{ if (tip) tip.style.display = 'none'; }}, 1800); }};
   }}
 }}
 
@@ -2220,6 +2409,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
 
   let effPct = Math.max(0.0, Number(basePct) || 0.0);
   let skipRank = false;
+  let isReady = false;
   let buyUsd = cap * (effPct / 100.0) * t1Frac;
   const capIdr = cap * fx;
   let statusChip = '<span class="chip chip-teal">✅ Siap Order</span>';
@@ -2233,6 +2423,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
   }} else if (hasIdr) {{
     const rawIdr = buyUsd * fx;
     if (rawIdr >= minIdr) {{
+      isReady = true;
       statusChip = '<span class="chip chip-teal">✅ Siap _IDR (≥ Rp 20rb)</span>';
     }} else if (adaptOn && capIdr >= minIdr) {{
       const floorIdr = Math.min(capIdr, 21000.0);
@@ -2240,6 +2431,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
       if (floorPct <= 30.0001) {{
         buyUsd = floorIdr / fx;
         effPct = floorPct;
+        isReady = true;
         statusChip = '<span class="chip chip-teal">✅ Siap _IDR (Floor Rp 21rb ≤ 30%)</span>';
       }} else {{
         statusChip = '<span class="chip chip-red">⚠️ Tunggu ≥ Rp 70rb (_IDR ≤ 30%)</span>';
@@ -2249,6 +2441,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
     }}
   }} else {{
     if (buyUsd >= minUsdt) {{
+      isReady = true;
       statusChip = '<span class="chip chip-teal">✅ Siap _USDT (≥ $5)</span>';
     }} else if (adaptOn && cap >= minUsdt) {{
       const floorUsd = Math.min(cap, 5.20);
@@ -2256,6 +2449,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
       if (floorPct <= 26.0001) {{
         buyUsd = floorUsd;
         effPct = floorPct;
+        isReady = true;
         statusChip = '<span class="chip chip-teal">✅ Siap _USDT (Floor $5.20 ≤ 26%)</span>';
       }} else {{
         statusChip = '<span class="chip chip-amber">⚠️ &lt; $5 / &gt; 26% cap (Pilih _IDR)</span>';
@@ -2268,7 +2462,7 @@ function calcAdaptiveAlloc(cap, basePct, t1Frac, rankIdx, sym, adaptOn, extraMet
   if (!unsupported && meta.substituted_from && !skipRank) {{
     statusChip = `<span class="chip chip-purple">🔄 Pengganti ${{meta.substituted_from}}</span> ` + statusChip;
   }}
-  return {{ stage, stageLabel, effPct, buyUsd, statusChip, skipRank }};
+  return {{ stage, stageLabel, effPct, buyUsd, statusChip, skipRank, isReady }};
 }}
 
 function toggleSimDrawer() {{
@@ -2396,7 +2590,7 @@ function renderTickets() {{
         stChip += ' <span class="chip chip-amber">Kas Bebas</span>';
       }}
     }}
-    if (!isHeld && isLiveCap && remCash !== null && buyUsd > 0 && !belowMinClamped) {{
+    if (!isHeld && isLiveCap && remCash !== null && adp.isReady && buyUsd > 0 && !belowMinClamped) {{
       remCash = Math.max(0.0, remCash - buyUsd);
     }}
     const buyIdr = Math.round(buyUsd * fx);
@@ -2411,7 +2605,7 @@ function renderTickets() {{
       ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
       : (t.sleeve === 'CAP_SNIPER' ? '<span class="chip chip-purple">Macro Trail -22%</span>' : '—');
     const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : (t.sleeve === 'CAP_SNIPER' ? ' | Macro Trail -22%' : '')}} | No Fixed TP`;
-    const actionBtn = buyUsd > 0 && !belowMinClamped
+    const actionBtn = adp.isReady && buyUsd > 0 && !belowMinClamped
       ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
       : `<span class="card-sub">—</span>`;
     return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{dispPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
@@ -2427,6 +2621,11 @@ function applyMaskState() {{
   if (btn) {{
     btn.dataset.masked = masked ? '1' : '0';
     btn.textContent = masked ? '🙈 Tampilkan Saldo' : '👁️ Mask Saldo';
+  }}
+  const mBtn = document.getElementById('mobileMaskBtn');
+  if (mBtn) {{
+    mBtn.dataset.masked = masked ? '1' : '0';
+    mBtn.textContent = masked ? '🙈' : '👁️';
   }}
 }}
 

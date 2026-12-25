@@ -6153,6 +6153,35 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         self.assertIn('excluded_tko = {str(s).upper() for s in (cfg.get("tokocrypto_excluded_symbols") or ["ZEC"])}', src_dc)
         self.assertIn("(sym not in excluded_tko)", src_dc)
 
+    def test_v12131_mobile_dashboard_and_routine_fixes(self):
+        """Regression test for v12.13.1 mobile interactive dashboard & routine audit fixes:
+        1. SCANNER_VERSION and DEFAULT_CONFIG['version'] synced to '12.13.1'.
+        2. market_scanner post_heat sync updates trend_heat_pct, dip_heat_pct, dip_remaining_heat_pct, dip_heat_capped.
+        3. web_dashboard includes interactive mobile header/bottom dock, touch chart handlers,
+           scoped #view-overview .tf-btn range selector, and adp.isReady copy-button guard.
+        """
+        import web_dashboard as wd
+
+        self.assertEqual(ms.SCANNER_VERSION, "12.13.1")
+        self.assertEqual(ms.DEFAULT_CONFIG["version"], "12.13.1")
+
+        src_ms = Path(ms.__file__).read_text(encoding="utf-8")
+        for key in ("trend_heat_pct", "dip_heat_pct", "dip_remaining_heat_pct", "dip_heat_capped"):
+            self.assertIn(f'portfolio_heat["{key}"] = post_heat["{key}"]', src_ms)
+
+        src_wd = Path(wd.__file__).read_text(encoding="utf-8")
+        for token in (
+            "viewport-fit=cover",
+            'class="mobile-header"',
+            'class="mobile-nav"',
+            'id="mobileMaskBtn"',
+            "c.ontouchstart",
+            "c.ontouchmove",
+            "#view-overview .tf-btn",
+            "adp.isReady && buyUsd > 0 && !belowMinClamped",
+        ):
+            self.assertIn(token, src_wd)
+
 
 if __name__ == "__main__":
     unittest.main()
