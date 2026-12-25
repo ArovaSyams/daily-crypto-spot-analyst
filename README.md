@@ -118,14 +118,16 @@ Edit `config/scanner_config.json` as needed:
 ```powershell
 python -m unittest discover -s tests -p "test_*.py"
 ```
-Confirm all unit tests pass (`117/117 OK`).
+Confirm all unit tests pass (`119/119 OK`).
 
-### 5. Run the First Scan & Open the Web Dashboard
+### 5. Run the First Scan & Open the Web Dashboard (Desktop + Mobile LAN PWA)
 ```powershell
 python market_scanner.py
-python web_dashboard.py
+python dashboard_server.py
 ```
-On Windows, you can also double-click **`OPEN_DASHBOARD.bat`** to regenerate and open `reports/dashboard.html` in your default browser.
+- **Desktop & Mobile WiFi Access:** Running `python dashboard_server.py` (or double-clicking **`OPEN_DASHBOARD.bat`** on Windows) regenerates `reports/dashboard.html`, opens `http://127.0.0.1:8787/` on your laptop, and prints a **scannable QR Code** for your local WiFi LAN URL (`http://<LAN_IP>:8787/`).
+- **Install as Mobile App (PWA):** Scan the QR code (or click **📱 Buka di HP** in the desktop top bar) from any phone on the same WiFi, then tap **Add to Home Screen / Install App** in Chrome or Safari for full-screen mobile access with **60-second Live Auto-Refresh**, **Smart War-Chest & Monthly DCA Tracker**, and **1-Tap Mobile Order Execution Cards** (with persistent daily Skenario A checklist).
+- **Offline Static Mode:** If you prefer opening the standalone HTML file without a local server, run `python web_dashboard.py` and open `reports/dashboard.html` directly.
 
 > If migrating an existing virtual wallet from another laptop, manually copy the `state/` folder (`paper_wallet.json`, `watchlist_state.json`, and optionally `real_money_wallet.json`) and `history/scans_history.jsonl` (never push private real balances to public Git).
 

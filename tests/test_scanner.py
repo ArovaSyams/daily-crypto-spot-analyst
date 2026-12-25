@@ -6182,6 +6182,127 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
         ):
             self.assertIn(token, src_wd)
 
+    def test_sprint1_pwa_lan_server_qr_war_chest_and_mobile_exec_cards(self):
+        """Regression test for Sprint 1 features:
+        1. Pure-Python ISO/IEC 18004 QR encoder (format bits 0x77C4, V1-V4 sizing, SVG & ASCII).
+        2. dashboard_server HTTP routes whitelist (/manifest.webmanifest, /sw.js, /icon.svg, /api/status, /api/qr, 404 on secrets).
+        3. ops_analytics.compute_dca_war_chest_status monthly deposit tracking, streak, and regime modes.
+        4. web_dashboard PWA manifest, QR modal, War-Chest card, and Mobile Order Execution Cards + checklist.
+        """
+        import http.client
+        import json
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        import dashboard_server as ds
+        import ops_analytics as oa
+        import web_dashboard as wd
+
+        # 1. QR ISO/IEC 18004 format bits & matrix sizing
+        self.assertEqual(ds._qr_format_bits(0), 0x77C4)
+        self.assertEqual(len(ds.generate_qr_matrix("http://1.2.3.4/")), 21)       # V1
+        self.assertEqual(len(ds.generate_qr_matrix("http://192.168.1.141:8787/")), 25)  # V2
+        svg = ds.qr_to_svg("http://192.168.1.141:8787/")
+        self.assertIn("<svg ", svg)
+        self.assertIn("<rect ", svg)
+        ascii_qr = ds.qr_to_ascii("http://192.168.1.141:8787/")
+        self.assertGreater(len(ascii_qr.splitlines()), 10)
+
+        # 2. War-Chest & DCA Discipline tracker
+        rw_sample = {
+            "usd_to_idr": 18000.0,
+            "usdt_free": 10.0,
+            "idr_free": 500000.0,
+            "cashflows": [
+                {"date": "2026-10-05", "type": "DEPOSIT", "amount_idr": 1000000},
+                {"date": "2026-11-03", "type": "DEPOSIT", "amount_idr": 1000000},
+                {"date": "2026-12-02", "type": "DEPOSIT", "amount_idr": 600000},
+            ],
+        }
+        wc_bear = oa.compute_dca_war_chest_status(
+            rw_sample,
+            {"macro_status": {"btc_above_ema50": False, "regime": "RISK_OFF"}},
+            {"dca_monthly_target_idr": 1000000},
+            today=date(2026, 12, 25),
+        )
+        self.assertEqual(wc_bear["mode"], "PARK_WAR_CHEST")
+        self.assertEqual(wc_bear["deposited_this_month_idr"], 600000)
+        self.assertEqual(wc_bear["remaining_this_month_idr"], 400000)
+        self.assertEqual(wc_bear["streak_months"], 3)
+        self.assertEqual(wc_bear["war_chest_idr"], 680000)
+
+        wc_bull = oa.compute_dca_war_chest_status(
+            rw_sample,
+            {"macro_status": {"btc_above_ema50": True, "regime": "EXPANSION"}},
+            today=date(2026, 12, 25),
+        )
+        self.assertEqual(wc_bull["mode"], "DEPLOY_BULL")
+
+        wc_cap = oa.compute_dca_war_chest_status(
+            rw_sample,
+            {"macro_status": {"btc_above_ema50": False}, "macro_capitulation_sniper": {"triggered": True}},
+            today=date(2026, 12, 25),
+        )
+        self.assertEqual(wc_cap["mode"], "DEPLOY_CAP_SNIPER")
+
+        # 3. Live ephemeral HTTP server route whitelist + security 404 check
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            (tmp_p / "reports").mkdir(parents=True, exist_ok=True)
+            (tmp_p / "config").mkdir(parents=True, exist_ok=True)
+            (tmp_p / "config" / "scanner_config.json").write_text('{"api_secret":"TOPSECRET"}', encoding="utf-8")
+            wd.generate_web_dashboard(base_dir=tmp_p, output_path=tmp_p / "reports" / "dashboard.html")
+
+            handler_cls = ds.make_handler_class(tmp_p, "192.168.1.99", 0)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/")
+                r_home = conn.getresponse()
+                body_home = r_home.read().decode("utf-8")
+                self.assertEqual(r_home.status, 200)
+                self.assertIn('id="warChestCard"', body_home)
+                self.assertIn('id="mobileQrModal"', body_home)
+                self.assertIn("exec-chk-box", body_home)
+                self.assertIn("/manifest.webmanifest", body_home)
+
+                conn.request("GET", "/manifest.webmanifest")
+                r_man = conn.getresponse()
+                man = json.loads(r_man.read().decode("utf-8"))
+                self.assertEqual(r_man.status, 200)
+                self.assertEqual(man["display"], "standalone")
+
+                conn.request("GET", "/sw.js")
+                r_sw = conn.getresponse()
+                self.assertEqual(r_sw.status, 200)
+                self.assertIn("serviceWorker" if False else "CACHE_NAME", r_sw.read().decode("utf-8"))
+
+                conn.request("GET", "/api/qr")
+                r_qr = conn.getresponse()
+                qr_j = json.loads(r_qr.read().decode("utf-8"))
+                self.assertEqual(r_qr.status, 200)
+                self.assertIn("<svg ", qr_j["qr_svg"])
+
+                conn.request("GET", "/api/status")
+                r_st = conn.getresponse()
+                st_j = json.loads(r_st.read().decode("utf-8"))
+                self.assertEqual(r_st.status, 200)
+                self.assertTrue(st_j["server_mode"])
+
+                # Security: arbitrary/config paths MUST return 404
+                for forbidden in ("/config/scanner_config.json", "/../config/scanner_config.json", "/state/real_money_wallet.json"):
+                    conn.request("GET", forbidden)
+                    r_f = conn.getresponse()
+                    r_f.read()
+                    self.assertEqual(r_f.status, 404, f"Forbidden path {forbidden} was not blocked!")
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

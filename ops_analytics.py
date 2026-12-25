@@ -977,3 +977,138 @@ def audit_universe_health(
         "frozen_symbols": frozen_syms,
         "assets": audited_rows,
     }
+
+
+def compute_dca_war_chest_status(
+    real_wallet: dict[str, Any] | None,
+    latest_scan: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+    today: date | None = None,
+    default_target_idr: float = 1_000_000.0,
+) -> dict[str, Any]:
+    """Compute monthly DCA discipline progress and Smart War-Chest deployment state.
+
+    Pure operational analytics helper (zero effect on strategy rules):
+      - Tracks current-month (YYYY-MM) deposits detected in real_money_wallet cashflows.
+      - Computes consecutive monthly DCA discipline streak & total active deposit months.
+      - Classifies live War-Chest directive based on BTC > EMA50 & Cap Sniper trigger:
+          * DEPLOY_CAP_SNIPER: Bear capitulation <= -55% ATH triggered (deploy 20% BTC sniper).
+          * DEPLOY_BULL: BTC > EMA50 (full Smart 6-Slot Trend-Breakout deployment).
+          * PARK_WAR_CHEST: Bear / Risk-Off (park monthly DCA as IDR/USDT War-Chest).
+    """
+    rw = real_wallet or {}
+    scan = latest_scan or {}
+    cfg = config or {}
+    ref_day = today or date.today()
+    cur_ym = ref_day.strftime("%Y-%m")
+
+    fx = float(rw.get("usd_to_idr") or cfg.get("usd_to_idr") or 16500.0)
+    if fx <= 0:
+        fx = 16500.0
+
+    target_idr = float(cfg.get("dca_monthly_target_idr") or default_target_idr)
+    if target_idr <= 0:
+        target_idr = default_target_idr
+
+    # Free War-Chest cash currently sitting ready in Tokocrypto (USDT + IDR)
+    usdt_free = max(0.0, float(rw.get("usdt_free") or 0.0))
+    idr_free = max(0.0, float(rw.get("idr_free") or 0.0))
+    war_chest_idr = round(idr_free + usdt_free * fx)
+    war_chest_usd = round(war_chest_idr / fx, 2) if fx > 0 else 0.0
+
+    # Aggregate monthly DEPOSIT cashflows (plus initial capital month fallback if cashflows empty)
+    monthly_dep_idr: dict[str, float] = {}
+    for cf in rw.get("cashflows") or []:
+        c_type = str(cf.get("type") or cf.get("kind") or "").upper()
+        if c_type not in ("DEPOSIT", "TOPUP", "AUTO_DEPOSIT", "INFLOW"):
+            continue
+        dt_str = str(cf.get("date") or "")[:7]
+        if len(dt_str) != 7 or dt_str[4] != "-":
+            continue
+        amt_idr = cf.get("amount_idr")
+        if amt_idr is None:
+            amt_usd = float(cf.get("amount_usd") or cf.get("delta_usd") or 0.0)
+            amt_idr = amt_usd * fx
+        val = max(0.0, float(amt_idr or 0.0))
+        if val > 0:
+            monthly_dep_idr[dt_str] = monthly_dep_idr.get(dt_str, 0.0) + val
+
+    # If no explicit cashflow rows yet, attribute initial_capital_idr to first equity_curve month
+    if not monthly_dep_idr:
+        init_idr = float(rw.get("initial_capital_idr") or 0.0)
+        eq_curve = rw.get("equity_curve") or []
+        first_ym = str(eq_curve[0].get("date") or "")[:7] if eq_curve else ""
+        if init_idr > 0 and len(first_ym) == 7:
+            monthly_dep_idr[first_ym] = init_idr
+
+    deposited_this_month_idr = round(monthly_dep_idr.get(cur_ym, 0.0))
+    progress_pct = round(min(100.0, (deposited_this_month_idr / target_idr) * 100.0), 1) if target_idr > 0 else 0.0
+    remaining_this_month_idr = max(0, int(round(target_idr - deposited_this_month_idr)))
+
+    # Consecutive monthly deposit streak ending at current month (or previous month if current not deposited yet)
+    def _prev_ym(ym: str) -> str:
+        y, m = int(ym[:4]), int(ym[5:7])
+        return f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+
+    streak_months = 0
+    probe_ym = cur_ym if monthly_dep_idr.get(cur_ym, 0.0) > 0 else _prev_ym(cur_ym)
+    while monthly_dep_idr.get(probe_ym, 0.0) > 0:
+        streak_months += 1
+        probe_ym = _prev_ym(probe_ym)
+
+    # Regime-aware War-Chest directive
+    macro = scan.get("macro_status") or {}
+    btc_above_ema50 = macro.get("btc_above_ema50")
+    macro_regime = str(macro.get("regime") or "UNKNOWN").upper()
+    cap_sniper = scan.get("macro_capitulation_sniper") or {}
+    cap_triggered = bool(cap_sniper.get("triggered"))
+    stand_aside = bool((scan.get("stand_aside") or {}).get("active"))
+
+    if cap_triggered:
+        wc_mode = "DEPLOY_CAP_SNIPER"
+        wc_badge = "🎯 DEPLOY CAP SNIPER (20% BTC)"
+        wc_advice = (
+            "Sinyal Capitulation Sniper aktif (BTC ≤ -55% ATH): deploy 20% kas War-Chest ke BTC Spot "
+            "(tanpa overlap dengan posisi Trend), sisa 80% tetap diparkir."
+        )
+    elif btc_above_ema50 is True:
+        wc_mode = "DEPLOY_BULL"
+        wc_badge = "🚀 MODE DEPLOY PENUH (BULL)"
+        wc_advice = (
+            "BTC di atas EMA50 (Bull Regime): setoran bulanan + kas War-Chest siap dialokasikan otomatis "
+            "ke sinyal Trend-Breakout valid (Smart 6-Slot Hybrid)."
+        )
+    else:
+        wc_mode = "PARK_WAR_CHEST"
+        wc_badge = "🏦 MODE PARKIR WAR-CHEST (BEAR)"
+        wc_advice = (
+            "BTC di bawah EMA50 (Bear / Risk-Off): parkirkan setoran DCA bulanan dalam kas IDR/USDT. "
+            "Jangan kejar koin jatuh — tunggu Bull Breakout atau sinyal Cap Sniper (-55% ATH)."
+        )
+
+    return {
+        "month": cur_ym,
+        "target_idr": int(round(target_idr)),
+        "deposited_this_month_idr": int(deposited_this_month_idr),
+        "remaining_this_month_idr": int(remaining_this_month_idr),
+        "progress_pct": progress_pct,
+        "month_completed": bool(deposited_this_month_idr >= target_idr),
+        "war_chest_idr": int(war_chest_idr),
+        "war_chest_usd": war_chest_usd,
+        "usdt_free": round(usdt_free, 2),
+        "idr_free": int(round(idr_free)),
+        "streak_months": streak_months,
+        "active_months_total": len(monthly_dep_idr),
+        "monthly_history": sorted(
+            [{"month": k, "deposited_idr": int(round(v))} for k, v in monthly_dep_idr.items()],
+            key=lambda x: x["month"],
+            reverse=True,
+        )[:6],
+        "mode": wc_mode,
+        "badge": wc_badge,
+        "advice": wc_advice,
+        "btc_above_ema50": btc_above_ema50,
+        "macro_regime": macro_regime,
+        "stand_aside": stand_aside,
+        "cap_sniper_triggered": cap_triggered,
+    }

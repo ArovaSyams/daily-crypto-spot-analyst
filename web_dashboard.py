@@ -823,6 +823,31 @@ def generate_web_dashboard(
         else f"Alokasi {cap_alloc_lbl}% kas ({cap_tr_cnt}× cicilan {cap_tgts_lbl} Spot · Macro Trail -{cap_trl_lbl}%)"
     )
 
+    try:
+        import ops_analytics as _oa_wc
+
+        war_chest = _oa_wc.compute_dca_war_chest_status(real_wallet, latest_scan, cfg)
+    except Exception:
+        war_chest = {
+            "month": datetime.now().astimezone().strftime("%Y-%m"),
+            "target_idr": 1_000_000,
+            "deposited_this_month_idr": 0,
+            "remaining_this_month_idr": 1_000_000,
+            "progress_pct": 0.0,
+            "month_completed": False,
+            "war_chest_idr": int(rm_eq_i if rm_configured else 0),
+            "war_chest_usd": round(rm_eq_u, 2),
+            "usdt_free": round(float(real_wallet.get("usdt_free") or 0.0), 2),
+            "idr_free": int(round(float(real_wallet.get("idr_free") or 0.0))),
+            "streak_months": 0,
+            "active_months_total": 0,
+            "monthly_history": [],
+            "mode": "PARK_WAR_CHEST",
+            "badge": "🏦 MODE PARKIR WAR-CHEST (BEAR)",
+            "advice": "Parkir setoran DCA bulanan dalam kas IDR/USDT sampai konfirmasi Bull atau Cap Sniper.",
+        }
+
+    today_iso = datetime.now().astimezone().date().isoformat()
     payload = {
         "dates": dates[-120:],
         "equity": [round(v, 2) for v in eq_vals[-120:]],
@@ -847,6 +872,8 @@ def generate_web_dashboard(
         "comp_neu": float(cfg.get("compounding_profit_fraction", 0.50)),
         "comp_bear": float(cfg.get("compounding_bear_fraction", 0.35)),
         "default_init_idr": int(rm_eq_i if (rm_configured and rm_eq_i > 0) else 0),
+        "war_chest": war_chest,
+        "today_iso": today_iso,
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
@@ -877,8 +904,11 @@ def generate_web_dashboard(
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#04080a" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Quant Spot" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="color-scheme" content="dark" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon.svg" />
 <link rel="icon" type="image/svg+xml" href="{favicon_href}" />
 <title>Quant Science v{ver_str} — Glass Spot Terminal</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1210,6 +1240,93 @@ def generate_web_dashboard(
 
   /* Mobile Sticky Header & Bottom App Dock (hidden on desktop) */
   .mobile-header, .mobile-nav {{ display: none; }}
+  .mobile-only-cards {{ display: none; }}
+  .desktop-only-tbl {{ display: block; }}
+
+  /* Sprint 1: Mobile Order Execution Cards + War-Chest Tracker + QR Modal */
+  .exec-cards {{ display: flex; flex-direction: column; gap: 12px; }}
+  .exec-card {{
+    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
+    border-radius: 15px; padding: 14px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }}
+  .exec-card.exec-done {{
+    border-color: rgba(52, 211, 153, 0.48);
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.12);
+  }}
+  .exec-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }}
+  .exec-pair {{ font-size: 1.02rem; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+  .exec-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 11px; }}
+  .exec-metric {{
+    background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 10px; padding: 8px 10px; min-width: 0;
+  }}
+  .exec-lbl {{ font-size: 0.68rem; color: var(--muted); margin-bottom: 2px; }}
+  .exec-val {{ font-size: 0.88rem; font-weight: 700; word-break: break-word; }}
+  .exec-sub {{ font-size: 0.69rem; color: var(--muted); margin-top: 2px; }}
+  .exec-copy-row {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }}
+  .exec-copy-btn {{
+    min-height: 38px; padding: 7px 9px; border-radius: 10px;
+    border: 1px solid rgba(45, 212, 191, 0.34); background: rgba(20, 184, 166, 0.12);
+    color: #e6fffb; font-size: 0.76rem; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: all 0.15s ease;
+  }}
+  .exec-copy-btn:active {{ background: rgba(20, 184, 166, 0.28); transform: scale(0.98); }}
+  .exec-copy-btn.secondary {{
+    border-color: var(--border); background: rgba(255,255,255,0.045); color: var(--text);
+  }}
+  .exec-chk-box {{
+    border-top: 1px solid rgba(255,255,255,0.07); padding-top: 9px;
+    display: flex; flex-direction: column; gap: 6px;
+  }}
+  .exec-chk-head {{ display: flex; justify-content: space-between; align-items: center; font-size: 0.73rem; color: var(--muted); }}
+  .exec-chk-item {{
+    display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+    border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06);
+    font-size: 0.78rem; cursor: pointer; min-height: 40px; user-select: none;
+  }}
+  .exec-chk-item input {{ width: 17px; height: 17px; accent-color: #14b8a6; flex-shrink: 0; }}
+  .exec-chk-item.done {{
+    background: rgba(16, 185, 129, 0.12); border-color: rgba(52, 211, 153, 0.35);
+    color: #a7f3d0; text-decoration: line-through;
+  }}
+  .wc-grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }}
+  .wc-stat {{
+    background: rgba(255,255,255,0.028); border: 1px solid var(--border);
+    border-radius: 13px; padding: 12px 14px; min-width: 0;
+  }}
+  .wc-ctrl-row {{
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.025);
+    border: 1px solid var(--border); font-size: 0.78rem; color: var(--muted);
+  }}
+  .wc-ctrl-row input[type=number] {{
+    background: rgba(255,255,255,0.05); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 8px; width: 118px; outline: none;
+  }}
+  .modal-backdrop {{
+    position: fixed; inset: 0; z-index: 90; display: none; align-items: center; justify-content: center;
+    padding: 18px; background: rgba(2, 6, 8, 0.78); backdrop-filter: blur(10px);
+  }}
+  .modal-backdrop.open {{ display: flex; }}
+  .modal-glass {{
+    width: 100%; max-width: 400px; border-radius: 20px; padding: 20px;
+    background: linear-gradient(160deg, rgba(13, 25, 30, 0.96), rgba(6, 12, 15, 0.98));
+    border: 1px solid rgba(45, 212, 191, 0.36); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  }}
+  .qr-box {{
+    width: 224px; height: 224px; margin: 14px auto; padding: 10px;
+    border-radius: 16px; background: #ffffff;
+    box-shadow: 0 12px 30px rgba(20, 184, 166, 0.22);
+    display: grid; place-items: center;
+  }}
+  .live-sync-pill {{
+    display: none; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(52, 211, 153, 0.34);
+    font-size: 0.73rem; color: #a7f3d0; font-weight: 600;
+  }}
+  .live-sync-pill.on {{ display: inline-flex; }}
 
   /* Responsive */
   @media (max-width: 1100px) {{
@@ -1300,6 +1417,11 @@ def generate_web_dashboard(
     }}
     table {{ font-size: 0.78rem; }}
     th, td {{ padding: 8px 9px; white-space: nowrap; }}
+    .desktop-only-tbl {{ display: none !important; }}
+    .mobile-only-cards {{ display: block !important; }}
+    .wc-grid {{ grid-template-columns: 1fr; gap: 9px; }}
+    .wc-ctrl-row {{ flex-direction: column; align-items: stretch; }}
+    .wc-ctrl-row input[type=number] {{ width: 100%; font-size: 16px; min-height: 38px; }}
     .mobile-nav {{
       display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px;
       position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
@@ -1350,7 +1472,7 @@ def generate_web_dashboard(
     <div class="mhead-btns">
       <span class="chip {'chip-red' if guard_is_alert else 'chip-teal'}" style="padding:4px 7px">{'🚨' if guard_is_alert else '🛡️'} {'ALERT' if guard_is_alert else 'SAFE'}</span>
       <button id="mobileMaskBtn" type="button" class="mhead-icon-btn" onclick="toggleMaskSaldo()" title="Mask / Tampilkan Saldo">👁️</button>
-      <button type="button" class="mhead-icon-btn" onclick="location.reload()" title="Refresh">🔄</button>
+      <button type="button" class="mhead-icon-btn" onclick="refreshDashboard()" title="Refresh">🔄</button>
     </div>
   </div>
   <div class="mhead-pills">
@@ -1438,8 +1560,10 @@ def generate_web_dashboard(
           <span class="{'dot-live' if rm_mode_lbl == 'TOKOCRYPTO_READ_ONLY' else 'dot-warn'}"></span>
           <span>Tokocrypto <b class="rm-secret">Rp {rm_eq_i:,}</b></span>
         </div>
+        <span id="liveSyncPill" class="live-sync-pill" title="Auto-Refresh aktif dari Mobile LAN Server"><span class="dot-live"></span>Live LAN</span>
+        <button id="mobileQrBtn" class="glass-btn" onclick="openMobileQrModal()" title="Scan QR untuk buka di HP (WiFi sama)">📱 Buka di HP</button>
         <button id="maskBtn" class="glass-btn" onclick="toggleMaskSaldo()">👁️ Mask Saldo</button>
-        <button class="glass-btn" onclick="location.reload()">🔄 Refresh</button>
+        <button id="refreshBtn" class="glass-btn" onclick="refreshDashboard()">🔄 Refresh</button>
       </div>
     </div>
 
@@ -1727,6 +1851,48 @@ def generate_web_dashboard(
         </div>
       </div>
 
+      <!-- SPRINT 1: SMART WAR-CHEST & DISIPLIN DCA BULANAN -->
+      <div class="glass-card" style="margin-bottom:16px" id="warChestCard">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🏦</span>Pelacak Disiplin DCA Bulanan &amp; Smart War-Chest</h2>
+            <div class="card-sub">Pantau setoran bulan ini, kas War-Chest siap tembak, &amp; arahan rezim makro aktif secara otomatis.</div>
+          </div>
+          <span class="chip {'chip-purple' if war_chest.get('mode') == 'DEPLOY_CAP_SNIPER' else ('chip-teal' if war_chest.get('mode') == 'DEPLOY_BULL' else 'chip-amber')}" id="wcModeBadge">{html.escape(str(war_chest.get('badge') or '🏦 MODE PARKIR WAR-CHEST'))}</span>
+        </div>
+        <div class="verdict-banner" id="wcAdviceBanner" style="margin-bottom:12px">{html.escape(str(war_chest.get('advice') or ''))}</div>
+        <div class="wc-grid">
+          <div class="wc-stat">
+            <div class="card-sub">Setoran Bulan <b id="wcMonthLbl">{html.escape(str(war_chest.get('month') or ''))}</b></div>
+            <div class="kpi-val mono rm-secret" id="wcDepVal" style="margin:6px 0 4px">Rp {int(war_chest.get('deposited_this_month_idr') or 0):,}</div>
+            <div class="bar-track" style="height:8px;margin:6px 0"><div class="bar-fill" id="wcProgBar" style="width:0%"></div></div>
+            <div class="card-sub" id="wcProgSub">—</div>
+          </div>
+          <div class="wc-stat">
+            <div class="card-sub">Kas War-Chest Tersedia (TKO)</div>
+            <div class="kpi-val mono pos rm-secret" id="wcCashVal" style="margin:6px 0 4px">Rp {int(war_chest.get('war_chest_idr') or 0):,}</div>
+            <div class="card-sub">USDT <b class="rm-secret mono">${float(war_chest.get('usdt_free') or 0.0):,.2f}</b> + IDR <b class="rm-secret mono">Rp {int(war_chest.get('idr_free') or 0):,}</b></div>
+          </div>
+          <div class="wc-stat">
+            <div class="card-sub">Disiplin &amp; Jadwal Setor</div>
+            <div class="kpi-val mono" id="wcPaydayVal" style="margin:6px 0 4px">—</div>
+            <div class="card-sub" id="wcStreakSub">Streak: <b>{int(war_chest.get('streak_months') or 0)} bln</b> · Total aktif: <b>{int(war_chest.get('active_months_total') or 0)} bln</b></div>
+          </div>
+        </div>
+        <div class="wc-ctrl-row">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <label style="display:inline-flex;align-items:center;gap:6px">Target DCA/bln (Rp): <input id="wcTargetIdr" type="number" value="{int(war_chest.get('target_idr') or 1000000)}" min="50000" step="100000" /></label>
+            <label style="display:inline-flex;align-items:center;gap:6px">Tgl Gajian/Setor (1–28): <input id="wcPaydayDom" type="number" value="1" min="1" max="28" style="width:66px" /></label>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="tf-btn wc-preset-btn" onclick="setWcTargetPreset(500000)">500rb</button>
+            <button type="button" class="tf-btn wc-preset-btn" onclick="setWcTargetPreset(1000000)">1jt</button>
+            <button type="button" class="tf-btn wc-preset-btn" onclick="setWcTargetPreset(2000000)">2jt</button>
+            <button type="button" class="tf-btn wc-preset-btn" onclick="setWcTargetPreset(5000000)">5jt</button>
+          </div>
+        </div>
+      </div>
+
       <div class="glass-card">
         <div class="card-head">
           <div>
@@ -1945,6 +2111,17 @@ def generate_web_dashboard(
     <span class="mnav-ico">🛡️</span><span>8Y</span>
   </button>
 </nav>
+
+<!-- MOBILE LAN QR MODAL -->
+<div id="mobileQrModal" class="modal-backdrop" onclick="if(event.target===this) closeMobileQrModal()">
+  <div class="modal-glass">
+    <div class="card-head" style="margin-bottom:8px">
+      <h3 class="card-title"><span class="icon-box">📱</span>Buka Dashboard di HP (PWA)</h3>
+      <button type="button" class="glass-btn" style="padding:4px 9px" onclick="closeMobileQrModal()">✖️</button>
+    </div>
+    <div id="qrModalBody" class="card-sub" style="line-height:1.55">Memuat QR Code server LAN...</div>
+  </div>
+</div>
 
 <script>
 const DATA = {payload_json};
@@ -2485,13 +2662,35 @@ function resetSimDefaults() {{
 function copyTicketLine(btnEl, encodedTxt) {{
   let txt = '';
   try {{ txt = decodeURIComponent(encodedTxt); }} catch (e) {{ txt = encodedTxt; }}
+  const flashDone = () => {{
+    const old = btnEl.textContent;
+    btnEl.textContent = '✅ Tersalin';
+    setTimeout(() => {{ btnEl.textContent = old; }}, 1400);
+  }};
   if (navigator.clipboard && navigator.clipboard.writeText) {{
-    navigator.clipboard.writeText(txt).then(() => {{
-      const old = btnEl.textContent;
-      btnEl.textContent = '✅ Tersalin';
-      setTimeout(() => {{ btnEl.textContent = old; }}, 1400);
-    }}).catch(() => {{}});
+    navigator.clipboard.writeText(txt).then(flashDone).catch(() => {{}});
+  }} else {{
+    try {{
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+      flashDone();
+    }} catch (e) {{}}
   }}
+}}
+
+function _execCheckKey(sym, step) {{
+  const dt = DATA.today_iso || new Date().toISOString().slice(0, 10);
+  return `qs_exec_chk_${{dt}}_${{String(sym || '').toUpperCase()}}_${{step}}`;
+}}
+
+function getExecCheck(sym, step) {{
+  try {{ return localStorage.getItem(_execCheckKey(sym, step)) === '1'; }} catch (e) {{ return false; }}
+}}
+
+function toggleExecCheck(sym, step, checked) {{
+  try {{ localStorage.setItem(_execCheckKey(sym, step), checked ? '1' : '0'); }} catch (e) {{}}
+  renderTickets();
 }}
 
 function renderTickets() {{
@@ -2531,7 +2730,7 @@ function renderTickets() {{
     const firstSuppRadar = radar.find(nb => !unsuppSet.has(String(nb.symbol || '').toUpperCase()));
     let radarHtml = '';
     if (radar.length) {{
-      const rRows = radar.map((nb, idx) => {{
+      const rItems = radar.map((nb, idx) => {{
         const symU = String(nb.symbol || '').toUpperCase();
         const extra = unsuppSet.has(symU) && firstSuppRadar
           ? {{ replaced_by: firstSuppRadar.symbol }}
@@ -2544,18 +2743,24 @@ function renderTickets() {{
         const hasIdr = idrSet.has(symU);
         const idrBadge = hasIdr ? ' <span class="chip chip-teal" style="padding:1px 6px;font-size:0.68rem">IDR ✅</span>' : '';
         const pxIdr = nb.price > 0 ? Math.round(nb.price * fx) : 0;
-        return `<tr><td><b>${{hasIdr ? symU + '/IDR' : symU + '/USDT'}}</b>${{idrBadge}}</td><td class="mono pos">-${{Number(nb.dist_to_dc20_pct || 0).toFixed(2)}}% ke BO</td><td class="mono">$${{nb.price}}<div class="card-sub">Rp ${{pxIdr.toLocaleString('id-ID')}}</div></td><td class="mono"><b>$${{bUsd.toFixed(2)}}</b> (Rp ${{bIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td>${{adp.statusChip}}</td></tr>`;
-      }}).join('');
-      radarHtml = `<div class="card-sub" style="margin:12px 0 6px;font-weight:600;color:var(--text)">👀 Preview Simulasi Jika Kandidat Radar Breakout Besok <i>(Belum Konfirmasi BUY — Tunggu Sinyal Harian)</i></div><table><thead><tr><th>Pair</th><th>Jarak BO</th><th>Harga Kini ($ / Rp)</th><th>Estimasi Beli (USD / IDR)</th><th>Estimasi Qty</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rRows}}</tbody></table>`;
+        const pairTxt = hasIdr ? symU + '/IDR' : symU + '/USDT';
+        const distTxt = `-${{Number(nb.dist_to_dc20_pct || 0).toFixed(2)}}% ke BO`;
+        const tr = `<tr><td><b>${{pairTxt}}</b>${{idrBadge}}</td><td class="mono pos">${{distTxt}}</td><td class="mono">$${{nb.price}}<div class="card-sub">Rp ${{pxIdr.toLocaleString('id-ID')}}</div></td><td class="mono"><b>$${{bUsd.toFixed(2)}}</b> (Rp ${{bIdr.toLocaleString('id-ID')}})</td><td class="mono">${{qty}}</td><td>${{adp.statusChip}}</td></tr>`;
+        const card = `<div class="exec-card"><div class="exec-head"><div class="exec-pair">${{pairTxt}}${{idrBadge}}</div><span class="chip chip-teal mono">${{distTxt}}</span></div><div class="exec-grid"><div class="exec-metric"><div class="exec-lbl">Harga Kini</div><div class="exec-val mono">$${{nb.price}}</div><div class="exec-sub">Rp ${{pxIdr.toLocaleString('id-ID')}}</div></div><div class="exec-metric"><div class="exec-lbl">Estimasi Beli</div><div class="exec-val mono">$${{bUsd.toFixed(2)}}</div><div class="exec-sub">Rp ${{bIdr.toLocaleString('id-ID')}} · Qty ${{qty}}</div></div></div><div>${{adp.statusChip}}</div></div>`;
+        return {{ tr, card }};
+      }});
+      const rRows = rItems.map(x => x.tr).join('');
+      const rCards = rItems.map(x => x.card).join('');
+      radarHtml = `<div class="card-sub" style="margin:12px 0 8px;font-weight:600;color:var(--text)">👀 Preview Simulasi Jika Kandidat Radar Breakout Besok <i>(Belum Konfirmasi BUY — Tunggu Sinyal Harian)</i></div><div class="desktop-only-tbl"><table><thead><tr><th>Pair</th><th>Jarak BO</th><th>Harga Kini ($ / Rp)</th><th>Estimasi Beli (USD / IDR)</th><th>Estimasi Qty</th><th>Status Tokocrypto</th></tr></thead><tbody>${{rRows}}</tbody></table></div><div class="mobile-only-cards"><div class="exec-cards">${{rCards}}</div></div>`;
     }} else {{
-      radarHtml = `<div class="empty-glass" style="margin-top:10px">Belum ada kandidat yang mendekati Breakout (≤ 5% DC16). Begitu muncul sinyal <b>BUY</b> resmi dari scan harian, tabel siap eksekusi + tombol salin akan muncul otomatis di sini.</div>`;
+      radarHtml = `<div class="empty-glass" style="margin-top:10px">Belum ada kandidat yang mendekati Breakout (≤ 5% DC16). Begitu muncul sinyal <b>BUY</b> resmi dari scan harian, kartu eksekusi 1-tap + checklist akan muncul otomatis di sini.</div>`;
     }}
     box.innerHTML = `<div class="empty-glass" style="border-style:solid;border-color:rgba(45,212,191,0.22)"><b>⏸️ KEPUTUSAN HARI INI: STAND ASIDE (Tahan 100% Kas)</b><br/>Tidak ada aksi beli hari ini. Dengan modal acuan <b>$${{cap.toFixed(2)}}</b> (Rp ${{Math.round(cap * fx).toLocaleString('id-ID')}}), jika besok ada sinyal BUY maka 1 posisi dihitung sebesar <b>$${{estAdp.buyUsd.toFixed(2)}}</b> (Rp ${{estIdr.toLocaleString('id-ID')}}) — ${{estAdp.statusChip}}.</div>${{radarHtml}}${{guideHtml}}`;
     return;
   }}
 
   let remCash = (DATA.free_cash_usd !== null && DATA.free_cash_usd !== undefined) ? Math.max(0.0, Number(DATA.free_cash_usd)) : null;
-  const rows = DATA.tickets.map((t, idx) => {{
+  const items = DATA.tickets.map((t, idx) => {{
     const frac = t.sleeve === 'DIP_REVERSION' ? 0.40 : 1.0;
     const basePct = Number(t.base_alloc_pct !== undefined ? t.base_alloc_pct : t.alloc_pct) || 12.0;
     const symU = String(t.symbol || '').toUpperCase();
@@ -2604,13 +2809,183 @@ function renderTickets() {{
     const slCell = sl1d
       ? `<b>$${{sl1d}}</b> <span class="card-sub">Rp ${{sl1dIdr.toLocaleString('id-ID')}}${{slPctTxt}}</span><div class="card-sub">App -5%: $${{emSl}} / Rp ${{emSlIdr.toLocaleString('id-ID')}}</div>`
       : (t.sleeve === 'CAP_SNIPER' ? '<span class="chip chip-purple">Macro Trail -22%</span>' : '—');
+    const rawBuyVal = hasIdr ? String(buyIdr) : buyUsd.toFixed(2);
+    const rawEntryVal = hasIdr ? String(entIdr) : String(t.entry_limit_price || '');
+    const rawSlAppVal = emSl ? (hasIdr ? String(emSlIdr) : String(emSl)) : '';
     const copyTxt = `BUY ${{pairMain}} | $${{buyUsd.toFixed(2)}} (Rp ${{buyIdr.toLocaleString('id-ID')}}) | Qty ${{qty}} | Entry $${{t.entry_limit_price}} (Rp ${{entIdr.toLocaleString('id-ID')}})${{sl1d ? ` | SL 1D $${{sl1d}} (Rp ${{sl1dIdr.toLocaleString('id-ID')}}) | App SL $${{emSl}} (Rp ${{emSlIdr.toLocaleString('id-ID')}})` : (t.sleeve === 'CAP_SNIPER' ? ' | Macro Trail -22%' : '')}} | No Fixed TP`;
-    const actionBtn = adp.isReady && buyUsd > 0 && !belowMinClamped
-      ? `<button type="button" class="glass-btn" style="padding:4px 8px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Salin</button>`
+    const canExec = adp.isReady && buyUsd > 0 && !belowMinClamped;
+    const chk1 = getExecCheck(symU, 'buy');
+    const chk2 = getExecCheck(symU, 'sl');
+    const doneCnt = (chk1 ? 1 : 0) + (chk2 ? 1 : 0);
+    const actionBtn = canExec
+      ? `<div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" class="glass-btn" style="padding:4px 7px;font-size:0.72rem" onclick="copyTicketLine(this, '${{encodeURIComponent(rawBuyVal)}}')" title="Salin nominal beli">📋 Beli</button><button type="button" class="glass-btn" style="padding:4px 7px;font-size:0.72rem" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')" title="Salin ringkasan lengkap">📋 Semua</button></div>`
       : `<span class="card-sub">—</span>`;
-    return `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{dispPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
-  }}).join('');
-  box.innerHTML = `<table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli (USD / IDR)</th><th>Qty</th><th>Entry ($ / Rp)</th><th>SL 1D-Close &amp; App (-5%)</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table>${{guideHtml}}`;
+    const tr = `<tr><td><b>${{pairMain}}</b><div>${{pairSub}}</div></td><td><span class="chip chip-teal">${{t.sleeve}}</span> <span class="card-sub">${{dispPct.toFixed(1)}}%</span></td><td class="mono"><b>$${{buyUsd.toFixed(2)}}</b><div class="card-sub">Rp ${{buyIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{qty}}</td><td class="mono"><b>$${{t.entry_limit_price}}</b><div class="card-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></td><td class="mono">${{slCell}}</td><td>${{stChip}}</td><td>${{actionBtn}}</td></tr>`;
+
+    const slLabel2 = sl1d
+      ? `2. Pasang Stop-Limit App (-5%): ${{hasIdr ? 'Rp ' + emSlIdr.toLocaleString('id-ID') : '$' + emSl}}`
+      : `2. Catat Pantau Macro Trail -22% (Cap Sniper)`;
+    const copyBtnsMobile = canExec
+      ? `<div class="exec-copy-row">
+           <button type="button" class="exec-copy-btn" onclick="copyTicketLine(this, '${{encodeURIComponent(rawBuyVal)}}')">📋 Nominal ${{hasIdr ? 'IDR' : 'USD'}}</button>
+           <button type="button" class="exec-copy-btn" onclick="copyTicketLine(this, '${{encodeURIComponent(rawEntryVal)}}')">📋 Harga Entry</button>
+           ${{rawSlAppVal ? `<button type="button" class="exec-copy-btn secondary" onclick="copyTicketLine(this, '${{encodeURIComponent(rawSlAppVal)}}')">📋 SL App -5%</button>` : `<button type="button" class="exec-copy-btn secondary" onclick="copyTicketLine(this, '${{encodeURIComponent(qty)}}')">📋 Qty Koin</button>`}}
+           <button type="button" class="exec-copy-btn secondary" onclick="copyTicketLine(this, '${{encodeURIComponent(copyTxt)}}')">📋 Ringkasan</button>
+         </div>`
+      : '';
+    const chkMobile = canExec
+      ? `<div class="exec-chk-box">
+           <div class="exec-chk-head"><span>Checklist Eksekusi Skenario A</span><span class="chip ${{doneCnt === 2 ? 'chip-teal' : 'chip-amber'}}" style="padding:1px 7px;font-size:0.68rem">${{doneCnt === 2 ? '✅ 2/2 Selesai' : doneCnt + '/2'}}</span></div>
+           <label class="exec-chk-item ${{chk1 ? 'done' : ''}}"><input type="checkbox" ${{chk1 ? 'checked' : ''}} onchange="toggleExecCheck('${{symU}}','buy',this.checked)" /><span>1. Beli Spot ${{pairMain}} (${{hasIdr ? 'Rp ' + buyIdr.toLocaleString('id-ID') : '$' + buyUsd.toFixed(2)}})</span></label>
+           <label class="exec-chk-item ${{chk2 ? 'done' : ''}}"><input type="checkbox" ${{chk2 ? 'checked' : ''}} onchange="toggleExecCheck('${{symU}}','sl',this.checked)" /><span>${{slLabel2}}</span></label>
+         </div>`
+      : '';
+    const card = `<div class="exec-card ${{canExec && doneCnt === 2 ? 'exec-done' : ''}}">
+      <div class="exec-head">
+        <div>
+          <div class="exec-pair">${{pairMain}} ${{hasIdr ? '<span class="chip chip-teal" style="padding:1px 6px;font-size:0.66rem">IDR ✅</span>' : '<span class="chip chip-purple" style="padding:1px 6px;font-size:0.66rem">USDT</span>'}}</div>
+          <div style="margin-top:4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="chip chip-teal">${{t.sleeve}}</span><span class="card-sub mono">Alokasi ${{dispPct.toFixed(1)}}%</span></div>
+        </div>
+        <div>${{stChip}}</div>
+      </div>
+      <div class="exec-grid">
+        <div class="exec-metric"><div class="exec-lbl">Nominal Beli</div><div class="exec-val mono">${{hasIdr ? 'Rp ' + buyIdr.toLocaleString('id-ID') : '$' + buyUsd.toFixed(2)}}</div><div class="exec-sub">${{hasIdr ? '$' + buyUsd.toFixed(2) : 'Rp ' + buyIdr.toLocaleString('id-ID')}} · Qty ${{qty}}</div></div>
+        <div class="exec-metric"><div class="exec-lbl">Entry Limit</div><div class="exec-val mono">$${{t.entry_limit_price}}</div><div class="exec-sub">Rp ${{entIdr.toLocaleString('id-ID')}}</div></div>
+        <div class="exec-metric"><div class="exec-lbl">SL 1D-Close (07:00)</div><div class="exec-val mono">${{sl1d ? '$' + sl1d : (t.sleeve === 'CAP_SNIPER' ? 'Trail -22%' : '—')}}</div><div class="exec-sub">${{sl1d ? 'Rp ' + sl1dIdr.toLocaleString('id-ID') + slPctTxt : 'Tanpa SL tetap'}}</div></div>
+        <div class="exec-metric"><div class="exec-lbl">App Stop-Limit (-5%)</div><div class="exec-val mono">${{emSl ? '$' + emSl : '—'}}</div><div class="exec-sub">${{emSl ? 'Rp ' + emSlIdr.toLocaleString('id-ID') : 'Pantau harian'}}</div></div>
+      </div>
+      ${{copyBtnsMobile}}
+      ${{chkMobile}}
+    </div>`;
+    return {{ tr, card }};
+  }});
+  const rows = items.map(x => x.tr).join('');
+  const cards = items.map(x => x.card).join('');
+  box.innerHTML = `<div class="desktop-only-tbl"><table><thead><tr><th>Pair</th><th>Sleeve &amp; Alokasi</th><th>Beli (USD / IDR)</th><th>Qty</th><th>Entry ($ / Rp)</th><th>SL 1D-Close &amp; App (-5%)</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${{rows}}</tbody></table></div><div class="mobile-only-cards"><div class="exec-cards">${{cards}}</div></div>${{guideHtml}}`;
+}}
+
+/* ---- SPRINT 1: WAR-CHEST & DCA DISCIPLINE TRACKER ---- */
+function setWcTargetPreset(val) {{
+  const el = document.getElementById('wcTargetIdr');
+  if (el) {{ el.value = val; renderWarChestTracker(); }}
+}}
+
+function renderWarChestTracker() {{
+  const wc = DATA.war_chest || {{}};
+  const tEl = document.getElementById('wcTargetIdr');
+  const dEl = document.getElementById('wcPaydayDom');
+  if (!tEl || !dEl) return;
+  const targetIdr = Math.max(50000, parseFloat(tEl.value) || Number(wc.target_idr) || 1000000);
+  const paydayDom = Math.min(28, Math.max(1, parseInt(dEl.value, 10) || 1));
+  try {{
+    localStorage.setItem('qs_wc_target_idr', String(Math.round(targetIdr)));
+    localStorage.setItem('qs_wc_payday_dom', String(paydayDom));
+  }} catch (e) {{}}
+
+  document.querySelectorAll('.wc-preset-btn').forEach(b => {{
+    const txt = (b.textContent || '').trim();
+    const map = {{ '500rb': 500000, '1jt': 1000000, '2jt': 2000000, '5jt': 5000000 }};
+    b.classList.toggle('active', map[txt] === Math.round(targetIdr));
+  }});
+
+  const dep = Number(wc.deposited_this_month_idr || 0);
+  const pct = Math.min(100, (dep / targetIdr) * 100);
+  const rem = Math.max(0, Math.round(targetIdr - dep));
+  const bar = document.getElementById('wcProgBar');
+  const sub = document.getElementById('wcProgSub');
+  if (bar) bar.style.width = `${{Math.max(dep > 0 ? 4 : 0, pct).toFixed(1)}}%`;
+  if (sub) {{
+    sub.innerHTML = dep >= targetIdr
+      ? `<span class="pos"><b>✅ Target Rp ${{Math.round(targetIdr).toLocaleString('id-ID')}} tercapai (${{pct.toFixed(0)}}%)</b></span>`
+      : `<b>${{pct.toFixed(1)}}%</b> dari Rp ${{Math.round(targetIdr).toLocaleString('id-ID')}} · Kurang <b class="rm-secret">Rp ${{rem.toLocaleString('id-ID')}}</b>`;
+  }}
+
+  const now = new Date();
+  let nextPay = new Date(now.getFullYear(), now.getMonth(), paydayDom);
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (nextPay < todayMidnight) {{
+    nextPay = new Date(now.getFullYear(), now.getMonth() + 1, paydayDom);
+  }}
+  const diffDays = Math.round((nextPay - todayMidnight) / 86400000);
+  const payEl = document.getElementById('wcPaydayVal');
+  if (payEl) {{
+    payEl.innerHTML = diffDays === 0
+      ? '<span class="pos">Hari Ini! 🔔</span>'
+      : `H-${{diffDays}} <span style="font-size:0.78rem;color:var(--muted);font-weight:500">(Tgl ${{paydayDom}})</span>`;
+  }}
+  applyMaskState();
+}}
+
+/* ---- SPRINT 1: MOBILE LAN QR MODAL, PWA & LIVE AUTO-REFRESH ---- */
+let _knownDashMtime = null;
+
+function isHttpServerMode() {{
+  return window.location.protocol === 'http:' || window.location.protocol === 'https:';
+}}
+
+function refreshDashboard() {{
+  if (isHttpServerMode()) {{
+    const btn = document.getElementById('refreshBtn');
+    if (btn) btn.textContent = '⏳ Memuat...';
+    fetch('/api/refresh', {{ method: 'POST' }})
+      .then(() => location.reload())
+      .catch(() => location.reload());
+  }} else {{
+    location.reload();
+  }}
+}}
+
+function closeMobileQrModal() {{
+  const m = document.getElementById('mobileQrModal');
+  if (m) m.classList.remove('open');
+}}
+
+function openMobileQrModal() {{
+  const m = document.getElementById('mobileQrModal');
+  const body = document.getElementById('qrModalBody');
+  if (!m || !body) return;
+  m.classList.add('open');
+  if (!isHttpServerMode()) {{
+    const cmd = 'python dashboard_server.py';
+    body.innerHTML = `Saat ini dashboard dibuka sebagai file lokal (<code>file://</code>).<br/><br/>Untuk membuka di <b>HP (WiFi sama)</b> lengkap dengan <b>QR Code</b>, <b>Auto-Refresh 60 detik</b>, &amp; <b>Install PWA</b>:<br/>1) Klik ganda <code>OPEN_DASHBOARD.bat</code>, atau<br/>2) Jalankan perintah di terminal:<div style="margin:10px 0;padding:10px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px"><code class="mono" style="font-size:0.8rem">${{cmd}}</code><button type="button" class="glass-btn" style="padding:4px 9px;font-size:0.74rem" onclick="copyTicketLine(this, '${{encodeURIComponent(cmd)}}')">📋 Salin</button></div>`;
+    return;
+  }}
+  body.innerHTML = 'Menyiapkan QR Code WiFi LAN...';
+  fetch('/api/qr')
+    .then(r => r.json())
+    .then(d => {{
+      const u = d.lan_url || window.location.href;
+      body.innerHTML = `<div style="text-align:center">Scan QR ini dari kamera HP <b>(WiFi sama dengan laptop)</b>:<div class="qr-box">${{d.qr_svg || ''}}</div><div class="mono" style="font-size:0.86rem;color:#5eead4;font-weight:700;margin-bottom:10px;word-break:break-all">${{u}}</div><button type="button" class="glass-btn" style="width:100%;justify-content:center" onclick="copyTicketLine(this, '${{encodeURIComponent(u)}}')">📋 Salin Link HP</button><div style="margin-top:10px;font-size:0.73rem;color:var(--muted)">💡 Tip PWA: Setelah terbuka di Chrome/Safari HP, pilih <b>Add to Home Screen / Install App</b> agar tampil full-screen seperti aplikasi native.</div></div>`;
+    }})
+    .catch(() => {{
+      body.innerHTML = 'Gagal memuat QR Code. Pastikan <code>dashboard_server.py</code> sedang berjalan.';
+    }});
+}}
+
+function initLiveServerSync() {{
+  if (!isHttpServerMode()) return;
+  const pill = document.getElementById('liveSyncPill');
+  if (pill) pill.classList.add('on');
+  if ('serviceWorker' in navigator) {{
+    navigator.serviceWorker.register('/sw.js').catch(() => {{}});
+  }}
+  const poll = () => {{
+    fetch('/api/status', {{ cache: 'no-store' }})
+      .then(r => r.ok ? r.json() : null)
+      .then(st => {{
+        if (!st || !st.server_mode) return;
+        if (_knownDashMtime === null) {{
+          _knownDashMtime = st.dashboard_mtime;
+        }} else if (st.dashboard_mtime && st.dashboard_mtime !== _knownDashMtime) {{
+          location.reload();
+        }} else if (st.stale_html) {{
+          fetch('/api/refresh', {{ method: 'POST' }}).then(() => location.reload()).catch(() => {{}});
+        }}
+      }})
+      .catch(() => {{}});
+  }};
+  poll();
+  setInterval(poll, 60000);
 }}
 
 function applyMaskState() {{
@@ -2655,10 +3030,22 @@ if (document.getElementById('autoAdaptCap')) {{
   }} catch (e) {{}}
   document.getElementById('autoAdaptCap').addEventListener('change', renderTickets);
 }}
+if (document.getElementById('wcTargetIdr')) {{
+  try {{
+    const svT = localStorage.getItem('qs_wc_target_idr');
+    const svD = localStorage.getItem('qs_wc_payday_dom');
+    if (svT && parseFloat(svT) >= 50000) document.getElementById('wcTargetIdr').value = svT;
+    if (svD && parseInt(svD, 10) >= 1 && parseInt(svD, 10) <= 28) document.getElementById('wcPaydayDom').value = svD;
+  }} catch (e) {{}}
+  document.getElementById('wcTargetIdr').addEventListener('input', renderWarChestTracker);
+  document.getElementById('wcPaydayDom').addEventListener('input', renderWarChestTracker);
+}}
 window.addEventListener('resize', drawAllCharts);
 
 renderTickets();
+renderWarChestTracker();
 applyMaskState();
+initLiveServerSync();
 try {{
   const saved = localStorage.getItem('qs_active_view');
   if (saved && document.getElementById('view-' + saved)) switchView(saved);
