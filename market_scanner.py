@@ -1616,6 +1616,13 @@ def _resolve_telegram_credentials(cfg: dict[str, Any] | None) -> tuple[bool, str
 def _dispatch_error_heartbeat(context_lbl: str, exc: Exception) -> None:
     """Send emergency failure heartbeat to Telegram when scheduled scan/monitor crashes unexpectedly (v12.9.0)."""
     try:
+        import ops_analytics as _oa_err
+
+        job_k = "monitor_3h" if "monitor" in str(context_lbl).lower() else "daily_scan"
+        _oa_err.record_system_heartbeat(BASE_DIR, job=job_k, ok=False, error_msg=f"{type(exc).__name__}: {str(exc)[:200]}")
+    except Exception:
+        pass
+    try:
         cfg = load_scanner_config()
         tg_enabled, tg_token, tg_chat = _resolve_telegram_credentials(cfg)
         if tg_enabled and tg_token and tg_chat:
@@ -11059,6 +11066,17 @@ def run_scan(
             portfolio_bt_summary=portfolio_bt_summary,
             trend_top3=trend_top3,
         )
+        try:
+            import ops_analytics as _oa_hb
+
+            _rw_hb = load_json(BASE_DIR / "state" / "real_money_wallet.json", {})
+            _tko_err = str(_rw_hb.get("last_error") or "").strip()
+            _tko_ok = (not _tko_err) if str(_rw_hb.get("mode") or "") == "TOKOCRYPTO_READ_ONLY" else None
+            _oa_hb.record_system_heartbeat(
+                BASE_DIR, job="daily_scan", ok=True, tokocrypto_ok=_tko_ok, tokocrypto_error=_tko_err
+            )
+        except Exception:
+            pass
 
     print_digest(
         now_str,
@@ -13522,6 +13540,22 @@ def run_position_monitor(dry_run: bool = False) -> dict[str, Any]:
                     paper_summary.get("net_after_fees_equity_usd", paper_summary.get("total_equity_usd", 10000.0))
                 )
                 save_json(PAPER_WALLET_PATH, paper_wallet)
+        try:
+            import ops_analytics as _oa_mon
+
+            _rw_m = load_json(BASE_DIR / "state" / "real_money_wallet.json", {})
+            _tko_err_m = str(_rw_m.get("last_error") or "").strip()
+            _tko_ok_m = (not _tko_err_m) if str(_rw_m.get("mode") or "") == "TOKOCRYPTO_READ_ONLY" else None
+            _oa_mon.record_system_heartbeat(
+                BASE_DIR, job="monitor_3h", ok=True, tokocrypto_ok=_tko_ok_m, tokocrypto_error=_tko_err_m
+            )
+            _wd_rep = _oa_mon.evaluate_cron_health_watchdog(BASE_DIR)
+            if _wd_rep.get("should_alert") and tg_token and tg_chat:
+                _wd_msg = _oa_mon.format_watchdog_telegram_alert(_wd_rep, version=SCANNER_VERSION)
+                _send_telegram_message(tg_token, tg_chat, _wd_msg)
+                _oa_mon.mark_watchdog_alert_sent(BASE_DIR)
+        except Exception:
+            pass
 
     print(
         f"[MONITOR POSITIONS] Active: {len(open_positions)} | Equity: ${paper_summary['total_equity_usd']:,.2f} "
@@ -13561,6 +13595,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--monitor-positions", action="store_true", help="Lightweight check of open virtual positions only (DCA/TP1/SL/Trailing)")
     parser.add_argument("--backtest-portfolio", action="store_true", help="Run 1500-day multi-asset portfolio walk-forward backtest across UNIVERSE")
     parser.add_argument("--web-dashboard", action="store_true", help="Regenerate interactive local HTML dashboard (reports/dashboard.html)")
+    parser.add_argument("--check-health", action="store_true", help="Run Cron Health Watchdog audit & optionally alert Telegram on anomalies")
     parser.add_argument("--weekly-report", action="store_true", help="Generate & send Weekly Executive Report (drift, backup, stress test) to Telegram")
     parser.add_argument("--sync-real", action="store_true", help="Sync Tokocrypto Read-Only spot balances/fills & update Real-vs-Paper dashboard")
     parser.add_argument("--log-real-trade", action="store_true", help="Log a manual real-money spot trade into gitignored state/real_money_wallet.json")
@@ -13676,6 +13711,21 @@ def main() -> int:
         if not args.dry_run:
             out_p = web_dashboard.generate_web_dashboard(base_dir=BASE_DIR)
             print(f"Updated interactive web dashboard: {out_p}")
+        return 0
+    if args.check_health:
+        import ops_analytics
+
+        cfg_h = load_scanner_config()
+        rep_h = ops_analytics.evaluate_cron_health_watchdog(BASE_DIR)
+        msg_h = ops_analytics.format_watchdog_telegram_alert(rep_h, version=SCANNER_VERSION)
+        print(f"[SYSTEM WATCHDOG] Status: {rep_h['status']} | Issues: {len(rep_h['issues'])} | Cooldown: {rep_h['in_cooldown']}")
+        for it in rep_h["issues"]:
+            print(f"  - [{it['severity']}] {it['code']}: {it['msg']}")
+        tg_en_h, tg_tok_h, tg_cid_h = _resolve_telegram_credentials(cfg_h)
+        if (not args.dry_run) and rep_h.get("should_alert") and tg_en_h and tg_tok_h and tg_cid_h:
+            _send_telegram_message(tg_tok_h, tg_cid_h, msg_h)
+            ops_analytics.mark_watchdog_alert_sent(BASE_DIR)
+            print("Watchdog alert dispatched to Telegram.")
         return 0
     if args.weekly_report:
         import ops_analytics

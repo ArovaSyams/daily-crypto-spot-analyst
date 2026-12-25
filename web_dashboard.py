@@ -854,7 +854,9 @@ def generate_web_dashboard(
             wallet, watchlist, live_prices=live_prices, stress_summary=stress
         )
         tax_rep = _oa_s2.build_pmk50_tax_report(real_wallet)
+        wd_health = _oa_s2.evaluate_cron_health_watchdog(root)
     except Exception:
+        wd_health = {"status": "HEALTHY", "issues": []}
         tearsheet = {
             "monthly_live": [],
             "monthly_8y": [],
@@ -1636,6 +1638,10 @@ def generate_web_dashboard(
       <div style="display:flex;justify-content:space-between;padding:0 4px">
         <span>Backup 30D: <b>{bkp_cnt}</b></span>
         <span>Drift: <b>{drift_status}</b></span>
+      </div>
+      <div style="display:flex;justify-content:space-between;padding:0 4px">
+        <span>Watchdog:</span>
+        <b class="{'pos' if wd_health.get('status') == 'HEALTHY' else ('neg' if wd_health.get('status') == 'CRITICAL' else '')}" style="{'color:var(--amber)' if wd_health.get('status') == 'WARNING' else ''}">{html.escape(str(wd_health.get('status') or 'HEALTHY'))}</b>
       </div>
       <div style="padding:0 4px;font-size:0.72rem;color:#5b7276">Updated {gen_ts}</div>
     </div>

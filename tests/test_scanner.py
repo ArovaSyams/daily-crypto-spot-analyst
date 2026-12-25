@@ -6411,6 +6411,107 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_sprint3_watchdog_and_readonly_telegram_bot(self):
+        """Regression test for Sprint 3 (#7 Cron Health Watchdog & #8 Read-Only Telegram Command Bot):
+        1. record_system_heartbeat + evaluate_cron_health_watchdog detects HEALTHY, DAILY_SCAN_STALE,
+           TOKOCRYPTO_API_ERROR (>=2 consecutive errors), and enforces alert cooldown anti-spam.
+        2. telegram_bot.dispatch_command renders /help, /status, /radar, /dca, /health, /tax, /chart offline.
+        3. telegram_bot strictly enforces owner chat_id whitelist (read-only security) & market_scanner supports --check-health.
+        """
+        from datetime import datetime, timedelta, timezone
+        import json
+
+        import ops_analytics as oa
+        import telegram_bot as tb
+
+        now_u = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            (tmp_p / "state" / "backups" / "2026-12-25").mkdir(parents=True, exist_ok=True)
+            (tmp_p / "data").mkdir(parents=True, exist_ok=True)
+            (tmp_p / "config").mkdir(parents=True, exist_ok=True)
+
+            # Seed clean state files
+            (tmp_p / "state" / "paper_wallet.json").write_text(
+                json.dumps({"initial_balance_usd": 10000.0, "cash_balance_usd": 8500.0, "equity_curve": [{"date": "2026-12-24", "equity_usd": 10000.0}, {"date": "2026-12-25", "equity_usd": 10120.0}]}),
+                encoding="utf-8",
+            )
+            (tmp_p / "state" / "watchlist_state.json").write_text(json.dumps({"positions": []}), encoding="utf-8")
+            (tmp_p / "state" / "real_money_wallet.json").write_text(
+                json.dumps({"mode": "TOKOCRYPTO_READ_ONLY", "usd_to_idr": 18000.0, "usdt_free": 10.0, "idr_free": 200000.0, "nav_index": 101.2, "equity_curve": [{"date": "2026-12-25", "equity_usd": 21.1}], "synced_fills": [{"order_id": "1", "date": "2026-12-10", "symbol": "BTC", "pair": "BTC_IDR", "quote_asset": "IDR", "side": "SELL", "qty": 0.001, "price": 50000.0, "quote_amount": 1000000.0}]}),
+                encoding="utf-8",
+            )
+            (tmp_p / "data" / "latest_scan.json").write_text(
+                json.dumps({"generated_at": now_u.isoformat(), "macro_status": {"regime": "RISK_OFF", "btc_above_ema50": False}, "stand_aside": {"active": True}, "assets": []}),
+                encoding="utf-8",
+            )
+            (tmp_p / "data" / "intraday_guard_latest.json").write_text(
+                json.dumps({"checked_at": now_u.isoformat(), "alert_triggered": False, "usdc_usdt_price": 1.0002}),
+                encoding="utf-8",
+            )
+            (tmp_p / "config" / "scanner_config.json").write_text(json.dumps({"version": "12.13.1"}), encoding="utf-8")
+
+            # 1a. Healthy state
+            oa.record_system_heartbeat(tmp_p, "daily_scan", ok=True, tokocrypto_ok=True, now_utc=now_u - timedelta(hours=2))
+            oa.record_system_heartbeat(tmp_p, "monitor_3h", ok=True, tokocrypto_ok=True, now_utc=now_u - timedelta(hours=1))
+            rep_ok = oa.evaluate_cron_health_watchdog(tmp_p, now_utc=now_u)
+            self.assertEqual(rep_ok["status"], "HEALTHY")
+            self.assertFalse(rep_ok["should_alert"])
+
+            # 1b. Stale daily scan (>26.5h) + 2 consecutive Tokocrypto errors -> CRITICAL + should_alert=True
+            oa.record_system_heartbeat(tmp_p, "daily_scan", ok=True, now_utc=now_u - timedelta(hours=30))
+            (tmp_p / "data" / "latest_scan.json").write_text(
+                json.dumps({"generated_at": (now_u - timedelta(hours=30)).isoformat(), "assets": []}),
+                encoding="utf-8",
+            )
+            import os
+            old_ts = (now_u - timedelta(hours=30)).timestamp()
+            os.utime(tmp_p / "data" / "latest_scan.json", (old_ts, old_ts))
+            oa.record_system_heartbeat(tmp_p, "monitor_3h", ok=True, tokocrypto_ok=False, tokocrypto_error="Timeout 1", now_utc=now_u - timedelta(hours=1))
+            oa.record_system_heartbeat(tmp_p, "monitor_3h", ok=True, tokocrypto_ok=False, tokocrypto_error="Timeout 2", now_utc=now_u)
+            rep_crit = oa.evaluate_cron_health_watchdog(tmp_p, now_utc=now_u)
+            self.assertEqual(rep_crit["status"], "CRITICAL")
+            self.assertTrue(rep_crit["should_alert"])
+            codes = {i["code"] for i in rep_crit["issues"]}
+            self.assertIn("DAILY_SCAN_STALE", codes)
+            self.assertIn("TOKOCRYPTO_API_ERROR", codes)
+            html_alert = oa.format_watchdog_telegram_alert(rep_crit, version="12.13.1")
+            self.assertIn("SYSTEM WATCHDOG", html_alert)
+            self.assertIn("DAILY_SCAN_STALE", html_alert)
+
+            # 1c. Cooldown prevents duplicate spam immediately after alert sent
+            oa.mark_watchdog_alert_sent(tmp_p, now_utc=now_u)
+            rep_cd = oa.evaluate_cron_health_watchdog(tmp_p, now_utc=now_u + timedelta(minutes=30))
+            self.assertTrue(rep_cd["in_cooldown"])
+            self.assertFalse(rep_cd["should_alert"])
+
+            # 2. Read-Only Telegram Command Bot offline dispatch
+            for cmd, expected in (
+                ("/help", "Read-Only Remote"),
+                ("/status", "VIRTUAL PORTFOLIO"),
+                ("/radar", "BREAKOUT RADAR"),
+                ("/dca", "SMART WAR-CHEST"),
+                ("/health", "SYSTEM WATCHDOG"),
+                ("/tax 2026", "PMK 50/2025"),
+                ("/unknown_cmd", "tidak dikenal"),
+            ):
+                res = tb.dispatch_command(tmp_p, cmd)
+                self.assertEqual(res["type"], "html")
+                self.assertIn(expected, res["text"])
+
+            res_chart = tb.dispatch_command(tmp_p, "/chart")
+            self.assertIn(res_chart["type"], ("photo", "html"))
+            if res_chart["type"] == "photo":
+                self.assertGreater(len(res_chart["png"]), 1000)
+
+            self.assertEqual(tb.dispatch_command(tmp_p, "hello plain text")["type"], "ignore")
+
+            # 3. Security whitelist check in telegram_bot & --check-health CLI in market_scanner
+            src_tb = Path(tb.__file__).read_text(encoding="utf-8")
+            self.assertIn("if chat_id != str(allowed_chat).strip():", src_tb)
+            parsed = ms.build_parser().parse_args(["--check-health", "--dry-run"])
+            self.assertTrue(parsed.check_health)
+
 
 if __name__ == "__main__":
     unittest.main()

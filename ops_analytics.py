@@ -1569,3 +1569,333 @@ def build_pmk50_tax_report(
         "csv_text": csv_text,
         "markdown_text": "\n".join(md_lines) + "\n",
     }
+
+
+def _parse_iso_utc(ts_str: str | None) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into timezone-aware UTC datetime."""
+    if not ts_str:
+        return None
+    s = str(ts_str).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            from datetime import timezone as _tz
+
+            dt = dt.replace(tzinfo=_tz.utc)
+        else:
+            from datetime import timezone as _tz
+
+            dt = dt.astimezone(_tz.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _file_mtime_utc(path: Path) -> datetime | None:
+    if not path.exists():
+        return None
+    try:
+        from datetime import timezone as _tz
+
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=_tz.utc)
+    except OSError:
+        return None
+
+
+def record_system_heartbeat(
+    base_dir: Path,
+    job: str,
+    ok: bool = True,
+    error_msg: str = "",
+    tokocrypto_ok: bool | None = None,
+    tokocrypto_error: str = "",
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Record cron/API execution heartbeat into state/watchdog_state.json for Cron Health Watchdog."""
+    from datetime import timezone as _tz
+
+    now_dt = now_utc or datetime.now(_tz.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=_tz.utc)
+    iso_now = now_dt.isoformat()
+
+    wd_path = base_dir / "state" / "watchdog_state.json"
+    state: dict[str, Any] = {}
+    if wd_path.exists():
+        try:
+            state = json.loads(wd_path.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    job_k = str(job or "").lower().strip()
+    if job_k == "daily_scan":
+        if ok:
+            state["last_daily_scan_at"] = iso_now
+            state["last_daily_scan_status"] = "OK"
+            state["daily_consecutive_errors"] = 0
+            state["daily_last_error"] = ""
+        else:
+            state["last_daily_scan_status"] = "ERROR"
+            state["daily_consecutive_errors"] = int(state.get("daily_consecutive_errors") or 0) + 1
+            state["daily_last_error"] = str(error_msg or "Unknown error")[:300]
+    elif job_k == "monitor_3h":
+        if ok:
+            state["last_monitor_3h_at"] = iso_now
+            state["last_monitor_3h_status"] = "OK"
+            state["monitor_consecutive_errors"] = 0
+            state["monitor_last_error"] = ""
+        else:
+            state["last_monitor_3h_status"] = "ERROR"
+            state["monitor_consecutive_errors"] = int(state.get("monitor_consecutive_errors") or 0) + 1
+            state["monitor_last_error"] = str(error_msg or "Unknown error")[:300]
+
+    if tokocrypto_ok is True:
+        state["last_tokocrypto_sync_at"] = iso_now
+        state["tokocrypto_consecutive_errors"] = 0
+        state["tokocrypto_last_error"] = ""
+    elif tokocrypto_ok is False:
+        state["tokocrypto_consecutive_errors"] = int(state.get("tokocrypto_consecutive_errors") or 0) + 1
+        state["tokocrypto_last_error"] = str(tokocrypto_error or "Tokocrypto API sync error")[:300]
+
+    state["updated_at"] = iso_now
+    wd_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = wd_path.with_suffix(".json.tmp")
+    tmp_p.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_p.replace(wd_path)
+    return state
+
+
+def evaluate_cron_health_watchdog(
+    base_dir: Path,
+    now_utc: datetime | None = None,
+    daily_max_age_hours: float = 26.5,
+    monitor_max_age_hours: float = 6.5,
+    max_api_errors: int = 2,
+    alert_cooldown_hours: float = 6.0,
+) -> dict[str, Any]:
+    """Audit cron freshness (daily scan + 3H monitor), Tokocrypto/Binance API anomalies, and backup freshness."""
+    from datetime import timezone as _tz
+
+    now_dt = now_utc or datetime.now(_tz.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=_tz.utc)
+
+    def _load_j(p: Path) -> dict[str, Any]:
+        if not p.exists():
+            return {}
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    wd_state = _load_j(base_dir / "state" / "watchdog_state.json")
+    scan = _load_j(base_dir / "data" / "latest_scan.json")
+    guard = _load_j(base_dir / "data" / "intraday_guard_latest.json")
+    rw = _load_j(base_dir / "state" / "real_money_wallet.json")
+
+    def _newest_dt(*cands: datetime | None) -> datetime | None:
+        valid = [c for c in cands if c is not None]
+        return max(valid) if valid else None
+
+    def _age_hours(dt: datetime | None) -> float | None:
+        if dt is None:
+            return None
+        return round(max(0.0, (now_dt - dt).total_seconds() / 3600.0), 2)
+
+    # 1. Daily Scan Freshness
+    daily_dt = _newest_dt(
+        _parse_iso_utc(wd_state.get("last_daily_scan_at")),
+        _parse_iso_utc(scan.get("generated_at") or scan.get("timestamp")),
+        _file_mtime_utc(base_dir / "data" / "latest_scan.json"),
+    )
+    daily_age_h = _age_hours(daily_dt)
+    daily_err_cnt = int(wd_state.get("daily_consecutive_errors") or 0)
+
+    # 2. 3H Monitor Freshness
+    mon_dt = _newest_dt(
+        _parse_iso_utc(wd_state.get("last_monitor_3h_at")),
+        _parse_iso_utc(guard.get("checked_at")),
+        _file_mtime_utc(base_dir / "data" / "intraday_guard_latest.json"),
+        daily_dt,
+    )
+    mon_age_h = _age_hours(mon_dt)
+    mon_err_cnt = int(wd_state.get("monitor_consecutive_errors") or 0)
+
+    # 3. Tokocrypto Read-Only Sync Health
+    tko_err_cnt = int(wd_state.get("tokocrypto_consecutive_errors") or 0)
+    tko_last_err = str(wd_state.get("tokocrypto_last_error") or rw.get("last_error") or "").strip()
+    tko_configured = str(rw.get("mode") or "") == "TOKOCRYPTO_READ_ONLY"
+    tko_dt = _newest_dt(
+        _parse_iso_utc(wd_state.get("last_tokocrypto_sync_at")),
+        _parse_iso_utc(rw.get("last_synced_at")),
+    )
+    tko_age_h = _age_hours(tko_dt)
+
+    # 4. Data feed degradation in latest_scan
+    assets = scan.get("assets") or []
+    degraded_cnt = sum(1 for a in assets if a.get("data_degraded") or a.get("data_stale"))
+
+    # 5. Backup 30D Freshness
+    bkp_root = base_dir / "state" / "backups"
+    latest_bkp_days: int | None = None
+    latest_bkp_name = ""
+    if bkp_root.exists():
+        b_dirs = sorted(c.name for c in bkp_root.iterdir() if c.is_dir() and len(c.name) >= 10)
+        if b_dirs:
+            latest_bkp_name = b_dirs[-1]
+            try:
+                latest_bkp_days = max(0, (now_dt.date() - date.fromisoformat(latest_bkp_name[:10])).days)
+            except ValueError:
+                latest_bkp_days = None
+
+    issues: list[dict[str, str]] = []
+    if daily_age_h is None:
+        issues.append({"code": "DAILY_SCAN_MISSING", "severity": "CRITICAL", "msg": "Belum pernah ada hasil Daily Scan (`data/latest_scan.json` tidak ditemukan)."})
+    elif daily_age_h > daily_max_age_hours:
+        issues.append(
+            {
+                "code": "DAILY_SCAN_STALE",
+                "severity": "CRITICAL",
+                "msg": f"Cron Harian (08:00) terlambat! Scan terakhir {daily_age_h:.1f} jam lalu (batas {daily_max_age_hours:.1f}j).",
+            }
+        )
+    if daily_err_cnt >= max_api_errors:
+        issues.append(
+            {
+                "code": "DAILY_SCAN_ERRORS",
+                "severity": "CRITICAL",
+                "msg": f"Daily Scan gagal {daily_err_cnt}× berturut-turut: {wd_state.get('daily_last_error') or 'Unknown'}",
+            }
+        )
+
+    if mon_age_h is not None and mon_age_h > monitor_max_age_hours:
+        issues.append(
+            {
+                "code": "MONITOR_3H_STALE",
+                "severity": "WARNING",
+                "msg": f"Monitor 3-Jam terlambat ({mon_age_h:.1f} jam lalu > batas {monitor_max_age_hours:.1f}j).",
+            }
+        )
+    if mon_err_cnt >= max_api_errors:
+        issues.append(
+            {
+                "code": "MONITOR_3H_ERRORS",
+                "severity": "CRITICAL",
+                "msg": f"Monitor 3-Jam gagal {mon_err_cnt}× berturut-turut: {wd_state.get('monitor_last_error') or 'Unknown'}",
+            }
+        )
+
+    if tko_configured and (tko_err_cnt >= max_api_errors or (tko_last_err and tko_err_cnt >= 1)):
+        issues.append(
+            {
+                "code": "TOKOCRYPTO_API_ERROR",
+                "severity": "CRITICAL" if tko_err_cnt >= max_api_errors else "WARNING",
+                "msg": f"API Tokocrypto Read-Only error ({max(1, tko_err_cnt)}×): {tko_last_err}",
+            }
+        )
+
+    if degraded_cnt >= 5:
+        issues.append(
+            {
+                "code": "DATA_FEED_DEGRADED",
+                "severity": "WARNING",
+                "msg": f"Feed data Binance/CoinGecko terdegradasi pada {degraded_cnt} aset.",
+            }
+        )
+
+    if latest_bkp_days is not None and latest_bkp_days > 3:
+        issues.append(
+            {
+                "code": "BACKUP_STALE",
+                "severity": "WARNING",
+                "msg": f"Backup otomatis terakhir sudah {latest_bkp_days} hari lalu ({latest_bkp_name}).",
+            }
+        )
+
+    has_crit = any(i["severity"] == "CRITICAL" for i in issues)
+    status = "CRITICAL" if has_crit else ("WARNING" if issues else "HEALTHY")
+
+    # Anti-spam cooldown check
+    last_alert_dt = _parse_iso_utc(wd_state.get("last_watchdog_alert_at"))
+    last_alert_age_h = _age_hours(last_alert_dt)
+    in_cooldown = bool(last_alert_age_h is not None and last_alert_age_h < alert_cooldown_hours)
+    should_alert = bool(issues and not in_cooldown)
+
+    return {
+        "checked_at": now_dt.isoformat(),
+        "status": status,
+        "issues": issues,
+        "should_alert": should_alert,
+        "in_cooldown": in_cooldown,
+        "metrics": {
+            "daily_scan_age_hours": daily_age_h,
+            "daily_consecutive_errors": daily_err_cnt,
+            "monitor_3h_age_hours": mon_age_h,
+            "monitor_consecutive_errors": mon_err_cnt,
+            "tokocrypto_configured": tko_configured,
+            "tokocrypto_age_hours": tko_age_h,
+            "tokocrypto_consecutive_errors": tko_err_cnt,
+            "tokocrypto_last_error": tko_last_err,
+            "degraded_assets_count": degraded_cnt,
+            "latest_backup_date": latest_bkp_name or "NONE",
+            "latest_backup_age_days": latest_bkp_days,
+        },
+    }
+
+
+def mark_watchdog_alert_sent(base_dir: Path, now_utc: datetime | None = None) -> None:
+    """Persist last_watchdog_alert_at timestamp to prevent duplicate Telegram alert spam."""
+    from datetime import timezone as _tz
+
+    now_dt = now_utc or datetime.now(_tz.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=_tz.utc)
+    wd_path = base_dir / "state" / "watchdog_state.json"
+    state: dict[str, Any] = {}
+    if wd_path.exists():
+        try:
+            state = json.loads(wd_path.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+    state["last_watchdog_alert_at"] = now_dt.isoformat()
+    wd_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = wd_path.with_suffix(".json.tmp")
+    tmp_p.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_p.replace(wd_path)
+
+
+def format_watchdog_telegram_alert(report: dict[str, Any], version: str = "12.13.1") -> str:
+    """Format a concise HTML Telegram alert for Cron Health Watchdog issues."""
+    status = str(report.get("status") or "UNKNOWN")
+    m = report.get("metrics") or {}
+    issues = report.get("issues") or []
+    ico = "🚨" if status == "CRITICAL" else ("⚠️" if status == "WARNING" else "✅")
+    lines = [
+        f"{ico} <b>SYSTEM WATCHDOG — {html.escape(status)}</b> (<code>v{html.escape(version)}</code>)",
+        "",
+    ]
+    if issues:
+        lines.append("<b>Temuan Anomali:</b>")
+        for it in issues:
+            b = "🔴" if it.get("severity") == "CRITICAL" else "🟡"
+            lines.append(f"• {b} <code>{html.escape(str(it.get('code') or ''))}</code>: {html.escape(str(it.get('msg') or ''))}")
+        lines.append("")
+    d_age = f"{m['daily_scan_age_hours']:.1f}j lalu" if m.get("daily_scan_age_hours") is not None else "Belum ada"
+    m_age = f"{m['monitor_3h_age_hours']:.1f}j lalu" if m.get("monitor_3h_age_hours") is not None else "Belum ada"
+    t_age = f"{m['tokocrypto_age_hours']:.1f}j lalu" if m.get("tokocrypto_age_hours") is not None else "N/A"
+    lines.extend(
+        [
+            "<b>Status Telemetri:</b>",
+            f"• Daily Scan (08:00): <code>{d_age}</code> (err: {m.get('daily_consecutive_errors', 0)})",
+            f"• Monitor 3-Jam: <code>{m_age}</code> (err: {m.get('monitor_consecutive_errors', 0)})",
+            f"• Tokocrypto Sync: <code>{t_age}</code> (err: {m.get('tokocrypto_consecutive_errors', 0)})",
+            f"• Backup 30D: <code>{html.escape(str(m.get('latest_backup_date') or 'NONE'))}</code>",
+        ]
+    )
+    if issues:
+        lines.append("\n💡 <i>Catch-up manual:</i> <code>python market_scanner.py</code>")
+    return "\n".join(lines)
