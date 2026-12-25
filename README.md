@@ -118,7 +118,7 @@ Edit `config/scanner_config.json` as needed:
 ```powershell
 python -m unittest discover -s tests -p "test_*.py"
 ```
-Confirm all unit tests pass (`119/119 OK`).
+Confirm all unit tests pass (`120/120 OK`).
 
 ### 5. Run the First Scan & Open the Web Dashboard (Desktop + Mobile LAN PWA)
 ```powershell

@@ -847,6 +847,63 @@ def generate_web_dashboard(
             "advice": "Parkir setoran DCA bulanan dalam kas IDR/USDT sampai konfirmasi Bull atau Cap Sniper.",
         }
 
+    try:
+        import ops_analytics as _oa_s2
+
+        tearsheet = _oa_s2.compute_portfolio_analytics_tearsheet(
+            wallet, watchlist, live_prices=live_prices, stress_summary=stress
+        )
+        tax_rep = _oa_s2.build_pmk50_tax_report(real_wallet)
+    except Exception:
+        tearsheet = {
+            "monthly_live": [],
+            "monthly_8y": [],
+            "coin_attribution": [],
+            "sleeve_attribution": [],
+            "mc_corridor": {
+                "live_mdd_pct": round(live_mdd, 2),
+                "mc_p95_best_dd_pct": -29.28,
+                "mc_median_dd_pct": -40.6,
+                "mc_p5_worst_dd_pct": -56.99,
+                "prob_profit_pct": 100.0,
+                "status": "OPTIMAL_BAND",
+                "label": "Di Dalam Koridor Aman",
+            },
+        }
+        tax_rep = {
+            "available_years": [],
+            "rows": [],
+            "fills_count": 0,
+            "buy_count": 0,
+            "sell_count": 0,
+            "total_buy_idr": 0.0,
+            "total_sell_idr": 0.0,
+            "total_fee_idr": 0.0,
+            "total_pph22_idr": 0.0,
+        }
+
+    open_positions_sim = []
+    for p in open_positions:
+        sym = str(p.get("symbol") or "").upper()
+        qty = float(p.get("remaining_qty") or 0.0)
+        cost = float(p.get("cost_basis_remaining_usd") or 0.0)
+        avg_e = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
+        px = float(live_prices.get(sym) or p.get("last_price") or avg_e)
+        sl = float(p.get("cut_loss") or 0.0)
+        slv = str(p.get("strategy_sleeve") or "LEGACY").upper()
+        open_positions_sim.append(
+            {
+                "symbol": sym,
+                "sleeve": slv,
+                "qty": round(qty, 8),
+                "cost_usd": round(cost, 2),
+                "avg_entry": round(avg_e, 6),
+                "live_price": round(px, 6),
+                "cut_loss": round(sl, 6),
+                "trail_pct": float(cfg.get("cap_sniper_trail_pct", 0.22)) if slv == "CAP_SNIPER" else 0.0,
+            }
+        )
+
     today_iso = datetime.now().astimezone().date().isoformat()
     payload = {
         "dates": dates[-120:],
@@ -874,6 +931,13 @@ def generate_web_dashboard(
         "default_init_idr": int(rm_eq_i if (rm_configured and rm_eq_i > 0) else 0),
         "war_chest": war_chest,
         "today_iso": today_iso,
+        "tearsheet": tearsheet,
+        "tax_rows": tax_rep.get("rows") or [],
+        "tax_years": tax_rep.get("available_years") or [],
+        "open_positions_sim": open_positions_sim,
+        "virtual_cash_usd": round(cash_bal, 2),
+        "virtual_equity_usd": round(live_eq, 2),
+        "virtual_init_usd": round(init_bal, 2),
     }
     payload_json = json.dumps(payload).replace("</", "<\\/")
 
@@ -1328,6 +1392,39 @@ def generate_web_dashboard(
   }}
   .live-sync-pill.on {{ display: inline-flex; }}
 
+  /* Sprint 2: Monthly Heatmap, PnL Attribution, What-If Shock Simulator & PMK 50 Tax Export */
+  .hm-table {{ width: 100%; border-collapse: separate; border-spacing: 3px; font-size: 0.75rem; }}
+  .hm-table th {{ padding: 6px 5px; text-align: center; border-bottom: none; font-size: 0.68rem; }}
+  .hm-table td {{ padding: 7px 5px; text-align: center; border-bottom: none; border-radius: 7px; font-weight: 600; }}
+  .hm-yr {{ background: rgba(255,255,255,0.04); color: var(--text); font-weight: 700; text-align: left !important; padding-left: 9px !important; }}
+  .hm-empty {{ background: rgba(255,255,255,0.02); color: #475d61; }}
+  .attr-bar-track {{
+    width: 110px; height: 8px; border-radius: 999px; background: rgba(255,255,255,0.06);
+    position: relative; overflow: hidden; display: inline-block; vertical-align: middle;
+  }}
+  .attr-bar-fill {{ position: absolute; top: 0; bottom: 0; border-radius: 999px; }}
+  .whatif-slider {{
+    width: 100%; height: 8px; border-radius: 999px; appearance: none; -webkit-appearance: none;
+    background: linear-gradient(90deg, rgba(244,63,94,0.55) 0%, rgba(255,255,255,0.14) 50%, rgba(20,184,166,0.65) 100%);
+    outline: none; cursor: pointer; margin: 10px 0;
+  }}
+  .whatif-slider::-webkit-slider-thumb {{
+    -webkit-appearance: none; appearance: none; width: 24px; height: 24px; border-radius: 50%;
+    background: #2dd4bf; border: 3px solid #041214; box-shadow: 0 0 14px rgba(45,212,191,0.7); cursor: pointer;
+  }}
+  .whatif-slider::-moz-range-thumb {{
+    width: 24px; height: 24px; border-radius: 50%;
+    background: #2dd4bf; border: 3px solid #041214; box-shadow: 0 0 14px rgba(45,212,191,0.7); cursor: pointer;
+  }}
+  .tax-ctrl-bar {{
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    margin-bottom: 12px;
+  }}
+  .tax-select {{
+    background: rgba(255,255,255,0.05); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 11px; font-size: 0.82rem; outline: none; cursor: pointer;
+  }}
+
   /* Responsive */
   @media (max-width: 1100px) {{
     .hero-grid, .grid-2, .goal-3 {{ grid-template-columns: 1fr; }}
@@ -1756,6 +1853,34 @@ def generate_web_dashboard(
         <div class="pos-grid">{pos_cards_html}</div>
       </div>
 
+      <!-- SPRINT 2: INTERACTIVE WHAT-IF SHOCK & STOP-LOSS SIMULATOR -->
+      <div class="glass-card" id="whatIfCard">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🎛️</span>What-If Shock &amp; Stop-Loss Simulator</h2>
+            <div class="card-sub">Geser slider untuk menguji ketahanan portofolio &amp; posisi mana yang kena SL 1D-Close jika pasar turun/naik besok.</div>
+          </div>
+          <span class="chip chip-teal mono" id="whatIfShockBadge">Shock BTC: 0%</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="tf-btn wif-preset" onclick="setWhatIfShock(-25)">-25% Crash</button>
+            <button type="button" class="tf-btn wif-preset" onclick="setWhatIfShock(-15)">-15% Flush</button>
+            <button type="button" class="tf-btn wif-preset" onclick="setWhatIfShock(-10)">-10%</button>
+            <button type="button" class="tf-btn wif-preset active" onclick="setWhatIfShock(0)">0% Live</button>
+            <button type="button" class="tf-btn wif-preset" onclick="setWhatIfShock(15)">+15%</button>
+            <button type="button" class="tf-btn wif-preset" onclick="setWhatIfShock(30)">+30%</button>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--muted);cursor:pointer">
+            <input id="whatIfAltBeta" type="checkbox" checked onchange="renderWhatIfSim()" />
+            <span>Beta Altcoin 1.35× BTC</span>
+          </label>
+        </div>
+        <input id="whatIfSlider" class="whatif-slider" type="range" min="-35" max="35" step="1" value="0" oninput="renderWhatIfSim()" />
+        <div class="wc-grid" id="whatIfSummary" style="margin-top:8px"></div>
+        <div id="whatIfDetail" class="tbl-wrap"></div>
+      </div>
+
       <div class="grid-2">
         <div class="glass-card">
           <div class="card-head">
@@ -1783,6 +1908,36 @@ def generate_web_dashboard(
             </table>
           </div>
         </div>
+      </div>
+
+      <!-- SPRINT 2: MONTHLY PERFORMANCE CALENDAR HEATMAP & MC CORRIDOR -->
+      <div class="glass-card" id="heatmapCard" style="margin-top:16px">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🗓️</span>Monthly Return Calendar Heatmap (Institutional Tearsheet)</h2>
+            <div class="card-sub">Koridor Monte Carlo 8Y (1000×): <b>{html.escape(str((tearsheet.get('mc_corridor') or {}).get('label') or ''))}</b> · Live MaxDD <code class="mono">{float((tearsheet.get('mc_corridor') or {}).get('live_mdd_pct') or live_mdd):.2f}%</code> vs MC Median <code class="mono">{float((tearsheet.get('mc_corridor') or {}).get('mc_median_dd_pct') or -40.6):.1f}%</code></div>
+          </div>
+          <div class="seg-tabs">
+            <button type="button" class="seg-btn active" id="hmLiveBtn" onclick="setHeatmapMode('live')">🧪 Live Virtual</button>
+            <button type="button" class="seg-btn" id="hm8yBtn" onclick="setHeatmapMode('8y')">📊 Referensi 8Y</button>
+          </div>
+        </div>
+        <div id="heatmapContainer" class="tbl-wrap"></div>
+      </div>
+
+      <!-- SPRINT 2: PER-COIN & PER-SLEEVE PNL ATTRIBUTION -->
+      <div class="glass-card" id="attributionCard" style="margin-top:16px">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🏅</span>Per-Coin &amp; Sleeve PnL Attribution Leaderboard</h2>
+            <div class="card-sub">Kontribusi profit &amp; kerugian per aset (Realized + Floating MTM) serta efektivitas tiap sleeve strategi.</div>
+          </div>
+          <div class="seg-tabs">
+            <button type="button" class="seg-btn active" id="attrCoinBtn" onclick="setAttrMode('coin')">🪙 Per Koin</button>
+            <button type="button" class="seg-btn" id="attrSleeveBtn" onclick="setAttrMode('sleeve')">⚙️ Per Sleeve</button>
+          </div>
+        </div>
+        <div id="attrContainer" class="tbl-wrap"></div>
       </div>
 
       <div class="glass-card" style="margin-top:16px">
@@ -1915,6 +2070,29 @@ def generate_web_dashboard(
         </div>
         <div id="adaptStageBanner" class="verdict-banner" style="margin-bottom:12px"></div>
         <div id="ticketTable" class="tbl-wrap"></div>
+      </div>
+
+      <!-- SPRINT 2: EXPORT LAPORAN PAJAK KRIPTO RI (PMK 50/2025) SIAP SPT -->
+      <div class="glass-card" id="taxExportCard" style="margin-top:16px">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title"><span class="icon-box">🧾</span>Rekap &amp; Export Pajak Kripto RI (PMK 50/2025 · SPT)</h2>
+            <div class="card-sub">Otomatis merangkum transaksi riil Tokocrypto &amp; PPh Pasal 22 Final <code>0.21%</code> (dipotong final oleh bursa) untuk arsip SPT tahunan.</div>
+          </div>
+          <span class="chip chip-teal">PMK 50/2025</span>
+        </div>
+        <div class="tax-ctrl-bar">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:0.8rem;color:var(--muted)">
+            Tahun Pajak:
+            <select id="taxYearSelect" class="tax-select" onchange="renderTaxExportCard()"></select>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="glass-btn" id="btnExportTaxCsv" onclick="downloadTaxCsv()">⬇️ Export CSV (Excel / SPT)</button>
+            <button type="button" class="glass-btn" id="btnExportTaxMd" onclick="downloadTaxMd()">⬇️ Export Ringkasan (.md)</button>
+          </div>
+        </div>
+        <div class="kpi-4" id="taxKpiRow" style="margin-bottom:12px"></div>
+        <div id="taxMonthTable" class="tbl-wrap"></div>
       </div>
     </section>
 
@@ -3042,8 +3220,279 @@ if (document.getElementById('wcTargetIdr')) {{
 }}
 window.addEventListener('resize', drawAllCharts);
 
+/* ---- SPRINT 2: MONTHLY HEATMAP, PNL ATTRIBUTION, WHAT-IF SIMULATOR & PMK 50 TAX EXPORT ---- */
+let heatmapMode = 'live';
+let attrMode = 'coin';
+
+function setHeatmapMode(mode) {{
+  heatmapMode = mode === '8y' ? '8y' : 'live';
+  const bL = document.getElementById('hmLiveBtn');
+  const b8 = document.getElementById('hm8yBtn');
+  if (bL) bL.classList.toggle('active', heatmapMode === 'live');
+  if (b8) b8.classList.toggle('active', heatmapMode === '8y');
+  renderMonthlyHeatmap();
+}}
+
+function renderMonthlyHeatmap() {{
+  const box = document.getElementById('heatmapContainer');
+  if (!box) return;
+  const ts = DATA.tearsheet || {{}};
+  const src = heatmapMode === '8y' ? (ts.monthly_8y || []) : (ts.monthly_live || []);
+  if (!src.length) {{
+    box.innerHTML = '<div class="empty-glass">Belum ada data bulanan yang cukup untuk menampilkan heatmap.</div>';
+    return;
+  }}
+  const byYr = {{}};
+  src.forEach(r => {{
+    const ym = String(r.ym || '');
+    if (ym.length < 7) return;
+    const yr = ym.slice(0, 4);
+    const mo = parseInt(ym.slice(5, 7), 10);
+    if (!mo || mo < 1 || mo > 12) return;
+    if (!byYr[yr]) byYr[yr] = {{}};
+    byYr[yr][mo] = Number(r.ret_pct || 0);
+  }});
+  const months = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const years = Object.keys(byYr).sort().reverse();
+  const cellStyle = v => {{
+    if (v === undefined || v === null) return 'class="hm-empty"';
+    const mag = Math.min(1, Math.abs(v) / 22);
+    if (v > 0.01) {{
+      const bg = `rgba(16, 185, 129, ${{(0.12 + mag * 0.42).toFixed(2)}})`;
+      return `style="background:${{bg}};color:#a7f3d0;border:1px solid rgba(52,211,153,0.28)"`;
+    }}
+    if (v < -0.01) {{
+      const bg = `rgba(244, 63, 94, ${{(0.12 + mag * 0.42).toFixed(2)}})`;
+      return `style="background:${{bg}};color:#fecdd3;border:1px solid rgba(251,113,133,0.28)"`;
+    }}
+    return 'style="background:rgba(255,255,255,0.04);color:var(--muted)"';
+  }};
+  const rowsHtml = years.map(yr => {{
+    let ytdMult = 1.0;
+    let hasAny = false;
+    const tds = months.map((_, i) => {{
+      const v = byYr[yr][i + 1];
+      if (v === undefined) return '<td class="hm-empty">—</td>';
+      ytdMult *= (1 + v / 100);
+      hasAny = true;
+      return `<td class="mono" ${{cellStyle(v)}}>${{v >= 0 ? '+' : ''}}${{v.toFixed(1)}}%</td>`;
+    }}).join('');
+    const ytd = hasAny ? (ytdMult - 1) * 100 : 0;
+    return `<tr><td class="hm-yr mono">${{yr}}</td>${{tds}}<td class="mono" ${{cellStyle(ytd)}}><b>${{ytd >= 0 ? '+' : ''}}${{ytd.toFixed(1)}}%</b></td></tr>`;
+  }}).join('');
+  box.innerHTML = `<table class="hm-table"><thead><tr><th style="text-align:left;padding-left:9px">Tahun</th>${{months.map(m => `<th>${{m}}</th>`).join('')}}<th>YTD</th></tr></thead><tbody>${{rowsHtml}}</tbody></table>`;
+}}
+
+function setAttrMode(mode) {{
+  attrMode = mode === 'sleeve' ? 'sleeve' : 'coin';
+  const bC = document.getElementById('attrCoinBtn');
+  const bS = document.getElementById('attrSleeveBtn');
+  if (bC) bC.classList.toggle('active', attrMode === 'coin');
+  if (bS) bS.classList.toggle('active', attrMode === 'sleeve');
+  renderAttributionTable();
+}}
+
+function renderAttributionTable() {{
+  const box = document.getElementById('attrContainer');
+  if (!box) return;
+  const ts = DATA.tearsheet || {{}};
+  const list = attrMode === 'sleeve' ? (ts.sleeve_attribution || []) : (ts.coin_attribution || []);
+  if (!list.length) {{
+    box.innerHTML = '<div class="empty-glass">Belum ada riwayat trade atau posisi aktif untuk atribusi PnL.</div>';
+    return;
+  }}
+  const maxAbs = Math.max(10, ...list.map(x => Math.abs(Number(x.total_pnl_usd || 0))));
+  const rowsHtml = list.map(r => {{
+    const tot = Number(r.total_pnl_usd || 0);
+    const real = Number(r.realized_pnl_usd || 0);
+    const flt = Number(r.floating_pnl_usd || 0);
+    const wrTxt = r.win_rate_pct !== null && r.win_rate_pct !== undefined ? `${{Number(r.win_rate_pct).toFixed(0)}}%` : '—';
+    const halfPct = Math.min(50, (Math.abs(tot) / maxAbs) * 50);
+    const barStyle = tot >= 0
+      ? `left:50%;width:${{halfPct.toFixed(1)}}%;background:linear-gradient(90deg,#14b8a6,#34d399)`
+      : `left:${{(50 - halfPct).toFixed(1)}}%;width:${{halfPct.toFixed(1)}}%;background:linear-gradient(90deg,#fb7185,#e11d48)`;
+    const keyCell = attrMode === 'sleeve'
+      ? `<td><span class="chip chip-teal">${{r.sleeve}}</span> <span class="card-sub">${{r.open_count ? r.open_count + ' aktif' : ''}}</span></td>`
+      : `<td><b>${{r.symbol}}</b> ${{r.is_open ? '<span class="chip chip-teal" style="padding:1px 6px;font-size:0.65rem">OPEN</span>' : ''}}<div class="card-sub">${{r.sleeve}}</div></td>`;
+    return `<tr>${{keyCell}}<td class="mono">${{r.closed_trades}} (${{r.wins}}W/${{r.losses}}L)</td><td class="mono">${{wrTxt}}</td><td class="mono ${{real >= 0 ? 'pos' : 'neg'}}">${{real >= 0 ? '+' : ''}}$${{real.toFixed(2)}}</td><td class="mono ${{flt >= 0 ? 'pos' : 'neg'}}">${{flt >= 0 ? '+' : ''}}$${{flt.toFixed(2)}}</td><td class="mono ${{tot >= 0 ? 'pos' : 'neg'}}"><b>${{tot >= 0 ? '+' : ''}}$${{tot.toFixed(2)}}</b></td><td><span class="attr-bar-track"><span class="attr-bar-fill" style="${{barStyle}}"></span></span></td></tr>`;
+  }}).join('');
+  box.innerHTML = `<table><thead><tr><th>${{attrMode === 'sleeve' ? 'Sleeve' : 'Koin'}}</th><th>Closed (W/L)</th><th>Win Rate</th><th>Realized</th><th>Floating</th><th>Total Net PnL</th><th>Visual</th></tr></thead><tbody>${{rowsHtml}}</tbody></table>`;
+}}
+
+function setWhatIfShock(pct) {{
+  const s = document.getElementById('whatIfSlider');
+  if (s) {{ s.value = String(pct); renderWhatIfSim(); }}
+}}
+
+function renderWhatIfSim() {{
+  const s = document.getElementById('whatIfSlider');
+  const sumBox = document.getElementById('whatIfSummary');
+  const detBox = document.getElementById('whatIfDetail');
+  const badge = document.getElementById('whatIfShockBadge');
+  if (!s || !sumBox || !detBox) return;
+
+  const shockPct = parseFloat(s.value) || 0;
+  const betaOn = !!(document.getElementById('whatIfAltBeta') && document.getElementById('whatIfAltBeta').checked);
+  if (badge) {{
+    badge.textContent = `Shock BTC: ${{shockPct > 0 ? '+' : ''}}${{shockPct}}%`;
+    badge.className = 'chip mono ' + (shockPct < 0 ? 'chip-red' : (shockPct > 0 ? 'chip-teal' : 'chip-purple'));
+  }}
+  document.querySelectorAll('.wif-preset').forEach(b => {{
+    const m = (b.textContent || '').match(/[+-]?\\d+/);
+    b.classList.toggle('active', m && parseInt(m[0], 10) === Math.round(shockPct));
+  }});
+
+  const positions = DATA.open_positions_sim || [];
+  const cashUsd = Number(DATA.virtual_cash_usd || 0);
+  const curEq = Number(DATA.virtual_equity_usd || cashUsd);
+
+  if (!positions.length) {{
+    sumBox.innerHTML = `<div class="wc-stat"><div class="card-sub">Ekuitas Simulasi</div><div class="kpi-val mono pos">$${{cashUsd.toLocaleString('en-US', {{minimumFractionDigits:2, maximumFractionDigits:2}})}}</div><div class="card-sub">100% Kas Aman (0 posisi terbuka)</div></div>`;
+    detBox.innerHTML = '<div class="empty-glass">Tidak ada posisi virtual aktif saat ini — kas 100% terlindungi dari guncangan pasar.</div>';
+    return;
+  }}
+
+  let eqRaw = cashUsd;
+  let eqSl = cashUsd;
+  let slHits = 0;
+  const rowHtmls = [];
+  const cardHtmls = [];
+
+  positions.forEach(p => {{
+    const mult = (betaOn && p.symbol !== 'BTC' && p.symbol !== 'ETH') ? 1.35 : 1.0;
+    const effShock = Math.max(-95, shockPct * mult);
+    const simPx = Math.max(0.000001, p.live_price * (1 + effShock / 100));
+    const rawVal = p.qty * simPx;
+    const slTriggered = p.cut_loss > 0 && simPx <= p.cut_loss;
+    const exitPx = slTriggered ? p.cut_loss : simPx;
+    const slVal = p.qty * exitPx;
+    if (slTriggered) slHits += 1;
+    eqRaw += rawVal;
+    eqSl += slVal;
+    const pnlSl = slVal - p.cost_usd;
+    const pnlSlPct = p.cost_usd > 0 ? (pnlSl / p.cost_usd) * 100 : 0;
+    const stBadge = slTriggered
+      ? '<span class="chip chip-red">🚨 KENA SL 1D</span>'
+      : (pnlSl >= 0 ? '<span class="chip chip-teal">🚀 PROFIT</span>' : '<span class="chip chip-amber">🛡️ AMAN</span>');
+    const slTxt = p.cut_loss > 0 ? '$' + p.cut_loss : (p.sleeve === 'CAP_SNIPER' ? 'Trail -22%' : '—');
+    rowHtmls.push(`<tr><td><b>${{p.symbol}}</b> <span class="card-sub">${{p.sleeve}}</span></td><td class="mono">${{effShock >= 0 ? '+' : ''}}${{effShock.toFixed(1)}}%</td><td class="mono">$${{simPx < 1 ? simPx.toFixed(4) : simPx.toFixed(2)}}</td><td class="mono">${{slTxt}}</td><td class="mono ${{pnlSl >= 0 ? 'pos' : 'neg'}}"><b>${{pnlSl >= 0 ? '+' : ''}}$${{pnlSl.toFixed(2)}}</b> (${{pnlSlPct >= 0 ? '+' : ''}}${{pnlSlPct.toFixed(1)}}%)</td><td>${{stBadge}}</td></tr>`);
+    cardHtmls.push(`<div class="exec-card"><div class="exec-head"><div class="exec-pair">${{p.symbol}} <span class="chip chip-purple" style="padding:1px 6px;font-size:0.65rem">${{p.sleeve}}</span></div>${{stBadge}}</div><div class="exec-grid"><div class="exec-metric"><div class="exec-lbl">Harga Sim (${{effShock >= 0 ? '+' : ''}}${{effShock.toFixed(1)}}%)</div><div class="exec-val mono">$${{simPx < 1 ? simPx.toFixed(4) : simPx.toFixed(2)}}</div><div class="exec-sub">SL: ${{slTxt}}</div></div><div class="exec-metric"><div class="exec-lbl">PnL Simulasi (SL)</div><div class="exec-val mono ${{pnlSl >= 0 ? 'pos' : 'neg'}}">${{pnlSl >= 0 ? '+' : ''}}$${{pnlSl.toFixed(2)}}</div><div class="exec-sub">${{pnlSlPct >= 0 ? '+' : ''}}${{pnlSlPct.toFixed(1)}}% vs modal</div></div></div></div>`);
+  }});
+
+  const diffSl = eqSl - curEq;
+  const diffSlPct = curEq > 0 ? (diffSl / curEq) * 100 : 0;
+  const savedBySl = Math.max(0, eqSl - eqRaw);
+  sumBox.innerHTML = `
+    <div class="wc-stat"><div class="card-sub">Ekuitas Simulasi (Proteksi SL 1D)</div><div class="kpi-val mono ${{diffSl >= 0 ? 'pos' : 'neg'}}" style="margin:4px 0">$${{eqSl.toLocaleString('en-US', {{minimumFractionDigits:2, maximumFractionDigits:2}})}}</div><div class="card-sub">Dampak: <b class="${{diffSl >= 0 ? 'pos' : 'neg'}}">${{diffSl >= 0 ? '+' : ''}}$${{diffSl.toFixed(2)}} (${{diffSlPct >= 0 ? '+' : ''}}${{diffSlPct.toFixed(2)}}%)</b></div></div>
+    <div class="wc-stat"><div class="card-sub">Jika Tanpa Stop-Loss (Hold)</div><div class="kpi-val mono" style="margin:4px 0">$${{eqRaw.toLocaleString('en-US', {{minimumFractionDigits:2, maximumFractionDigits:2}})}}</div><div class="card-sub">${{savedBySl > 0.5 ? '<span class="pos">SL selamatkan <b>+$' + savedBySl.toFixed(2) + '</b></span>' : 'Belum melewati batas SL'}}</div></div>
+    <div class="wc-stat"><div class="card-sub">Status Trigger Stop-Loss</div><div class="kpi-val mono ${{slHits > 0 ? 'neg' : 'pos'}}" style="margin:4px 0">${{slHits}} / ${{positions.length}} Kena SL</div><div class="card-sub">Kas Bebas Tetap Aman: <b>$${{cashUsd.toLocaleString('en-US', {{minimumFractionDigits:2, maximumFractionDigits:2}})}}</b></div></div>
+  `;
+  detBox.innerHTML = `<div class="desktop-only-tbl"><table><thead><tr><th>Posisi</th><th>Shock Efektif</th><th>Harga Simulasi</th><th>Batas SL</th><th>PnL Simulasi</th><th>Status</th></tr></thead><tbody>${{rowHtmls.join('')}}</tbody></table></div><div class="mobile-only-cards"><div class="exec-cards">${{cardHtmls.join('')}}</div></div>`;
+}}
+
+function _getFilteredTaxRows() {{
+  const sel = document.getElementById('taxYearSelect');
+  const yr = sel ? sel.value : 'ALL';
+  const all = DATA.tax_rows || [];
+  return {{ yr, rows: yr === 'ALL' ? all : all.filter(r => String(r.year) === yr) }};
+}}
+
+function renderTaxExportCard() {{
+  const sel = document.getElementById('taxYearSelect');
+  const kpiBox = document.getElementById('taxKpiRow');
+  const tblBox = document.getElementById('taxMonthTable');
+  if (!sel || !kpiBox || !tblBox) return;
+
+  if (!sel.options.length) {{
+    const yrs = DATA.tax_years || [];
+    sel.innerHTML = '<option value="ALL">Semua Tahun</option>' + yrs.map(y => `<option value="${{y}}">${{y}}</option>`).join('');
+  }}
+  const {{ yr, rows }} = _getFilteredTaxRows();
+  let buyIdr = 0, sellIdr = 0, feeIdr = 0, pphIdr = 0, buyCnt = 0, sellCnt = 0;
+  const byMo = {{}};
+  rows.forEach(r => {{
+    if (r.side === 'BUY') {{ buyIdr += Number(r.gross_idr || 0); buyCnt += 1; }}
+    else if (r.side === 'SELL') {{ sellIdr += Number(r.gross_idr || 0); sellCnt += 1; }}
+    feeIdr += Number(r.fee_idr || 0);
+    pphIdr += Number(r.pph22_idr || 0);
+    const m = r.month || '-';
+    if (!byMo[m]) byMo[m] = {{ m, fills: 0, buy: 0, sell: 0, fee: 0, pph: 0 }};
+    byMo[m].fills += 1;
+    if (r.side === 'BUY') byMo[m].buy += Number(r.gross_idr || 0);
+    if (r.side === 'SELL') byMo[m].sell += Number(r.gross_idr || 0);
+    byMo[m].fee += Number(r.fee_idr || 0);
+    byMo[m].pph += Number(r.pph22_idr || 0);
+  }});
+  kpiBox.innerHTML = `
+    <div class="kpi-card"><div class="kpi-head"><span>Total Beli (BUY)</span></div><div class="kpi-val mono rm-secret">Rp ${{Math.round(buyIdr).toLocaleString('id-ID')}}</div><div class="kpi-sub">${{buyCnt}} transaksi</div></div>
+    <div class="kpi-card"><div class="kpi-head"><span>Total Jual Bruto (SELL)</span></div><div class="kpi-val mono rm-secret">Rp ${{Math.round(sellIdr).toLocaleString('id-ID')}}</div><div class="kpi-sub">${{sellCnt}} transaksi (DPP PPh 22)</div></div>
+    <div class="kpi-card"><div class="kpi-head"><span>PPh 22 Final (0.21%)</span></div><div class="kpi-val mono pos rm-secret">Rp ${{Math.round(pphIdr).toLocaleString('id-ID')}}</div><div class="kpi-sub">Dipotong final oleh Tokocrypto</div></div>
+    <div class="kpi-card"><div class="kpi-head"><span>Total Fee Bursa</span></div><div class="kpi-val mono rm-secret">Rp ${{Math.round(feeIdr).toLocaleString('id-ID')}}</div><div class="kpi-sub">${{rows.length}} total fill (${{yr}})</div></div>
+  `;
+  const mKeys = Object.keys(byMo).sort().reverse();
+  if (!mKeys.length) {{
+    tblBox.innerHTML = '<div class="empty-glass">Belum ada fill uang asli pada periode pajak ini.</div>';
+  }} else {{
+    const trs = mKeys.map(k => {{
+      const a = byMo[k];
+      return `<tr><td class="mono"><b>${{a.m}}</b></td><td class="mono">${{a.fills}}</td><td class="mono rm-secret">Rp ${{Math.round(a.buy).toLocaleString('id-ID')}}</td><td class="mono rm-secret">Rp ${{Math.round(a.sell).toLocaleString('id-ID')}}</td><td class="mono rm-secret">Rp ${{Math.round(a.fee).toLocaleString('id-ID')}}</td><td class="mono pos rm-secret"><b>Rp ${{Math.round(a.pph).toLocaleString('id-ID')}}</b></td></tr>`;
+    }}).join('');
+    tblBox.innerHTML = `<table><thead><tr><th>Bulan</th><th>Fill</th><th>Beli (IDR)</th><th>Jual Bruto (IDR)</th><th>Fee (IDR)</th><th>PPh 22 Final (0.21%)</th></tr></thead><tbody>${{trs}}</tbody></table>`;
+  }}
+  applyMaskState();
+}}
+
+function _triggerTextDownload(filename, content, mime) {{
+  const blob = new Blob([content], {{ type: mime }});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => {{ document.body.removeChild(a); URL.revokeObjectURL(url); }}, 200);
+}}
+
+function downloadTaxCsv() {{
+  const {{ yr, rows }} = _getFilteredTaxRows();
+  const esc = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+  const hdr = ['Tanggal','Order_ID','Pair','Koin','Sisi','Qty','Harga_USD','Kurs_USDT_IDR','Nilai_Bruto_IDR','Fee_Exchange_IDR','PPh22_Final_0_21pct_IDR','Sumber'];
+  const lines = [hdr.join(',')].concat(rows.map(r => [
+    r.date, r.order_id, r.pair, r.symbol, r.side,
+    Number(r.qty || 0).toFixed(8), Number(r.price_usd || 0).toFixed(6), Number(r.fx_idr || 0).toFixed(2),
+    Number(r.gross_idr || 0).toFixed(2), Number(r.fee_idr || 0).toFixed(2), Number(r.pph22_idr || 0).toFixed(2), r.source
+  ].map(esc).join(',')));
+  _triggerTextDownload(`rekap_pajak_pmk50_${{yr}}.csv`, '\\ufeff' + lines.join('\\r\\n') + '\\r\\n', 'text/csv;charset=utf-8;');
+}}
+
+function downloadTaxMd() {{
+  const {{ yr, rows }} = _getFilteredTaxRows();
+  let buyIdr = 0, sellIdr = 0, feeIdr = 0, pphIdr = 0, buyCnt = 0, sellCnt = 0;
+  rows.forEach(r => {{
+    if (r.side === 'BUY') {{ buyIdr += Number(r.gross_idr || 0); buyCnt += 1; }}
+    if (r.side === 'SELL') {{ sellIdr += Number(r.gross_idr || 0); sellCnt += 1; }}
+    feeIdr += Number(r.fee_idr || 0); pphIdr += Number(r.pph22_idr || 0);
+  }});
+  const md = [
+    `# Rekap Pajak Aset Kripto Indonesia (PMK 50/2025) — ${{yr === 'ALL' ? 'Semua Tahun' : yr}}`,
+    '',
+    '> Dasar Aturan: PMK 50/2025 — PPh Pasal 22 Final 0.21% atas penjualan aset kripto melalui pedagang resmi (Tokocrypto).',
+    '',
+    '| Metrik | Nilai (IDR) | Keterangan |',
+    '| :--- | ---: | :--- |',
+    `| Total Transaksi Beli (BUY) | Rp ${{Math.round(buyIdr).toLocaleString('id-ID')}} | ${{buyCnt}} eksekusi |`,
+    `| Total Penjualan Bruto (SELL) | Rp ${{Math.round(sellIdr).toLocaleString('id-ID')}} | ${{sellCnt}} eksekusi (DPP PPh 22) |`,
+    `| **Total PPh Pasal 22 Final (0.21%)** | **Rp ${{Math.round(pphIdr).toLocaleString('id-ID')}}** | Dipotong final oleh Tokocrypto |`,
+    `| Total Biaya Fee Bursa | Rp ${{Math.round(feeIdr).toLocaleString('id-ID')}} | ${{rows.length}} total transaksi |`,
+    '',
+  ].join('\\n');
+  _triggerTextDownload(`rekap_pajak_pmk50_${{yr}}.md`, md, 'text/markdown;charset=utf-8;');
+}}
+
 renderTickets();
 renderWarChestTracker();
+renderMonthlyHeatmap();
+renderAttributionTable();
+renderWhatIfSim();
+renderTaxExportCard();
 applyMaskState();
 initLiveServerSync();
 try {{

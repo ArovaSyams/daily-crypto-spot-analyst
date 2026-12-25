@@ -6303,6 +6303,114 @@ class TestQuantScienceV11ResilienceHardening(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_sprint2_tearsheet_heatmap_pmk50_tax_and_whatif_sim(self):
+        """Regression test for Sprint 2 features:
+        1. ops_analytics.compute_portfolio_analytics_tearsheet (monthly live & 8Y, coin/sleeve attribution, MC corridor).
+        2. ops_analytics.build_pmk50_tax_report (PMK 50/2025 0.21% PPh 22 Final, year filter, UTF-8 BOM CSV & MD).
+        3. dashboard_server /api/tax-csv endpoint & web_dashboard Sprint 2 interactive UI widgets.
+        """
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        import dashboard_server as ds
+        import ops_analytics as oa
+        import web_dashboard as wd
+
+        # 1. Tearsheet analytics
+        pw = {
+            "initial_balance_usd": 10000.0,
+            "equity_curve": [
+                {"date": "2026-11-01", "equity_usd": 10000.0},
+                {"date": "2026-11-30", "equity_usd": 10500.0},
+                {"date": "2026-12-15", "equity_usd": 10290.0},
+            ],
+            "trade_history": [
+                {"trade_id": "p1:BUY", "date": "2026-11-02", "symbol": "SOL", "action": "BUY_TREND_BREAKOUT", "fee_usd": 1.0},
+                {"trade_id": "p1:SELL", "date": "2026-11-20", "symbol": "SOL", "action": "SELL_CHANDELIER_TRAILING", "pnl_usd": 500.0, "fee_usd": 1.2},
+                {"trade_id": "p2:SELL", "date": "2026-12-10", "symbol": "AVAX", "action": "SELL_SL_1D_CLOSE", "pnl_usd": -210.0, "fee_usd": 0.8},
+            ],
+        }
+        wl = {
+            "positions": [
+                {
+                    "id": "p3",
+                    "symbol": "BTC",
+                    "status": "PAPER_TRACKED",
+                    "strategy_sleeve": "CAP_SNIPER",
+                    "remaining_qty": 0.02,
+                    "cost_basis_remaining_usd": 1000.0,
+                    "avg_entry_price": 50000.0,
+                }
+            ]
+        }
+        stress = {
+            "monthly_returns_8y": [{"ym": "2026-11", "sys_ret": 0.045, "btc_ret": -0.10, "regime": "BEAR"}],
+            "monte_carlo_1000x": {"max_dd_p95_best_pct": -29.0, "max_dd_median_pct": -40.6, "max_dd_p5_worst_pct": -57.0, "prob_profit_pct": 100.0},
+        }
+        ts = oa.compute_portfolio_analytics_tearsheet(pw, wl, live_prices={"BTC": 55000.0}, stress_summary=stress)
+        self.assertEqual(len(ts["monthly_live"]), 2)
+        self.assertAlmostEqual(ts["monthly_live"][0]["ret_pct"], 5.0, places=2)
+        self.assertAlmostEqual(ts["monthly_live"][1]["ret_pct"], -2.0, places=2)
+        self.assertEqual(ts["monthly_8y"][0]["ret_pct"], 4.5)
+        self.assertEqual(ts["coin_attribution"][0]["symbol"], "SOL")
+        self.assertEqual(ts["coin_attribution"][0]["total_pnl_usd"], 500.0)
+        btc_row = [r for r in ts["coin_attribution"] if r["symbol"] == "BTC"][0]
+        self.assertAlmostEqual(btc_row["floating_pnl_usd"], 100.0, places=2)
+        self.assertEqual(ts["mc_corridor"]["status"], "OPTIMAL_BAND")
+
+        # 2. PMK 50/2025 Tax Report
+        rw = {
+            "usd_to_idr": 18000.0,
+            "synced_fills": [
+                {"order_id": "101", "date": "2026-06-10", "symbol": "BTC", "pair": "BTC_IDR", "quote_asset": "IDR", "side": "BUY", "qty": 0.001, "price": 50000.0, "quote_amount": 900000.0, "actual_total_fee_idr": 900.0},
+                {"order_id": "102", "date": "2026-07-15", "symbol": "BTC", "pair": "BTC_IDR", "quote_asset": "IDR", "side": "SELL", "qty": 0.001, "price": 55000.0, "quote_amount": 1000000.0, "actual_total_fee_idr": 1000.0},
+                {"order_id": "103", "date": "2025-11-20", "symbol": "ETH", "pair": "ETH_IDR", "quote_asset": "IDR", "side": "SELL", "qty": 0.01, "price": 3000.0, "quote_amount": 500000.0, "actual_tax_amount": 1050.0, "actual_total_fee_idr": 500.0},
+            ],
+            "manual_fills": [],
+        }
+        rep_all = oa.build_pmk50_tax_report(rw)
+        self.assertEqual(rep_all["available_years"], ["2026", "2025"])
+        self.assertEqual(rep_all["fills_count"], 3)
+        self.assertAlmostEqual(rep_all["total_pph22_idr"], 2100.0 + 1050.0, places=2)
+        self.assertTrue(rep_all["csv_text"].startswith("\ufeffTanggal,Order_ID"))
+        self.assertIn("PMK 50/2025", rep_all["markdown_text"])
+
+        rep_2026 = oa.build_pmk50_tax_report(rw, year="2026")
+        self.assertEqual(rep_2026["fills_count"], 2)
+        self.assertAlmostEqual(rep_2026["total_pph22_idr"], 2100.0, places=2)
+
+        # 3. Live /api/tax-csv endpoint + web_dashboard Sprint 2 HTML widgets
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            (tmp_p / "state").mkdir(parents=True, exist_ok=True)
+            (tmp_p / "state" / "real_money_wallet.json").write_text(
+                __import__("json").dumps(rw), encoding="utf-8"
+            )
+            out_html = wd.generate_web_dashboard(base_dir=tmp_p, output_path=tmp_p / "reports" / "dashboard.html")
+            html_txt = out_html.read_text(encoding="utf-8")
+            for tok in ('id="whatIfCard"', 'id="heatmapCard"', 'id="attributionCard"', 'id="taxExportCard"', "downloadTaxCsv", "downloadTaxMd", "renderWhatIfSim"):
+                self.assertIn(tok, html_txt)
+
+            handler_cls = ds.make_handler_class(tmp_p, "192.168.1.99", 0)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/api/tax-csv?year=2026")
+                r_csv = conn.getresponse()
+                body_csv = r_csv.read().decode("utf-8")
+                self.assertEqual(r_csv.status, 200)
+                self.assertIn("text/csv", r_csv.getheader("Content-Type") or "")
+                self.assertIn("2026-07-15", body_csv)
+                self.assertNotIn("2025-11-20", body_csv)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

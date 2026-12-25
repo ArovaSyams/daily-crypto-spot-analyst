@@ -567,6 +567,26 @@ def make_handler_class(base_dir: Path, lan_ip: str, port: int) -> type[BaseHTTPR
                 )
                 return
 
+            if path_only == "/api/tax-csv":
+                import urllib.parse
+                import ops_analytics as oa
+
+                qs = urllib.parse.parse_qs(query)
+                yr = (qs.get("year") or ["ALL"])[0]
+                rw = _load_json_safe(base_dir / "state" / "real_money_wallet.json", {})
+                rep = oa.build_pmk50_tax_report(rw, year=None if yr == "ALL" else yr)
+                fname = f"rekap_pajak_pmk50_{yr}.csv"
+                payload = rep["csv_text"].encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802

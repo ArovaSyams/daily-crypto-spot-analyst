@@ -1112,3 +1112,460 @@ def compute_dca_war_chest_status(
         "stand_aside": stand_aside,
         "cap_sniper_triggered": cap_triggered,
     }
+
+
+def compute_portfolio_analytics_tearsheet(
+    paper_wallet: dict[str, Any] | None,
+    watchlist: dict[str, Any] | None = None,
+    live_prices: dict[str, float] | None = None,
+    stress_summary: dict[str, Any] | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Build Institutional Tearsheet data: Monthly Return Calendar Heatmap (Live & 8Y),
+    Per-Coin & Per-Sleeve PnL Attribution, and Live vs 8Y Monte Carlo Corridor check.
+    """
+    pw = paper_wallet or {}
+    wl = watchlist or {}
+    prices = live_prices or {}
+    stress = stress_summary or {}
+    ref_day = today or date.today()
+
+    init_bal = float(pw.get("initial_balance_usd", 10000.0))
+    curve = pw.get("equity_curve") or []
+    trades = pw.get("trade_history") or pw.get("trades") or []
+
+    # 1. Live Monthly Returns from equity_curve (month-end vs prior month-end / initial balance)
+    by_month_pts: dict[str, list[tuple[str, float]]] = {}
+    for pt in curve:
+        dt = str(pt.get("date") or "")[:10]
+        if len(dt) < 7:
+            continue
+        ym = dt[:7]
+        eq = float(pt.get("equity_usd", init_bal))
+        by_month_pts.setdefault(ym, []).append((dt, eq))
+
+    monthly_live: list[dict[str, Any]] = []
+    prev_end_eq: float | None = None
+    for ym in sorted(by_month_pts.keys()):
+        pts = sorted(by_month_pts[ym], key=lambda x: x[0])
+        start_eq = prev_end_eq if (prev_end_eq is not None and prev_end_eq > 0) else pts[0][1]
+        end_eq = pts[-1][1]
+        ret_pct = round(((end_eq / start_eq) - 1.0) * 100.0, 2) if start_eq > 0 else 0.0
+        monthly_live.append(
+            {
+                "ym": ym,
+                "ret_pct": ret_pct,
+                "start_eq": round(start_eq, 2),
+                "end_eq": round(end_eq, 2),
+                "days": len(pts),
+            }
+        )
+        prev_end_eq = end_eq
+
+    # 2. 8Y Reference Monthly Returns from stress_test_latest.json
+    monthly_8y: list[dict[str, Any]] = []
+    for row in stress.get("monthly_returns_8y") or []:
+        ym = str(row.get("ym") or "")[:7]
+        if len(ym) != 7:
+            continue
+        sys_r = float(row.get("sys_ret") or 0.0) * 100.0
+        btc_r = float(row.get("btc_ret") or 0.0) * 100.0
+        monthly_8y.append(
+            {
+                "ym": ym,
+                "ret_pct": round(sys_r, 2),
+                "btc_ret_pct": round(btc_r, 2),
+                "regime": str(row.get("regime") or ""),
+            }
+        )
+
+    # 3. Map position_id / symbol -> sleeve from watchlist for clean attribution
+    pos_sleeve_by_id: dict[str, str] = {}
+    pos_sleeve_by_sym: dict[str, str] = {}
+    open_pos_by_sym: dict[str, list[dict[str, Any]]] = {}
+    for p in wl.get("positions") or []:
+        sym = str(p.get("symbol") or "").upper().strip()
+        pid = str(p.get("id") or "")
+        slv = str(p.get("strategy_sleeve") or "LEGACY").upper().strip() or "LEGACY"
+        if pid:
+            pos_sleeve_by_id[pid] = slv
+        if sym:
+            pos_sleeve_by_sym[sym] = slv
+            if str(p.get("status") or "") not in ("CLOSED", "STOPPED_OUT", "TP2_HIT", "TIME_STOPPED"):
+                open_pos_by_sym.setdefault(sym, []).append(p)
+
+    coin_map: dict[str, dict[str, Any]] = {}
+    sleeve_map: dict[str, dict[str, Any]] = {}
+
+    def _ensure_coin(sym: str) -> dict[str, Any]:
+        if sym not in coin_map:
+            coin_map[sym] = {
+                "symbol": sym,
+                "sleeve": pos_sleeve_by_sym.get(sym, "TREND_BREAKOUT"),
+                "closed_trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "realized_pnl_usd": 0.0,
+                "floating_pnl_usd": 0.0,
+                "fees_usd": 0.0,
+                "open_qty": 0.0,
+                "open_cost_usd": 0.0,
+                "best_trade_usd": None,
+                "worst_trade_usd": None,
+                "is_open": False,
+            }
+        return coin_map[sym]
+
+    def _ensure_sleeve(slv: str) -> dict[str, Any]:
+        if slv not in sleeve_map:
+            sleeve_map[slv] = {
+                "sleeve": slv,
+                "closed_trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "realized_pnl_usd": 0.0,
+                "floating_pnl_usd": 0.0,
+                "open_count": 0,
+            }
+        return sleeve_map[slv]
+
+    def _infer_sleeve_from_trade(tr: dict[str, Any], sym: str) -> str:
+        tid = str(tr.get("trade_id") or "")
+        pos_id = tid.split(":")[0] if ":" in tid else ""
+        if pos_id and pos_id in pos_sleeve_by_id:
+            return pos_sleeve_by_id[pos_id]
+        act = str(tr.get("action") or "").upper()
+        note = str(tr.get("note") or "").upper()
+        if "CAP_SNIPER" in act or "CAP_SNIPER" in note:
+            return "CAP_SNIPER"
+        if "TREND" in act or "CHANDELIER" in act or "TREND_BREAKOUT" in note:
+            return "TREND_BREAKOUT"
+        if "DIP" in act or "DCA" in act or "DIP_REVERSION" in note:
+            return "DIP_REVERSION"
+        return pos_sleeve_by_sym.get(sym, "LEGACY")
+
+    for t in trades:
+        sym = str(t.get("symbol") or "").upper().strip()
+        if not sym:
+            continue
+        c_row = _ensure_coin(sym)
+        slv = _infer_sleeve_from_trade(t, sym)
+        s_row = _ensure_sleeve(slv)
+        c_row["sleeve"] = slv
+        c_row["fees_usd"] += float(t.get("fee_usd") or 0.0)
+
+        act = str(t.get("action") or "").upper()
+        pnl_raw = t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd")
+        if pnl_raw is not None and act.startswith(("SELL", "SL", "TP", "TRAIL", "EXIT", "ROTATION")):
+            pnl = float(pnl_raw)
+            c_row["closed_trades"] += 1
+            c_row["realized_pnl_usd"] += pnl
+            s_row["closed_trades"] += 1
+            s_row["realized_pnl_usd"] += pnl
+            if pnl > 0:
+                c_row["wins"] += 1
+                s_row["wins"] += 1
+            elif pnl < 0:
+                c_row["losses"] += 1
+                s_row["losses"] += 1
+            if c_row["best_trade_usd"] is None or pnl > c_row["best_trade_usd"]:
+                c_row["best_trade_usd"] = round(pnl, 2)
+            if c_row["worst_trade_usd"] is None or pnl < c_row["worst_trade_usd"]:
+                c_row["worst_trade_usd"] = round(pnl, 2)
+
+    for sym, pos_list in open_pos_by_sym.items():
+        c_row = _ensure_coin(sym)
+        for p in pos_list:
+            slv = str(p.get("strategy_sleeve") or "LEGACY").upper().strip() or "LEGACY"
+            s_row = _ensure_sleeve(slv)
+            c_row["sleeve"] = slv
+            c_row["is_open"] = True
+            qty = float(p.get("remaining_qty") or 0.0)
+            cost = float(p.get("cost_basis_remaining_usd") or 0.0)
+            avg_e = float(p.get("avg_entry_price") or p.get("reference_spot_price") or 0.0)
+            px = float(prices.get(sym) or p.get("last_price") or avg_e)
+            flt = (qty * px - cost) if (qty > 0 and px > 0) else 0.0
+            c_row["open_qty"] += qty
+            c_row["open_cost_usd"] += cost
+            c_row["floating_pnl_usd"] += flt
+            s_row["floating_pnl_usd"] += flt
+            s_row["open_count"] += 1
+
+    coin_list: list[dict[str, Any]] = []
+    for c in coin_map.values():
+        tot = c["realized_pnl_usd"] + c["floating_pnl_usd"]
+        wr = round((c["wins"] / c["closed_trades"]) * 100.0, 1) if c["closed_trades"] > 0 else None
+        coin_list.append(
+            {
+                "symbol": c["symbol"],
+                "sleeve": c["sleeve"],
+                "closed_trades": c["closed_trades"],
+                "wins": c["wins"],
+                "losses": c["losses"],
+                "win_rate_pct": wr,
+                "realized_pnl_usd": round(c["realized_pnl_usd"], 2),
+                "floating_pnl_usd": round(c["floating_pnl_usd"], 2),
+                "total_pnl_usd": round(tot, 2),
+                "fees_usd": round(c["fees_usd"], 2),
+                "is_open": c["is_open"],
+                "best_trade_usd": c["best_trade_usd"],
+                "worst_trade_usd": c["worst_trade_usd"],
+            }
+        )
+    coin_list.sort(key=lambda x: (-x["total_pnl_usd"], x["symbol"]))
+
+    sleeve_list: list[dict[str, Any]] = []
+    for s in sleeve_map.values():
+        tot = s["realized_pnl_usd"] + s["floating_pnl_usd"]
+        wr = round((s["wins"] / s["closed_trades"]) * 100.0, 1) if s["closed_trades"] > 0 else None
+        sleeve_list.append(
+            {
+                "sleeve": s["sleeve"],
+                "closed_trades": s["closed_trades"],
+                "wins": s["wins"],
+                "losses": s["losses"],
+                "win_rate_pct": wr,
+                "realized_pnl_usd": round(s["realized_pnl_usd"], 2),
+                "floating_pnl_usd": round(s["floating_pnl_usd"], 2),
+                "total_pnl_usd": round(tot, 2),
+                "open_count": s["open_count"],
+            }
+        )
+    sleeve_list.sort(key=lambda x: (-x["total_pnl_usd"], x["sleeve"]))
+
+    # 4. Live MaxDD vs 8Y Monte Carlo 1000x Corridor
+    eq_vals = [float(pt.get("equity_usd", init_bal)) for pt in curve] if curve else [init_bal]
+    pk = init_bal
+    live_mdd = 0.0
+    for v in eq_vals:
+        if v > pk:
+            pk = v
+        dd = ((v - pk) / pk) * 100.0 if pk > 0 else 0.0
+        if dd < live_mdd:
+            live_mdd = dd
+
+    mc = stress.get("monte_carlo_1000x") or {}
+    mc_best_dd = float(mc.get("max_dd_p95_best_pct") or -29.28)
+    mc_med_dd = float(mc.get("max_dd_median_pct") or -40.60)
+    mc_worst_dd = float(mc.get("max_dd_p5_worst_pct") or -56.99)
+    if live_mdd >= mc_best_dd:
+        corr_status = "OPTIMAL_BAND"
+        corr_label = "Di Dalam Koridor Aman (Lebih Baik dari P95 8Y)"
+    elif live_mdd >= mc_med_dd:
+        corr_status = "NORMAL_VARIANCE"
+        corr_label = "Normal Variance (Di Atas Median Drawdown 8Y)"
+    elif live_mdd >= mc_worst_dd:
+        corr_status = "ELEVATED_DD"
+        corr_label = "Drawdown Meningkat (Masih Dalam Batas MC P5)"
+    else:
+        corr_status = "TAIL_STRESS"
+        corr_label = "Di Luar Batas Monte Carlo P5 — Evaluasi Risk"
+
+    return {
+        "as_of": ref_day.isoformat(),
+        "monthly_live": monthly_live,
+        "monthly_8y": monthly_8y,
+        "coin_attribution": coin_list,
+        "sleeve_attribution": sleeve_list,
+        "mc_corridor": {
+            "live_mdd_pct": round(live_mdd, 2),
+            "mc_p95_best_dd_pct": round(mc_best_dd, 2),
+            "mc_median_dd_pct": round(mc_med_dd, 2),
+            "mc_p5_worst_dd_pct": round(mc_worst_dd, 2),
+            "prob_profit_pct": float(mc.get("prob_profit_pct") or 100.0),
+            "status": corr_status,
+            "label": corr_label,
+        },
+    }
+
+
+def build_pmk50_tax_report(
+    real_wallet: dict[str, Any] | None,
+    year: str | int | None = None,
+) -> dict[str, Any]:
+    """Generate Indonesian Crypto Tax Report (PMK 50/2025 — PPh Pasal 22 Final 0.21% on SELL)
+    from Tokocrypto synced_fills + manual_fills, returning structured summary, RFC-4180 CSV (UTF-8 BOM),
+    and Markdown SPT summary.
+    """
+    import csv
+    import io
+
+    rw = real_wallet or {}
+    default_fx = float(rw.get("usd_to_idr") or 16500.0)
+    if default_fx <= 0:
+        default_fx = 16500.0
+    year_filter = str(year).strip() if year not in (None, "", "ALL") else None
+
+    raw_fills = list(rw.get("synced_fills") or []) + list(rw.get("manual_fills") or [])
+    seen_keys: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    years_found: set[str] = set()
+
+    for f in raw_fills:
+        dt = str(f.get("date") or "")[:10]
+        if len(dt) < 4:
+            continue
+        yr = dt[:4]
+        years_found.add(yr)
+        oid = str(f.get("order_id") or "").strip()
+        sym = str(f.get("symbol") or "").upper().strip()
+        side = str(f.get("side") or "").upper().strip()
+        qty = float(f.get("qty") or 0.0)
+        dedup_k = f"oid:{oid}" if oid else f"{dt}|{sym}|{side}|{qty:.8f}|{f.get('price')}"
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
+
+        if year_filter and yr != year_filter:
+            continue
+
+        fx = float(f.get("fx_idr_at_fill") or f.get("usdt_idr_price") or default_fx)
+        if fx <= 0:
+            fx = default_fx
+        quote_asset = str(f.get("quote_asset") or ("IDR" if "_IDR" in str(f.get("pair") or "").upper() else "USDT")).upper()
+        usd_amt = float(f.get("usd_amount") or 0.0)
+        if quote_asset == "IDR" and f.get("quote_amount") is not None:
+            gross_idr = float(f.get("quote_amount") or 0.0)
+        else:
+            gross_idr = usd_amt * fx
+
+        fee_idr = f.get("actual_total_fee_idr")
+        if fee_idr is None:
+            fee_idr = float(f.get("est_fee_usd") or 0.0) * fx
+        fee_idr = max(0.0, float(fee_idr or 0.0))
+
+        # PMK 50/2025: PPh Pasal 22 Final 0.21% dikenakan pada transaksi PENJUALAN (SELL) aset kripto di exchange terdaftar (Bappebti/OJK)
+        pph22_idr = 0.0
+        if side == "SELL":
+            actual_tax = f.get("actual_tax_amount")
+            if actual_tax is not None and float(actual_tax) > 0:
+                pph22_idr = float(actual_tax)
+            elif f.get("est_pph22_tax_usd") is not None and float(f.get("est_pph22_tax_usd") or 0.0) > 0:
+                pph22_idr = float(f.get("est_pph22_tax_usd") or 0.0) * fx
+            else:
+                pph22_idr = gross_idr * 0.0021
+
+        rows.append(
+            {
+                "date": dt,
+                "month": dt[:7],
+                "year": yr,
+                "order_id": oid or "-",
+                "pair": str(f.get("pair") or f"{sym}_{quote_asset}"),
+                "symbol": sym,
+                "side": side,
+                "qty": qty,
+                "price_usd": float(f.get("price") or 0.0),
+                "fx_idr": round(fx, 2),
+                "gross_usd": round(usd_amt, 4),
+                "gross_idr": round(gross_idr, 2),
+                "fee_idr": round(fee_idr, 2),
+                "pph22_idr": round(pph22_idr, 2),
+                "source": str(f.get("source") or "manual"),
+            }
+        )
+
+    rows.sort(key=lambda r: (r["date"], r["order_id"]))
+
+    total_buy_idr = sum(r["gross_idr"] for r in rows if r["side"] == "BUY")
+    total_sell_idr = sum(r["gross_idr"] for r in rows if r["side"] == "SELL")
+    total_fee_idr = sum(r["fee_idr"] for r in rows)
+    total_pph22_idr = sum(r["pph22_idr"] for r in rows)
+    buy_count = sum(1 for r in rows if r["side"] == "BUY")
+    sell_count = sum(1 for r in rows if r["side"] == "SELL")
+
+    # Monthly aggregation
+    monthly_agg: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        m = r["month"]
+        agg = monthly_agg.setdefault(
+            m, {"month": m, "buy_idr": 0.0, "sell_idr": 0.0, "fee_idr": 0.0, "pph22_idr": 0.0, "fills": 0}
+        )
+        if r["side"] == "BUY":
+            agg["buy_idr"] += r["gross_idr"]
+        elif r["side"] == "SELL":
+            agg["sell_idr"] += r["gross_idr"]
+        agg["fee_idr"] += r["fee_idr"]
+        agg["pph22_idr"] += r["pph22_idr"]
+        agg["fills"] += 1
+
+    # RFC-4180 CSV (UTF-8 BOM for Excel Indonesia)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "Tanggal",
+            "Order_ID",
+            "Pair",
+            "Koin",
+            "Sisi",
+            "Qty",
+            "Harga_USD",
+            "Kurs_USDT_IDR",
+            "Nilai_Bruto_IDR",
+            "Fee_Exchange_IDR",
+            "PPh22_Final_0_21pct_IDR",
+            "Sumber",
+        ]
+    )
+    for r in rows:
+        writer.writerow(
+            [
+                r["date"],
+                r["order_id"],
+                r["pair"],
+                r["symbol"],
+                r["side"],
+                f"{r['qty']:.8f}",
+                f"{r['price_usd']:.6f}",
+                f"{r['fx_idr']:.2f}",
+                f"{r['gross_idr']:.2f}",
+                f"{r['fee_idr']:.2f}",
+                f"{r['pph22_idr']:.2f}",
+                r["source"],
+            ]
+        )
+    csv_text = "\ufeff" + buf.getvalue()
+
+    yr_lbl = year_filter or "Semua Tahun"
+    md_lines = [
+        f"# Rekap Pajak Aset Kripto Indonesia (PMK 50/2025) — {yr_lbl}",
+        "",
+        "> **Dasar Aturan:** PMK 50/2025 — PPh Pasal 22 Final `0.21%` atas transaksi penjualan (`SELL`) aset kripto melalui pedagang aset kripto terdaftar (Tokocrypto). Dipotong langsung oleh bursa (*final withholding tax*).",
+        "",
+        "## Ringkasan SPT Tahunan",
+        "| Metrik | Nilai (IDR) | Keterangan |",
+        "| :--- | ---: | :--- |",
+        f"| **Total Transaksi Beli (BUY)** | Rp {round(total_buy_idr):,} | {buy_count} eksekusi |",
+        f"| **Total Penjualan Bruto (SELL)** | Rp {round(total_sell_idr):,} | {sell_count} eksekusi (Dasar Pengenaan PPh 22) |",
+        f"| **Total PPh Pasal 22 Final (0.21%)** | **Rp {round(total_pph22_idr):,}** | Sudah dipotong otomatis oleh Tokocrypto |",
+        f"| **Total Biaya Fee Bursa** | Rp {round(total_fee_idr):,} | Total seluruh transaksi |",
+        "",
+        "## Rincian Per Bulan",
+        "| Bulan | Transaksi | Beli (IDR) | Jual Bruto (IDR) | Fee (IDR) | PPh 22 Final (IDR) |",
+        "| :--- | :---: | ---: | ---: | ---: | ---: |",
+    ]
+    if monthly_agg:
+        for m in sorted(monthly_agg.keys()):
+            a = monthly_agg[m]
+            md_lines.append(
+                f"| `{m}` | {a['fills']} | Rp {round(a['buy_idr']):,} | Rp {round(a['sell_idr']):,} | Rp {round(a['fee_idr']):,} | Rp {round(a['pph22_idr']):,} |"
+            )
+    else:
+        md_lines.append("| - | 0 | Rp 0 | Rp 0 | Rp 0 | Rp 0 |")
+
+    return {
+        "year_filter": year_filter or "ALL",
+        "available_years": sorted(years_found, reverse=True),
+        "fills_count": len(rows),
+        "buy_count": buy_count,
+        "sell_count": sell_count,
+        "total_buy_idr": round(total_buy_idr, 2),
+        "total_sell_idr": round(total_sell_idr, 2),
+        "total_fee_idr": round(total_fee_idr, 2),
+        "total_pph22_idr": round(total_pph22_idr, 2),
+        "monthly_summary": [monthly_agg[k] for k in sorted(monthly_agg.keys())],
+        "rows": rows,
+        "csv_text": csv_text,
+        "markdown_text": "\n".join(md_lines) + "\n",
+    }
